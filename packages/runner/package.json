@@ -1,0 +1,31 @@
+{
+  "name": "@runner-next/runner",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "bin": {
+    "runner-next-runner": "./dist/main.js",
+    "runner-next-attach": "./dist/attach-cli.js",
+    "runner-next-known-failures": "./dist/known-failures.js",
+    "runner-next-changed": "./dist/changed-check.js"
+  },
+  "dependencies": {
+    "@playwright/mcp": "0.0.85",
+    "@runner-next/core": "*",
+    "@runner-next/providers": "*",
+    "chrome-devtools-mcp": "1.13.0",
+    "node-pty": "^1.1.0",
+    "ws": "^8.18.3",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@runner-next/control-plane": "*",
+    "@types/ws": "^8.18.1"
+  }
+}

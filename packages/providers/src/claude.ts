@@ -1,0 +1,252 @@
+import { execFile } from 'node:child_process';
+import { createSdkMcpServer, query, tool, type ModelInfo as SdkModelInfo, type Options, type Query, type SDKMessage, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
+import { z } from 'zod';
+import { AsyncQueue } from './queue.js';
+import { tmpdir } from 'node:os';
+import type { AgentEvent, AgentSession, ModelInfo, ProviderAdapter, SessionOptions } from './types.js';
+
+const READ_TOOLS = ['Read', 'Glob', 'Grep', 'Bash', 'TodoWrite'];
+const EDIT_TOOLS = ['Edit', 'Write', 'NotebookEdit'];
+export const RUNNER_SERVER = 'runner';
+
+function shapeOf(schema: z.ZodTypeAny): z.ZodRawShape {
+  return schema instanceof z.ZodObject ? schema.shape : {};
+}
+
+export function withSkills(opts: Pick<SessionOptions, 'systemPrompt' | 'skills'>): string {
+  if (opts.skills.length === 0) return opts.systemPrompt;
+  return [opts.systemPrompt, '# Skills for this phase',
+    'Team guidance on how to do this phase\'s work; follow it. Where a skill asks for something the phase rules forbid or do '
+    + 'themselves (committing, pushing, branches, waiting for a person mid-phase, writing a plan or review to a file instead of '
+    + 'submitting it, loading other skills or outside tools), the phase rules above win: say which instruction you set aside, '
+    + 'and why, in what you submit.',
+    ...opts.skills.map(s => `## Skill: ${s.name}\n\n${s.content.trim()}`)].join('\n\n');
+}
+
+type PolicyFields = Pick<SessionOptions, 'access' | 'subagents' | 'writablePaths' | 'deniedReadPaths' | 'allowedDomains' | 'excludedCommands'>;
+
+export function toolLists(opts: PolicyFields, extra: string[] = []): { allowedTools: string[]; disallowedTools: string[] } {
+  return {
+    allowedTools: [...READ_TOOLS, ...(opts.access === 'write' ? EDIT_TOOLS : []), ...(opts.subagents ? ['Agent'] : []), ...extra],
+    disallowedTools: opts.access === 'read' ? EDIT_TOOLS : [],
+  };
+}
+
+export function sandboxSettings(opts: PolicyFields) {
+  return {
+    enabled: true,
+    failIfUnavailable: true,
+    allowUnsandboxedCommands: false,
+    filesystem: { allowWrite: opts.writablePaths, denyRead: opts.deniedReadPaths },
+    network: { allowedDomains: opts.allowedDomains },
+    excludedCommands: opts.excludedCommands,
+  };
+}
+
+/**
+ * Arguments for an interactive `claude` in a terminal with the same tool lists and sandbox as the SDK session;
+ * the tool policy runs as a command hook, since a CLI cannot call back into this process.
+ */
+export function toClaudeCliArgs(opts: PolicyFields & { model: string; resumeSessionId: string | null; appendSystemPrompt: string }, hookCommand: string): string[] {
+  const tools = toolLists(opts);
+  const settings = {
+    sandbox: sandboxSettings(opts),
+    hooks: { PreToolUse: [{ hooks: [{ type: 'command', command: hookCommand }] }] },
+  };
+  return [
+    '--setting-sources', '', '--settings', JSON.stringify(settings), '--strict-mcp-config',
+    '--permission-mode', 'dontAsk', '--allowedTools', tools.allowedTools.join(','),
+    ...(tools.disallowedTools.length ? ['--disallowedTools', tools.disallowedTools.join(',')] : []),
+    ...(opts.model ? ['--model', opts.model] : []), '--append-system-prompt', opts.appendSystemPrompt,
+    ...(opts.resumeSessionId ? ['--resume', opts.resumeSessionId] : []),
+  ];
+}
+
+/** Pure mapping from the runner's session options to Claude Agent SDK options (checked against SDK 0.3.330 types). */
+export function toClaudeOptions(opts: SessionOptions): Options & Record<string, unknown> {
+  const server = createSdkMcpServer({
+    name: RUNNER_SERVER,
+    version: '1.0.0',
+    tools: opts.tools.map(t => tool(t.name, t.description, shapeOf(t.schema), async (args: unknown) => {
+      const r = await t.handler(args);
+      return { content: [{ type: 'text' as const, text: r.text }], isError: !r.ok };
+    })),
+  });
+  const runnerTools = opts.tools.map(t => `mcp__${RUNNER_SERVER}__${t.name}`);
+  const extra = opts.mcpServers ?? [];
+  return {
+    cwd: opts.cwd,
+    ...(opts.model ? { model: opts.model } : {}),
+    env: opts.env,
+    ...(opts.resumeSessionId ? { resume: opts.resumeSessionId } : {}),
+    // Repository-supplied agent config is not trusted (design section 10).
+    settingSources: [],
+    mcpServers: { [RUNNER_SERVER]: server, ...Object.fromEntries(extra.map(m => [m.name, 'url' in m
+      ? { type: 'http' as const, url: m.url, ...(m.headers ? { headers: m.headers } : {}) }
+      : { type: 'stdio' as const, command: m.command, args: m.args, ...(m.env ? { env: m.env } : {}) }])) },
+    permissionMode: 'dontAsk',
+    ...toolLists(opts, [...runnerTools, ...extra.map(m => `mcp__${m.name}`)]),
+    hooks: {
+      PreToolUse: [{
+        hooks: [async (input: unknown) => {
+          const i = input as { tool_name: string; tool_input: unknown };
+          const d = opts.beforeTool({ name: i.tool_name, input: i.tool_input });
+          return d.allow ? {} : { hookSpecificOutput: { hookEventName: 'PreToolUse' as const, permissionDecision: 'deny' as const, permissionDecisionReason: d.reason } };
+        }],
+      }],
+    },
+    sandbox: sandboxSettings(opts),
+    ...(opts.readDirs?.length ? { additionalDirectories: opts.readDirs } : {}),
+    systemPrompt: { type: 'preset', preset: 'claude_code', append: withSkills(opts) },
+  };
+}
+
+interface ResultLike {
+  type: 'result';
+  subtype: string;
+  total_cost_usd: number;
+  usage: { input_tokens?: number; output_tokens?: number; cache_read_input_tokens?: number };
+  errors?: string[];
+}
+
+/**
+ * The SDK reports `total_cost_usd` as a running total per query(), and a resumed session continues from
+ * its saved total. The tracker converts it to per-turn cost. It lives as long as the runner process, so
+ * after a runner restart the first turn of a resumed session also counts the earlier turns.
+ */
+export class CostTracker {
+  private readonly last = new Map<string, number>();
+  delta(sessionId: string, total: number): number {
+    const prev = this.last.get(sessionId) ?? 0;
+    this.last.set(sessionId, total);
+    return total >= prev ? total - prev : total;
+  }
+}
+
+export function mapResult(r: ResultLike, model: string, interrupted: boolean, turnUsd = r.total_cost_usd): Extract<AgentEvent, { type: 'turn_end' }> {
+  const usage = {
+    usd: turnUsd, inputTokens: r.usage.input_tokens ?? 0, outputTokens: r.usage.output_tokens ?? 0,
+    cachedTokens: r.usage.cache_read_input_tokens ?? 0, model,
+  };
+  if (r.subtype === 'success') return { type: 'turn_end', reason: 'completed', usage };
+  if (r.subtype === 'error_during_execution' && interrupted) return { type: 'turn_end', reason: 'interrupted', usage };
+  return { type: 'turn_end', reason: 'error', usage, error: r.errors?.join('; ') || r.subtype };
+}
+
+class ClaudeSession implements AgentSession {
+  private readonly input = new AsyncQueue<SDKUserMessage>();
+  private readonly out = new AsyncQueue<AgentEvent>();
+  private readonly q: Query;
+  private id: string | null;
+  private model: string;
+  private interrupted = false;
+
+  constructor(opts: SessionOptions, private readonly costs: CostTracker) {
+    this.id = opts.resumeSessionId;
+    this.model = opts.model;
+    this.q = query({ prompt: this.input, options: toClaudeOptions(opts) });
+    void this.pump();
+  }
+
+  get sessionId(): string | null {
+    return this.id;
+  }
+
+  private async pump(): Promise<void> {
+    try {
+      for await (const m of this.q as AsyncIterable<SDKMessage>) this.map(m);
+    } catch (e) {
+      this.out.push({ type: 'turn_end', reason: 'error', usage: null, error: e instanceof Error ? e.message : String(e) });
+    }
+    this.out.close();
+  }
+
+  private map(m: SDKMessage): void {
+    if (m.type === 'system' && m.subtype === 'init') {
+      this.id = m.session_id;
+      this.out.push({ type: 'session', sessionId: m.session_id });
+    } else if (m.type === 'assistant') {
+      for (const block of m.message.content) {
+        if (block.type === 'text') this.out.push({ type: 'text', text: block.text });
+        else if (block.type === 'tool_use') this.out.push({ type: 'tool_use', id: block.id, name: block.name, input: block.input });
+      }
+    } else if (m.type === 'user' && Array.isArray(m.message.content)) {
+      for (const block of m.message.content) {
+        if (block.type === 'tool_result') this.out.push({ type: 'tool_result', id: block.tool_use_id, ok: !block.is_error });
+      }
+    } else if (m.type === 'result') {
+      const r = m as unknown as ResultLike;
+      this.out.push(mapResult(r, this.model, this.interrupted, this.costs.delta(this.id ?? 'unknown', r.total_cost_usd)));
+      this.interrupted = false;
+    }
+  }
+
+  events(): AsyncIterable<AgentEvent> {
+    return this.out;
+  }
+
+  async send(message: string): Promise<void> {
+    this.input.push({ type: 'user', message: { role: 'user', content: message }, parent_tool_use_id: null } as SDKUserMessage);
+  }
+
+  async interrupt(): Promise<void> {
+    this.interrupted = true;
+    await this.q.interrupt();
+  }
+
+  async setModel(model: string): Promise<void> {
+    this.model = model;
+    await this.q.setModel(model);
+  }
+
+  async close(): Promise<void> {
+    this.input.close();
+    try {
+      await this.q.interrupt();
+    } catch {
+      // the process may already have exited
+    }
+    await this.q.return(undefined);
+  }
+}
+
+/** The SDK's model rows as ours: its "default" row only points at another row, which becomes the default. */
+export function claudeModels(rows: Array<Pick<SdkModelInfo, 'value' | 'resolvedModel' | 'displayName' | 'description' | 'supportedEffortLevels'>>): ModelInfo[] {
+  const fallback = rows.find(r => r.value === 'default')?.resolvedModel;
+  const listed = rows.filter(r => r.value !== 'default');
+  const def = listed.find(r => r.resolvedModel === fallback)?.value;
+  return listed.map(r => ({ id: r.value, label: r.displayName, description: r.description, efforts: [...(r.supportedEffortLevels ?? [])], isDefault: r.value === def }));
+}
+
+export class ClaudeAdapter implements ProviderAdapter {
+  readonly name = 'claude' as const;
+  private readonly costs = new CostTracker();
+
+  capabilities() {
+    return { steer: 'native' as const, hooks: true, domainAllowlist: true, reportsUsd: true };
+  }
+
+  available(): Promise<{ ok: true } | { ok: false; reason: string }> {
+    return new Promise(resolve => {
+      execFile('claude', ['auth', 'status', '--text'], { timeout: 30_000 }, (err, stdout, stderr) => {
+        resolve(err ? { ok: false, reason: `claude auth status failed: ${(stderr || stdout || err.message).trim()}` } : { ok: true });
+      });
+    });
+  }
+
+  async start(opts: SessionOptions): Promise<AgentSession> {
+    return new ClaudeSession(opts, this.costs);
+  }
+
+  /** Asks a session that is never sent a prompt, so listing models spends nothing. */
+  async models(): Promise<ModelInfo[]> {
+    const input = new AsyncQueue<SDKUserMessage>();
+    const q = query({ prompt: input, options: { cwd: tmpdir(), settingSources: [] } });
+    try {
+      return claudeModels(await q.supportedModels());
+    } finally {
+      input.close();
+      q.close();
+    }
+  }
+}

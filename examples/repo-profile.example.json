@@ -1,0 +1,18 @@
+{
+  "id": "my-app",
+  "name": "My app",
+  "profile": {
+    "path": "/home/me/src/my-app",
+    "defaultBase": "main",
+    "preflight": [{ "name": "node", "command": "node --version", "expect": "^v22\\." }],
+    "setup": ["npm ci"],
+    "verify": [
+      { "name": "typecheck", "command": "npm run typecheck" },
+      { "name": "test", "command": "npm test" }
+    ],
+    "environments": [{ "name": "Dev", "command": "npm run dev", "port": 3000, "path": "/" }],
+    "network": { "allowedDomains": ["registry.npmjs.org"] },
+    "codeHost": { "type": "github" },
+    "skillTemplate": "starter"
+  }
+}

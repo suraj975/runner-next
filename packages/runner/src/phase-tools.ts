@@ -1,0 +1,169 @@
+import { z } from 'zod';
+import { CommentAnswerSchema, LessonTextSchema, PlanSchema, type PhaseDef } from '@runner-next/core';
+
+export { PlanSchema };
+import type { PhaseTool } from '@runner-next/providers';
+
+/** A submission the sink refuses for a reason the agent can fix; it goes back to the agent as the tool's answer. */
+export class SubmitRejected extends Error {}
+
+export interface PhaseToolSink {
+  submitOutput(output: string, content: string): Promise<void>;
+  askOperator(question: string, options: string[]): Promise<string>;
+  validateFindings?(v: FindingValidation): Promise<void>;
+  /** Sends a lesson proposal to the control plane; false when the same lesson is already there. */
+  proposeLesson?(p: { text: string; source: 'answer' | 'sent_back'; why: string }): Promise<boolean>;
+}
+
+export const ProposeLessonSchema = z.object({
+  lesson: LessonTextSchema.describe('The rule in one line, as later jobs on this repository should read it'),
+  source: z.enum(['answer', 'sent_back']).describe('answer: from the operator\'s answer to your question; sent_back: from what the operator asked when sending the job back'),
+  why: z.string().min(1).max(1000).describe('What happened: the question and answer, or what the operator asked'),
+}).strict();
+
+export const LESSON_HINT = 'If this answer is a rule for every future ticket on this repository, not only this one, also call `propose_lesson` '
+  + 'with it in one line; the operator decides whether later jobs get it. Most answers are about this ticket only: then do not.';
+
+export const FindingValidationSchema = z.object({
+  results: z.array(z.object({
+    index: z.number().int().nonnegative(),
+    status: z.enum(['confirmed', 'rejected']),
+    evidence: z.string().min(1),
+  }).strict()).min(1),
+}).strict();
+
+export type FindingValidation = z.infer<typeof FindingValidationSchema>;
+
+export const ImplementationReportSchema = z.object({
+  steps: z.array(z.object({ title: z.string().min(1), status: z.enum(['done', 'partial', 'skipped']), note: z.string() }).strict()),
+  deviations: z.array(z.string()),
+  /** One entry per plan acceptance criterion, in plan order, with what shows it is met. */
+  acceptance: z.array(z.object({
+    criterion: z.string().min(1),
+    status: z.enum(['met', 'partly', 'not_met']),
+    evidence: z.string().min(1),
+  }).strict()).default([]),
+  /** One answer per operator comment the job was sent back with. */
+  operatorComments: z.array(CommentAnswerSchema).default([]),
+}).strict();
+
+export const ReviewSchema = z.object({
+  verdict: z.enum(['approve', 'request_changes']),
+  findings: z.array(z.object({
+    severity: z.enum(['critical', 'high', 'medium', 'low']),
+    file: z.string().min(1),
+    line: z.number().int().positive().optional(),
+    message: z.string().min(1),
+  }).strict()),
+  /** The reviewer's own check of each plan acceptance criterion against the diff, in plan order. */
+  acceptance: z.array(z.object({
+    criterion: z.string().min(1),
+    status: z.enum(['met', 'not_met', 'not_checked']),
+    note: z.string(),
+  }).strict()).default([]),
+}).strict().refine(r => r.verdict === 'approve' || r.findings.length > 0, { message: 'request_changes needs at least one finding', path: ['findings'] });
+
+export const AskOperatorSchema = z.object({ question: z.string().min(1), options: z.array(z.string()) }).strict();
+
+/** What the UI check agent reports; screenshots are file names the browser saved in this check's folder. */
+export const UiCheckReportSchema = z.object({
+  url: z.string().url().describe('The page the check started from'),
+  summary: z.string().describe('One or two sentences: what passed and what did not'),
+  criteria: z.array(z.object({
+    criterion: z.string().min(1).describe('The acceptance criterion, copied exactly'),
+    app: z.string().min(1).optional().describe('The name of the app you checked this criterion on, when the task lists several apps'),
+    status: z.enum(['passed', 'failed', 'not_checked', 'code_level']),
+    observed: z.string().describe('What you saw in the browser'),
+    screenshots: z.array(z.string().min(1)).default([]).describe('File names of the screenshots that show this criterion, as the screenshot tool reported them, for example page-2026-11-25T10-00-00-000Z.png'),
+  }).strict()).min(1),
+}).strict();
+
+export type Plan = z.infer<typeof PlanSchema>;
+export type Review = z.infer<typeof ReviewSchema>;
+
+export const OUTPUT_TOOLS: Record<string, { tool: string; description: string; schema: z.ZodTypeAny; ack: string }> = {
+  plan: {
+    tool: 'submit_plan', schema: PlanSchema, ack: 'Plan recorded. End your turn now.',
+    description: 'Submit the implementation plan. This is the only way to complete the analysis phase.',
+  },
+  implementation_report: {
+    tool: 'submit_implementation_report', schema: ImplementationReportSchema, ack: 'Report recorded. End your turn now.',
+    description: 'Report what was done for each plan step and any deviations. This is the only way to complete the implementation phase.',
+  },
+  review: {
+    tool: 'submit_review', schema: ReviewSchema, ack: 'Review recorded. End your turn now.',
+    description: 'Submit the review verdict with findings. This is the only way to complete the review phase.',
+  },
+  ui_check: {
+    tool: 'submit_ui_check', schema: UiCheckReportSchema, ack: 'UI check recorded. End your turn now.',
+    description: 'Report the browser check of each acceptance criterion with what you saw and your screenshots. This is the only way to complete the UI check phase.',
+  },
+};
+
+const issues = (e: z.ZodError) => e.issues.map(i => `${i.path.join('.') || '(input)'}: ${i.message}`).join('\n');
+
+export function buildPhaseTools(phase: PhaseDef, sink: PhaseToolSink): { tools: PhaseTool[]; submitted: Set<string> } {
+  const submitted = new Set<string>();
+  const tools: PhaseTool[] = [];
+  for (const output of phase.outputs) {
+    const def = OUTPUT_TOOLS[output];
+    if (!def) continue;
+    tools.push({
+      name: def.tool,
+      description: def.description,
+      schema: def.schema,
+      async handler(input) {
+        const parsed = def.schema.safeParse(input);
+        if (!parsed.success) return { ok: false, text: `Invalid input, correct it and call ${def.tool} again:\n${issues(parsed.error)}` };
+        try {
+          await sink.submitOutput(output, JSON.stringify(parsed.data));
+        } catch (e) {
+          if (e instanceof SubmitRejected) return { ok: false, text: `${e.message}\nCorrect it and call ${def.tool} again.` };
+          throw e;
+        }
+        submitted.add(output);
+        return { ok: true, text: def.ack };
+      },
+    });
+  }
+  if (phase.outputs.includes('review') && sink.validateFindings) {
+    const validate = sink.validateFindings.bind(sink);
+    tools.push({
+      name: 'validate_findings',
+      description: 'Only when the runner asks: record whether each listed blocking finding is confirmed or rejected after re-checking the code, with the evidence.',
+      schema: FindingValidationSchema,
+      async handler(input) {
+        const parsed = FindingValidationSchema.safeParse(input);
+        if (!parsed.success) return { ok: false, text: `Invalid input, correct it and call validate_findings again:\n${issues(parsed.error)}` };
+        await validate(parsed.data);
+        return { ok: true, text: 'Validation recorded. End your turn now.' };
+      },
+    });
+  }
+  const proposeLesson = sink.proposeLesson?.bind(sink);
+  tools.push({
+    name: 'ask_operator',
+    description: 'Ask the human operator a question you cannot answer from the code. Blocks until they answer.',
+    schema: AskOperatorSchema,
+    async handler(input) {
+      const parsed = AskOperatorSchema.safeParse(input);
+      if (!parsed.success) return { ok: false, text: issues(parsed.error) };
+      const answer = await sink.askOperator(parsed.data.question, parsed.data.options);
+      return { ok: true, text: proposeLesson ? `${answer}\n\n${LESSON_HINT}` : answer };
+    },
+  });
+  if (proposeLesson) {
+    tools.push({
+      name: 'propose_lesson',
+      description: 'Propose a lesson for every later job on this repository: one line, from the operator\'s answer or their send-back, only when it holds beyond this ticket. The operator keeps or drops it.',
+      schema: ProposeLessonSchema,
+      async handler(input) {
+        const parsed = ProposeLessonSchema.safeParse(input);
+        if (!parsed.success) return { ok: false, text: `Invalid input, correct it and call propose_lesson again:\n${issues(parsed.error)}` };
+        const stored = await proposeLesson({ text: parsed.data.lesson, source: parsed.data.source, why: parsed.data.why });
+        return { ok: true, text: stored ? 'Proposed. The operator decides whether later jobs get it; carry on with the phase.' : 'Already noted. Carry on with the phase.' };
+      },
+    });
+  }
+  return { tools, submitted };
+}

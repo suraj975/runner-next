@@ -1,0 +1,112 @@
+# MCP server
+
+The control plane serves an MCP server at `/mcp` (Streamable HTTP, stateless) with the same tokens as the HTTP
+API. Another agent (Claude Code, Codex, a bot) can create jobs, read what they produced and decide the
+approvals. There are no tools that write files, run commands or push: those stay with the runner, behind the
+approvals.
+
+## Add it
+
+Claude Code:
+
+```bash
+claude mcp add --transport http runner-next http://127.0.0.1:4100/mcp --header "Authorization: Bearer rn_u_..."
+```
+
+Any client that speaks Streamable HTTP and can send an `Authorization` header works the same way.
+
+## Tools
+
+| Tool | Does |
+|---|---|
+| `repo_list` | Registered repositories: id, name, path, default branch, environments and each one's apps. |
+| `repo_create` | Register a checkout on the runner machine: path, setup, checks, code host. Then add the id to the runner's `repoIds` and restart it. |
+| `job_create` | Open a ticket as a job: `ticketKey`, `repoId`, optional `ticketText` (extra notes for a Jira ticket; the whole task for a key Jira does not have), `templateId`, `provider`, `model`, `phaseModels`, `skills`, `autopilot`, `environment`, `baseBranch`, `attachmentIds` (files from `job_upload` without a `jobId`, which every phase's agent reads with the ticket). |
+| `job_list` | Jobs with status, phase, spend and PR link; filter by status or repo. |
+| `job_get` | One job: state (with `prState`: open, merged or abandoned), `allowedActions`, `gateSubject`, `workingCopy` (kept or removed), pending question, plan summary, phase runs. |
+| `job_wait` | Wait until a job reaches a status (default: any that needs someone), up to 5 minutes per call. |
+| `job_artifact` | The latest `plan`, `review`, `verification`, `ticket`, `implementation_report` or `diff`. |
+| `job_activity` | The live transcript after a sequence number. |
+| `job_comments` | Comments on the change: your drafts (written in the web Changes tab) and every comment sent to Fix, with status and the agent's answer. |
+| `job_approve`, `job_reject` | Decide the approval the job waits at, bound to `gateSubject` from `job_get`; a stale subject is refused with `stale_subject`. Approving the push approval pushes that commit and opens the PR; the job then waits at the PR approval (`gate: "pr_gate"`). Approving the PR approval marks the job complete (done; its working copy is removed a minute later). It has no reject (`pr_gate_reject`): send changes with `continueJob`, or `cancel`. |
+| `job_pause`, `job_resume` | Interrupt a running agent; let it continue. |
+| `job_command` | Any other command: `message`, `answer`, `retry`, `rewind`, `sendBackToFix`, `continueJob`, `configure`, `cancel`, `attach`, `detach`, `previewStart`, `previewStop` (both take `app`, an app of the job's environment; the first app when left out). `skipUiCheck` goes on without a browser check, only while the job needs input with reason `ui_check_by_operator`. `message`, `answer`, `sendBackToFix` and `continueJob` take `attachmentIds` from `job_upload`. `continueJob` is accepted only while the job waits at the PR approval with its pull request open. A `message` on a done or cancelled job is a question answered from the job's record. |
+| `job_upload` | Upload a screenshot or text file (`name`, `dataBase64`, optional `type`). With `jobId`, send it with the next command in `attachmentIds`. Without `jobId`, it waits for `job_create`'s `attachmentIds` (up to 12; only you can use it; removed after 24 hours if unused). |
+| `job_ui_check_blocked` | For the check session attached to a job waiting with `ui_check_by_operator`: say the check cannot be made, with `reason` (`chrome_not_connected`, `sign_in_needed`, `app_did_not_load`) and a line of `detail`. The job keeps waiting and shows the reason; the session is detached and the job's apps stop. `{type:"attach", purpose:"ui_check"}` through `job_command` starts the apps and the check again. |
+| `job_submit_ui_check` | Record a browser check: one result per acceptance criterion with what was seen (and the `app` it was checked on, when several run), and screenshots. On a job waiting with `ui_check_by_operator` it completes the browser check phase. |
+| `skill_templates_list` | Skill templates, shipped and from the library. |
+| `skill_guide` | How a skill must be written to work inside a runner phase. |
+| `skill_save` | Save a skill to the shared library; one that tells the agent to commit, wait for a person, write files outside the code, use outside tools or load other skills is refused with `skill_conflicts` and the fix for each. |
+| `skill_template_save` | Group skills into a named template. |
+| `mcp_server_list` | The MCP servers the agents reach in a job: the built-in ones, and the added ones with phases, agents, on or off, and who changed them. |
+| `mcp_server_save` | Add or replace a server (see below). Refused with `mcp_name_reserved` or `invalid_mcp_server`. |
+| `allowed_domain_list` | The domains the agent's sandbox may reach: `shared` (allowed in all repos, with who added each and when) and `repos` (each repo's own list). |
+| `allowed_domain_add`, `allowed_domain_remove` | Allow a domain, or stop allowing it, in all repos or in one (`repoId`). Refused with `domain_invalid`, `domain_exists`, `domain_not_found` or `repo_not_found`. Removing from all repos leaves a repo's own entry; `stillAllowedIn` names those repos. See [configuration.md](configuration.md#allowed-domains). |
+| `runner_secret_list` | Each runner's secrets by name: status (`set`, `pending`, `not_delivered`), saved or from the runner's environment, and the servers using each. Never a value. |
+
+A refused command comes back as a tool error starting with its code, for example `stale_subject: ...`.
+
+## A typical flow
+
+1. `repo_list`, then `job_create`.
+2. `job_wait`: it returns at the plan approval.
+3. `job_artifact kind=plan`; answer decisions through `job_command {type:"message"}` if needed.
+4. `job_get` for `gateSubject`, then `job_approve`.
+5. `job_wait` again: it returns at the push approval.
+6. `job_artifact kind=diff` and `kind=review`; then `job_approve`, or
+   `job_command {type:"sendBackToFix", body:"..."}` with what to change; add `commentIds` (from `job_comments`) to
+   send your draft comments on lines with it. The agent answers each one in its report.
+7. `job_wait` again: after the push it returns at the PR approval (`gate: "pr_gate"`), with the working copy kept.
+   For a reviewer's comment: `job_command {type:"continueJob", body:"..."}`. The job runs again from implementation
+   on the same branch and pull request and comes back to the PR approval. Once `job.prState` is `merged` or
+   `abandoned` it is refused with `pr_closed`: start a new job instead.
+8. When the pull request is merged (`job_get` shows `prState`), `job_approve` with `gateSubject` marks the job
+   complete. A merge does not complete the job by itself. A question afterwards is
+   `job_command {type:"message", body:"..."}`, answered from the job's record.
+
+## Importing a team's skills
+
+Read each `<name>/SKILL.md` in the folder, rewrite it to follow `skill_guide` (keep what the team wants done to
+the code, drop what only works in a chat session, such as committing or waiting for a person), save each with
+`skill_save`, then group them with `skill_template_save` and set the template in the repositories' profiles.
+
+## Servers the agents can reach
+
+The MCP servers page on the web UI (and `mcp_server_list`) shows what Claude and Codex get in a job. Built in, and
+not editable: the Runner Next tools (submit the plan or review, ask the operator) in every phase, and the browser in
+a browser check. Servers added there or with `mcp_server_save` are off until someone turns them on; each change is
+kept as a revision with who made it, shown on the page.
+
+- `transport`: `stdio` (`command`, `args`), which the agent CLI starts on the runner outside the agent's sandbox, or
+  `http` (`url`, `headers`), reached from the runner's machine. Both work with Claude and Codex.
+- `env`: names, never values. Each runner takes the value from the secret saved under that name on its card on the
+  Runners page, or else from the variable of that name in its own environment; a saved secret wins. A stdio server
+  gets them in its own environment; an http header may use `${NAME}`. The agent, an attached terminal and the
+  browser check never get them. A runner with neither stops the phase with `mcp_env_missing`, and the job says
+  which: `FIGMA_API_KEY (for figma) is not set on runner my-mac`, with a link to the Runners page. Save the secret
+  there, then Retry.
+- `phases`: any of `analysis`, `implementation`, `fix` (implementation sent back after verification or review),
+  `review` and `discussion` (the chat at an approval; at the plan approval it uses the `analysis` servers).
+- `providers`: `claude`, `codex`.
+- The names `runner-next`, `runner` and `browser` are taken (`mcp_name_reserved`).
+
+The runner reads the list before each phase, as it reads the skill library. A browser check and an attached terminal
+do not get added servers.
+
+### Secrets on a runner
+
+A secret is a named value kept on one runner and given only to the added servers that name it. Set it on the
+Runners page: a name and a value in the runner's Secrets section. A second runner needs its own. There is no tool
+that sets or reads a value, because a value typed into a chat stays in its transcript; `runner_secret_list` shows
+names and status.
+
+- The value is kept on the runner: in the macOS login keychain (service `runner-next:<runner name>`, account = the
+  name) or, on Linux, in `<dataDir>/secrets.json` with mode 0600. The control plane keeps the name, the runner, who
+  set it and when, never the value.
+- On the way there the control plane holds the value in memory for at most 5 minutes, until the runner collects and
+  stores it; the row reads "waiting for the runner". A value not collected in time, or held when the control plane
+  restarts, is dropped and the row reads "not delivered": type it again. The runner must be running.
+- The value travels to the control plane and then to the runner over their HTTP connections; use HTTPS between
+  machines you do not control the network of.
+- Replace types a new value; Delete removes it from the runner after a confirm that names the servers using it.
+- A name the runner has only in its environment is listed as "from the runner's environment", with no buttons.

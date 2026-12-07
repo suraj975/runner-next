@@ -1,0 +1,42 @@
+import { describe, it, expect } from 'vitest';
+import type { JobState } from '@runner-next/core';
+import type { StoredEvent } from './api';
+import { workState } from './work-state';
+
+const job = (over: Partial<JobState> = {}) => ({
+  id: 'j1', templateId: 'standard', status: 'waiting', phase: null, gate: 'plan', ...over,
+  config: { provider: 'claude', model: 'sonnet', reviewProvider: 'same', phaseModels: {}, ...over.config },
+} as JobState);
+
+let seq = 0;
+const ev = (type: string, at: string, extra: Record<string, unknown> = {}): StoredEvent =>
+  ({ seq: ++seq, event: { type, at, jobId: 'j1', actor: { kind: 'user', id: 'alice' }, ...extra } } as unknown as StoredEvent);
+
+describe('workState', () => {
+  it('a running agent phase: the phase\'s agent is working, since the phase started', () => {
+    const events = [ev('phase.started', '2026-11-25T10:00:00Z', { phaseId: 'implementation' })];
+    expect(workState(job({ status: 'running', phase: 'implementation', gate: null }), events))
+      .toEqual({ label: 'Claude is working · Implementation', since: '2026-11-25T10:00:00Z' });
+  });
+
+  it('names the phase\'s own agent', () => {
+    const events = [ev('phase.started', '2026-11-25T10:00:00Z', { phaseId: 'review' })];
+    expect(workState(job({ status: 'running', phase: 'review', gate: null, config: { phaseModels: { review: 'codex:gpt-6.1-terra' } } as never }), events)!.label)
+      .toBe('Codex is working · Review');
+  });
+
+  it('a message queued at a gate shows until the agent has it, then the reply turn shows until it ends', () => {
+    const queued = ev('message.queued', '2026-11-25T10:00:00Z', { messageId: 'm1', body: 'use the grid' });
+    expect(workState(job(), [queued])).toEqual({ label: 'Sending your message to Claude…', since: '2026-11-25T10:00:00Z' });
+    const turn = ev('turn.started', '2026-11-25T10:00:02Z', { phaseId: 'plan', purpose: 'discussion' });
+    expect(workState(job(), [queued, turn])).toEqual({ label: 'Claude is replying', since: '2026-11-25T10:00:02Z' });
+    const delivered = ev('message.delivered', '2026-11-25T10:00:05Z', { messageId: 'm1' });
+    expect(workState(job(), [queued, turn, delivered])).toEqual({ label: 'Claude is replying', since: '2026-11-25T10:00:02Z' });
+    expect(workState(job(), [queued, turn, delivered, ev('turn.ended', '2026-11-25T10:00:09Z')])).toBeNull();
+  });
+
+  it('nothing for a job that is waiting with nothing in flight, or finished', () => {
+    expect(workState(job(), [])).toBeNull();
+    expect(workState(job({ status: 'done', gate: null }), [ev('message.queued', '2026-11-25T10:00:00Z', { messageId: 'm1', body: 'x' })])).toBeNull();
+  });
+});

@@ -1,0 +1,27 @@
+{
+  "name": "runner-next",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "start": "node scripts/start.mjs",
+    "service": "node scripts/service.mjs",
+    "test": "vitest run",
+    "build": "tsc -b",
+    "typecheck": "tsc -b && tsc -p apps/web",
+    "check:public": "node scripts/check-public.mjs",
+    "postinstall": "node scripts/fix-node-pty.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "tsx": "^4.23.15",
+    "typescript": "^5.7.0",
+    "vitest": "^3.0.0"
+  }
+}

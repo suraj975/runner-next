@@ -1,0 +1,243 @@
+import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
+import { ZodError, z } from 'zod';
+import {
+  CommandError, TEMPLATES, templateFor, allowedActions, gateSubject, JOB_STATUSES, planProblems,
+  type Actor, type JobId, type JobState, type JobStatus,
+} from '@runner-next/core';
+import type { Dispatcher } from './dispatch.js';
+import type { EventStore } from './store.js';
+import type { LeaseStore } from './leases.js';
+import { HttpError, authenticate, authenticateScoped, type TokenStore } from './auth.js';
+import { openSse, type EventBus } from './sse.js';
+import { jobCard } from './cards.js';
+import type { ControlPlaneConfig } from './config.js';
+import type { Db } from './db.js';
+import { RepoStore, registerRepoRoutes } from './repos.js';
+import { createJob, runCommand } from './operations.js';
+import { registerMcpRoute } from './mcp.js';
+import { bearerFromProtocols, registerTerminalRoutes, TerminalHub } from './terminal.js';
+import { registerSkillRoutes, SkillLibrary } from './skills.js';
+import { registerSkillTemplateRoutes, SkillTemplateStore } from './skill-templates.js';
+import { McpServerStore, registerMcpServerRoutes } from './mcp-servers.js';
+import { registerUiCheckRoutes } from './ui-checks.js';
+import { registerCommentRoutes } from './comments.js';
+import type { TrackerSource } from './jira/tracker.js';
+import { registerConnectionRoutes, type JiraConnection } from './jira/connection.js';
+import { registerUploadRoutes, UploadStore } from './uploads.js';
+import type { RunnerSecrets } from './secrets.js';
+import { registerNotificationRoutes, type Notifications } from './notifications.js';
+import { AllowedDomains, registerAllowedDomainRoutes } from './allowed-domains.js';
+import { Lessons, registerLessonRoutes } from './lessons.js';
+
+export interface ServerDeps {
+  dispatcher: Dispatcher;
+  store: EventStore;
+  tokens: TokenStore;
+  bus: EventBus;
+  config: ControlPlaneConfig;
+  newId: () => string;
+  leases: LeaseStore;
+  db: Db;
+  tracker: TrackerSource;
+  jira: JiraConnection;
+  terminals?: TerminalHub;
+  secrets: RunnerSecrets;
+  notifications: Notifications;
+}
+
+declare module 'fastify' {
+  interface FastifyRequest { actor: Actor; jobScope: string | null }
+  interface FastifyContextConfig { public?: boolean; role?: 'user' | 'runner'; jobScoped?: boolean }
+}
+
+const Paging = z.object({
+  after: z.coerce.number().int().nonnegative().default(0),
+  limit: z.coerce.number().int().positive().max(1000).default(200),
+});
+
+export function jobView(deps: Pick<ServerDeps, 'store' | 'leases'>, job: JobState) {
+  return {
+    job,
+    allowedActions: allowedActions(job),
+    gateSubject: gateSubject(job),
+    phaseRuns: deps.store.phaseRuns(job.id),
+    lease: deps.leases.get(job.id),
+    /** Whether the runner still holds the job's working copy; it is removed a minute after the job is done or cancelled. */
+    workingCopy: deps.store.cleanedAt(job.id) ? 'removed' as const : 'kept' as const,
+    /** The job's working copy on the runner's machine, for opening it in an editor there; null once cleaned up. */
+    worktree: deps.store.cleanedAt(job.id) ? null : deps.store.worktreeOf(job.id),
+    worktreeRemovedAt: deps.store.cleanedAt(job.id),
+  };
+}
+
+export function requireJob(store: EventStore, id: string): JobState {
+  const job = store.load(id as JobId);
+  if (!job) throw new HttpError(404, `job ${id} not found`, 'job_not_found');
+  return job;
+}
+
+export function buildServer(deps: ServerDeps): FastifyInstance {
+  const { dispatcher, store, tokens, bus, config, newId } = deps;
+  // Live streams (SSE, terminals) never end on their own; shutting down closes them rather than waiting.
+  const app = Fastify({ logger: false, bodyLimit: 4 * 1024 * 1024, forceCloseConnections: true });
+
+  app.decorateRequest('actor', null as never);
+  app.decorateRequest('jobScope', null);
+
+  // Bearer tokens are never sent by a browser on its own, so a wildcard origin grants nothing without the token.
+  app.addHook('onRequest', async (req, reply) => {
+    reply.header('access-control-allow-origin', '*');
+    reply.header('access-control-expose-headers', 'content-type');
+    if (req.method === 'OPTIONS') {
+      return reply.status(204)
+        .header('access-control-allow-methods', 'GET, POST, PUT, DELETE, OPTIONS')
+        .header('access-control-allow-headers', 'authorization, content-type, last-event-id')
+        .header('access-control-max-age', '600')
+        .send();
+    }
+  });
+
+  app.addHook('onRequest', async (req) => {
+    const cfg = req.routeOptions.config;
+    if (cfg?.public) return;
+    const auth = authenticateScoped(tokens, req.headers.authorization ?? bearerFromProtocols(req.headers['sec-websocket-protocol']));
+    req.actor = auth.actor;
+    req.jobScope = auth.jobScope;
+    if (auth.jobScope !== null) {
+      if (!cfg?.jobScoped) throw new HttpError(403, 'a job token can only use the MCP server for its job', 'forbidden');
+      // A job token lives only as long as its UI check session.
+      if (store.load(auth.jobScope as JobId)?.terminal?.purpose !== 'ui_check') throw new HttpError(401, 'the UI check session for this token has ended', 'unauthorized');
+    }
+    const role = cfg?.role ?? 'user';
+    if (req.actor.kind !== role) throw new HttpError(403, `a ${req.actor.kind} token cannot use this route`, 'forbidden');
+  });
+
+  // The websocket plugin closes an upgrade socket only for requests that reached its own hook; a refused one ends here.
+  app.addHook('onResponse', async (req, reply) => {
+    if (req.headers.upgrade && reply.statusCode >= 400) req.raw.socket?.destroy();
+  });
+
+  app.setErrorHandler((err, req, reply) => {
+    if (err instanceof HttpError) return reply.status(err.statusCode).send({ code: err.code ?? 'error', message: err.message });
+    if (err instanceof CommandError) return reply.status(409).send({ code: err.code, message: err.message });
+    if (err instanceof ZodError) return reply.status(400).send({ code: 'invalid_request', message: err.issues.map(i => `${i.path.join('.')}: ${i.message}`).join('; ') });
+    const e = err as { statusCode?: number; message: string; code?: string };
+    if (e.code === 'FST_ERR_CTP_BODY_TOO_LARGE' && (req.routeOptions.url === '/jobs/:id/uploads' || req.routeOptions.url === '/uploads')) {
+      return reply.status(413).send({ code: 'attachment_too_large', message: 'the file is larger than 8 MB, the limit for an image' });
+    }
+    if (e.statusCode && e.statusCode < 500) return reply.status(e.statusCode).send({ code: e.code ?? 'invalid_request', message: e.message });
+    return reply.status(500).send({ code: 'internal', message: e.message });
+  });
+
+  app.setNotFoundHandler((req, reply) => {
+    if (req.method === 'OPTIONS') return reply.status(204).send();
+    // Unknown routes still require auth, so the route table cannot be probed anonymously.
+    authenticate(tokens, req.headers.authorization);
+    return reply.status(404).send({ code: 'not_found', message: `${req.method} ${req.url}` });
+  });
+
+  app.get('/healthz', { config: { public: true } }, async () => ({ ok: true }));
+  registerConnectionRoutes(app, deps.jira);
+
+  // The code is this route's credential, as a bearer token is for every other route.
+  app.post('/auth/code', { config: { public: true } }, async req => {
+    const { code } = z.object({ code: z.string().min(1).max(200) }).strict().parse(req.body);
+    return { token: tokens.redeemSignInCode(code, new Date()) };
+  });
+  app.post('/auth/codes', async req => ({ code: tokens.createSignInCode(req.actor.id, new Date()) }));
+
+  const repos = new RepoStore(deps.db);
+  registerRepoRoutes(app, repos);
+  const skillLibrary = new SkillLibrary(deps.db);
+  const skillTemplates = new SkillTemplateStore(deps.db);
+  registerSkillRoutes(app, { library: skillLibrary, store, clock: () => new Date().toISOString() });
+  registerSkillTemplateRoutes(app, { templates: skillTemplates, clock: () => new Date().toISOString() });
+  const mcpServers = new McpServerStore(deps.db);
+  registerMcpServerRoutes(app, { servers: mcpServers, clock: () => new Date().toISOString() });
+  registerUiCheckRoutes(app, { store, dispatcher, repos, newId, clock: () => new Date().toISOString() });
+  registerCommentRoutes(app, { store, clock: () => new Date().toISOString() });
+  registerTerminalRoutes(app, { hub: deps.terminals ?? new TerminalHub(store), leases: deps.leases, store });
+  const uploads = new UploadStore(deps.db);
+  registerUploadRoutes(app, { store, uploads, newId, clock: () => new Date().toISOString() });
+  registerNotificationRoutes(app, { notifications: deps.notifications });
+  const allowedDomains = new AllowedDomains(deps.db, repos);
+  registerAllowedDomainRoutes(app, { domains: allowedDomains, clock: () => new Date().toISOString() });
+  const lessons = new Lessons(deps.db, repos, newId);
+  registerLessonRoutes(app, { lessons, clock: () => new Date().toISOString() });
+  const ops = { dispatcher, store, config, repos, newId, tracker: deps.tracker, uploads };
+
+  registerMcpRoute(app, { ...ops, bus, leases: deps.leases, skillLibrary, skillTemplates, mcpServers, secrets: deps.secrets, allowedDomains, lessons });
+
+  // The pipelines as a new job runs them, ending in the PR approval.
+  app.get('/templates', async () => ({ templates: Object.keys(TEMPLATES).map(templateId => templateFor({ templateId, prGate: true })) }));
+
+  app.get('/models', async () => ({ agents: store.agentModels() }));
+
+  app.post('/jobs', async (req, reply) => reply.status(201).send(await createJob(ops, req.body, req.actor)));
+
+  app.get('/jobs', async (req) => {
+    const q = z.object({ status: z.enum(JOB_STATUSES as [JobStatus, ...JobStatus[]]).optional(), repoId: z.string().optional() }).parse(req.query);
+    const jobs = store.listJobs(q);
+    return { jobs, cards: Object.fromEntries(jobs.map(j => [j.id, jobCard(store, j)])) };
+  });
+
+  app.get<{ Params: { id: string } }>('/jobs/:id', async (req) => jobView(deps, requireJob(store, req.params.id)));
+
+  app.post<{ Params: { id: string } }>('/jobs/:id/commands', async (req) => runCommand(ops, req.params.id, req.body, req.actor));
+
+  app.get<{ Params: { id: string } }>('/jobs/:id/events', async (req) => {
+    const { after, limit } = Paging.parse(req.query);
+    requireJob(store, req.params.id);
+    return { events: store.eventsAfter(req.params.id as JobId, after, limit) };
+  });
+
+  app.get<{ Params: { id: string } }>('/jobs/:id/activity', async (req) => {
+    const { after, limit } = Paging.parse(req.query);
+    requireJob(store, req.params.id);
+    return { items: store.activityAfter(req.params.id as JobId, after, limit) };
+  });
+
+  app.get<{ Params: { id: string } }>('/jobs/:id/stream', async (req, reply) => {
+    streamJob(deps, req, reply.raw, requireJob(store, req.params.id).id);
+    reply.hijack();
+  });
+
+  app.get<{ Params: { id: string } }>('/jobs/:id/artifacts', async (req) => {
+    requireJob(store, req.params.id);
+    return { artifacts: store.listArtifacts(req.params.id as JobId) };
+  });
+
+  app.get<{ Params: { id: string } }>('/artifacts/:id', async (req) => {
+    const a = store.getArtifact(req.params.id);
+    if (!a) throw new HttpError(404, `artifact ${req.params.id} not found`, 'artifact_not_found');
+    return a;
+  });
+
+  app.post<{ Params: { id: string } }>('/jobs/:id/plan', async (req) => {
+    const { content } = z.object({ content: z.string().min(1) }).strict().parse(req.body);
+    const job = requireJob(store, req.params.id);
+    const problems = planProblems(content);
+    if (problems) throw new HttpError(400, problems, 'invalid_plan');
+    const { state } = store.transaction(() => {
+      const a = store.putArtifact(job.id, null, { kind: 'plan', content });
+      return dispatcher.operator(job.id, { type: 'revisePlan', artifactId: a.artifactId }, req.actor);
+    });
+    return { job: state, allowedActions: allowedActions(state) };
+  });
+
+  return app;
+}
+
+export function streamJob(deps: Pick<ServerDeps, 'store' | 'bus'>, req: FastifyRequest, res: import('node:http').ServerResponse, jobId: JobId): void {
+  const header = req.headers['last-event-id'];
+  const after = Number(Array.isArray(header) ? header[0] : header ?? 0) || 0;
+  const unsubs: Array<() => void> = [];
+  const sse = openSse(res, () => unsubs.forEach(u => u()));
+  let last = after;
+  // Replay and subscribe in the same tick: no event can be published in between.
+  for (let batch = deps.store.eventsAfter(jobId, last, 1000); batch.length > 0; batch = deps.store.eventsAfter(jobId, last, 1000)) {
+    for (const e of batch) { sse.event(e); last = e.seq; }
+  }
+  unsubs.push(deps.bus.subscribe(jobId, e => { if (e.seq > last) { sse.event(e); last = e.seq; } }));
+  unsubs.push(deps.bus.subscribeActivity(jobId, a => sse.activity(a)));
+}

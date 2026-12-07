@@ -1,0 +1,1 @@
+ALTER TABLE runners ADD COLUMN models_json TEXT NOT NULL DEFAULT '{}';

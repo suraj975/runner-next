@@ -1,0 +1,341 @@
+import { JobEventSchema, LEGACY_PREVIEW_APP, type Actor, type JobEvent, type JobEventBody } from './events.js';
+import { RUNNER_REPORT_EVENTS, type LeaseView, type OperatorCommand, type RunnerCommand } from './commands.js';
+import { JobConfigSchema, TERMINAL, type JobState } from './schemas.js';
+import { getTemplate, nextStep, phaseIndex, templateFor, type Template } from './templates.js';
+import { awaitsOperatorCheck, gateSubject, reduce } from './reducer.js';
+import type { JobId, PhaseRunId } from './ids.js';
+import type { BrowserCheckPolicy } from './repo-profile.js';
+import { unansweredComments } from './comments.js';
+import type { MessageAttachment } from './attachments.js';
+
+export type ErrorCode =
+  | 'job_exists' | 'job_not_found' | 'job_terminal' | 'not_allowed_in_status'
+  | 'stale_subject' | 'wrong_gate' | 'unknown_phase' | 'unknown_question' | 'agent_replying'
+  | 'invalid_config' | 'stale_lease' | 'stale_phase_run' | 'not_startable' | 'invalid_event'
+  | 'terminal_busy' | 'terminal_attached' | 'pr_closed' | 'pr_gate_reject' | 'message_required' | 'comment_unanswered';
+
+export class CommandError extends Error {
+  constructor(public code: ErrorCode, message: string) {
+    super(message);
+    this.name = 'CommandError';
+  }
+}
+
+/** `browserCheck`: the job's repo policy for a browser check that failed criteria; none means report only. */
+export interface DecideContext { now: string; actor: Actor; browserCheck?: BrowserCheckPolicy }
+
+/** The system actor that sends a job to Fix when the unattended browser check fails criteria, and starts the check in the operator's Chrome. */
+export const BROWSER_CHECK_ACTOR = 'browser_check';
+
+export type DecideRunnerContext = DecideContext;
+
+export function makeEvent(jobId: JobId, ctx: DecideContext, body: JobEventBody, phaseRunId: PhaseRunId | null = null): JobEvent {
+  return { jobId, at: ctx.now, actor: ctx.actor, phaseRunId, ...body } as JobEvent;
+}
+
+function requireStatus(state: JobState, allowed: JobState['status'][], what: string): void {
+  if (!allowed.includes(state.status)) {
+    throw new CommandError('not_allowed_in_status', `${what} is not allowed while the job is ${state.status}`);
+  }
+}
+
+export function decide(state: JobState | null, command: OperatorCommand, ctx: DecideContext): JobEvent[] {
+  if (command.type === 'createJob') {
+    if (state) throw new CommandError('job_exists', `job ${command.jobId} already exists`);
+    const parsed = JobConfigSchema.safeParse(command.config);
+    if (!parsed.success) throw new CommandError('invalid_config', parsed.error.issues.map(i => `${i.path.join('.')}: ${i.message}`).join('; '));
+    // A ref name git accepts and no shell or option can read as anything else.
+    if (command.baseBranch !== undefined && !/^[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}$/.test(command.baseBranch) || command.baseBranch?.includes('..')) {
+      throw new CommandError('invalid_config', `baseBranch: ${command.baseBranch} is not a branch name`);
+    }
+    try {
+      getTemplate(command.templateId);
+    } catch {
+      throw new CommandError('invalid_config', `unknown template ${command.templateId}`);
+    }
+    return [makeEvent(command.jobId, ctx, {
+      type: 'job.created', ticketKey: command.ticketKey, repoId: command.repoId, templateId: command.templateId, config: parsed.data, prGate: true,
+      ...(command.baseBranch ? { baseBranch: command.baseBranch } : {}),
+    })];
+  }
+  if (!state) throw new CommandError('job_not_found', 'job not found');
+  const files = 'attachments' in command && command.attachments?.length ? { attachments: command.attachments } : {};
+  if ((command.type === 'message' && !command.body.trim() || command.type === 'answer' && !command.answer.trim()) && !files.attachments) {
+    throw new CommandError('message_required', 'write a message or attach a file');
+  }
+  if (command.type === 'continueJob') return continueJob(state, command.body, ctx, files);
+  if (command.type === 'message' && canAsk(state)) {
+    return [makeEvent(state.id, ctx, { type: 'message.queued', messageId: command.messageId, body: command.body, ...files })];
+  }
+  if (TERMINAL.has(state.status)) throw new CommandError('job_terminal', `job is ${state.status}`);
+  const ev = (body: JobEventBody) => makeEvent(state.id, ctx, body);
+  const template = templateFor(state);
+  if (state.terminal && WAIT_FOR_DETACH.has(command.type)) {
+    throw new CommandError('terminal_attached', `${state.terminal.by} is driving this job in a terminal; detach first`);
+  }
+
+  switch (command.type) {
+    case 'message':
+      return [ev({ type: 'message.queued', messageId: command.messageId, body: command.body, ...files })];
+    case 'pause':
+      requireStatus(state, ['running', 'queued', 'preflight'], 'pause');
+      return [ev({ type: 'job.paused' })];
+    case 'resume':
+      requireStatus(state, ['paused'], 'resume');
+      return [ev({ type: 'job.resumed' })];
+    case 'configure': {
+      const parsed = JobConfigSchema.safeParse({ ...state.config, ...command.config });
+      if (!parsed.success) throw new CommandError('invalid_config', parsed.error.issues.map(i => `${i.path.join('.')}: ${i.message}`).join('; '));
+      return [ev({ type: 'job.configured', config: parsed.data })];
+    }
+    case 'revisePlan':
+      if (!template.phases.some(p => p.id === 'plan') || state.planRevision < 1) {
+        throw new CommandError('not_allowed_in_status', 'there is no plan to revise');
+      }
+      return [ev({ type: 'plan.revised', artifactId: command.artifactId, revision: state.planRevision + 1 })];
+    case 'rewind': {
+      const p = template.phases.find(x => x.id === command.toPhase);
+      if (!p || p.kind === 'gate') throw new CommandError('unknown_phase', `${command.toPhase} is not a phase of template ${template.id}`);
+      return [ev({ type: 'job.rewound', toPhase: command.toPhase, worktree: command.worktree })];
+    }
+    case 'sendBackToFix': {
+      if (!canSendBackToFix(state) || !template.phases.some(p => p.id === 'implementation')) {
+        throw new CommandError('not_allowed_in_status', 'a job can be sent back to fix only at the push approval, or when it stopped after implementation');
+      }
+      const comments = command.comments?.length ? { comments: command.comments, batchId: command.messageId } : {};
+      return [
+        ev({ type: 'job.sent_back', body: command.body, ...comments, ...files }),
+        ...(command.body.trim() ? [ev({ type: 'message.queued', messageId: command.messageId, body: command.body })] : []),
+      ];
+    }
+    case 'decideGate': {
+      if (state.status !== 'waiting' || state.gate !== command.gate) {
+        throw new CommandError('wrong_gate', `job is not waiting at gate ${command.gate}`);
+      }
+      if (command.gate === 'plan' && state.replying) {
+        throw new CommandError('agent_replying', 'the agent is replying and may revise the plan; decide once its reply is in');
+      }
+      if (command.gate === 'pr_gate' && command.decision === 'reject') {
+        throw new CommandError('pr_gate_reject', 'the PR approval has no reject: send changes to Fix, or cancel the job');
+      }
+      const subject = gateSubject(state);
+      if (command.subject !== subject) {
+        throw new CommandError('stale_subject', `gate subject is ${subject}, not ${command.subject}`);
+      }
+      return [ev({ type: 'gate.decided', gate: command.gate, decision: command.decision, subject: command.subject, note: command.note })];
+    }
+    case 'answer':
+      if (state.pendingQuestionId === null || state.pendingQuestionId !== command.questionId) {
+        throw new CommandError('unknown_question', `no pending question ${command.questionId}`);
+      }
+      return [
+        ev({ type: 'question.answered', questionId: command.questionId, answer: command.answer }),
+        ev({ type: 'message.queued', messageId: `answer-${command.questionId}`, body: command.answer, ...files }),
+      ];
+    case 'retry':
+      requireStatus(state, ['needs_input'], 'retry');
+      return [ev({ type: 'job.retried' })];
+    case 'cancel':
+      return [ev({ type: 'job.cancelled' })];
+    case 'attach':
+      if (state.terminal) throw new CommandError('terminal_busy', `${state.terminal.by} is already attached`);
+      requireStatus(state, ATTACHABLE, 'attach');
+      if (command.purpose === 'ui_check' && !anyAppReady(state)) {
+        // The job's own browser check: the runner starts the apps, and the session follows by itself.
+        if (awaitsOperatorCheck(state)) return [ev({ type: 'ui_check.requested' })];
+        throw new CommandError('not_allowed_in_status', 'a UI check needs a preview running; start one first');
+      }
+      return [ev({ type: 'terminal.attached', by: ctx.actor.id, purpose: command.purpose ?? 'session' })];
+    case 'detach':
+      if (!state.terminal) throw new CommandError('not_allowed_in_status', 'no terminal is attached');
+      return [ev({ type: 'terminal.detached', reason: 'operator' })];
+    case 'previewStart': {
+      requireStatus(state, PREVIEWABLE, 'previewStart');
+      const current = state.previews[command.app];
+      if (current && current.status !== 'failed') throw new CommandError('not_allowed_in_status', `the ${command.app} preview is already ${current.status}`);
+      return [ev({ type: 'preview.requested', app: command.app })];
+    }
+    case 'recordUiCheck': {
+      // A UI check is evidence about the verified commit, so it is taken only while no phase can change it.
+      requireStatus(state, PREVIEWABLE, 'recordUiCheck');
+      if (!state.headCommit) throw new CommandError('not_allowed_in_status', 'there is no verified commit to check');
+      const recorded = ev({ type: 'ui_check.recorded', artifactId: command.artifactId, commit: state.headCommit, passed: command.passed, failed: command.failed, notChecked: command.notChecked });
+      if (!awaitsOperatorCheck(state)) return [recorded];
+      // The check the job waited for: the phase is complete, so the session that made it lets go of the job.
+      const out = [recorded, ...(state.terminal ? [ev({ type: 'terminal.detached', reason: 'exited' })] : [])];
+      const sent = browserCheckFix(out.reduce(reduce, state), ctx);
+      return sent ? [...out, sent] : out;
+    }
+    case 'skipUiCheck':
+      if (!awaitsOperatorCheck(state)) throw new CommandError('not_allowed_in_status', 'a browser check is skipped only while the job waits for the operator to make it');
+      return [ev({ type: 'ui_check.skipped' })];
+    case 'holdUiCheck':
+      if (state.terminal?.purpose !== 'ui_check' || !state.headCommit) {
+        throw new CommandError('not_allowed_in_status', 'only an attached check session submits a check for the runner to complete');
+      }
+      return [ev({ type: 'ui_check.submitted', artifactId: command.artifactId }), ev({ type: 'terminal.detached', reason: 'exited' })];
+    case 'blockUiCheck':
+      if (!awaitsOperatorCheck(state) || state.terminal?.purpose !== 'ui_check') {
+        throw new CommandError('not_allowed_in_status', 'only the check session attached to a job that waits for its browser check can say it is blocked');
+      }
+      return [ev({ type: 'ui_check.blocked', reason: command.reason, detail: command.detail })];
+    case 'previewStop':
+      if (!state.previews[command.app]) throw new CommandError('not_allowed_in_status', `no ${command.app} preview is running`);
+      return [ev({ type: 'preview.stopped', app: command.app, reason: 'operator', detail: '' })];
+  }
+}
+
+/** More changes after the push, on the same branch and pull request, while the job waits at the PR approval and that pull request is open. */
+function continueJob(state: JobState, body: string, ctx: DecideContext, files: { attachments?: MessageAttachment[] }): JobEvent[] {
+  if (!atPrGate(state)) {
+    throw new CommandError('not_allowed_in_status', `changes are sent to Fix while the job waits at the PR approval; it is ${state.status}${state.gate ? ` at ${state.gate}` : ''}`);
+  }
+  if (state.terminal) throw new CommandError('terminal_attached', `${state.terminal.by} is driving this job in a terminal; detach first`);
+  if (state.prState !== 'open') {
+    throw new CommandError('pr_closed', `the pull request was ${state.prState}; start a new job for more changes`);
+  }
+  if (!body.trim()) throw new CommandError('message_required', 'say what to change');
+  return [makeEvent(state.id, ctx, { type: 'job.continued', body: body.trim(), round: jobRound(state) + 1, ...files })];
+}
+
+const atPrGate = (state: JobState): boolean => state.status === 'waiting' && state.gate === 'pr_gate';
+
+/** A finished job answers questions from its record in a read-only turn; its status stays as it is. */
+export function canAsk(state: JobState): boolean {
+  return TERMINAL.has(state.status);
+}
+
+export function canContinue(state: JobState): boolean {
+  return atPrGate(state) && state.prState === 'open' && !state.terminal;
+}
+
+/** Round 1 is the job as created; each follow-up after the push is the next round. */
+export function jobRound(state: Pick<JobState, 'followUps'>): number {
+  return state.followUps.length + 1;
+}
+
+/** After review there is a commit to change: at the push approval, or stopped needing the operator with a commit. */
+export function canSendBackToFix(state: JobState): boolean {
+  return (state.status === 'waiting' && state.gate === 'push_gate') || (state.status === 'needs_input' && state.headCommit !== null);
+}
+
+/** A preview runs the job's code only while no phase is changing or checking it. */
+export const PREVIEWABLE: JobState['status'][] = ['waiting', 'needs_input', 'paused'];
+
+/** A terminal takes over the session only when no phase is running it. */
+export const ATTACHABLE: JobState['status'][] = ['waiting', 'needs_input', 'paused'];
+const WAIT_FOR_DETACH = new Set(['resume', 'decideGate', 'retry', 'rewind', 'sendBackToFix', 'answer', 'revisePlan', 'skipUiCheck']);
+
+const anyAppReady = (state: JobState): boolean => Object.values(state.previews).some(p => p.status === 'ready');
+
+const PHASE_RUN_FREE = new Set(['ui_check.blocked', 'pull_request.checked', 'preflight.passed', 'preflight.failed', 'cost.recorded', 'turn.started', 'turn.ended', 'verification.invalidated', 'terminal.detached', 'preview.ready', 'preview.failed', 'preview.stopped']);
+
+export function decideRunner(state: JobState, lease: LeaseView | null, command: RunnerCommand, ctx: DecideRunnerContext): JobEvent[] {
+  if (lease === null || lease.generation !== command.generation) {
+    throw new CommandError('stale_lease', `lease generation ${command.generation} is not current (${lease?.generation ?? 'none'})`);
+  }
+  const template = templateFor(state);
+
+  if (command.type === 'startPhase') {
+    const phase = template.phases.find(p => p.id === command.phaseId);
+    if (state.status !== 'queued' || state.phase !== command.phaseId || !phase || phase.kind === 'gate' || state.prCheckPending) {
+      throw new CommandError('not_startable', `cannot start ${command.phaseId}: job is ${state.status} at ${state.phase}`);
+    }
+    return [makeEvent(state.id, ctx, { type: 'phase.started', phaseId: command.phaseId, attemptNo: (state.attempts[command.phaseId] ?? 0) + 1 }, command.phaseRunId)];
+  }
+
+  const out: JobEvent[] = [];
+  let s = state;
+  for (const report of command.events) {
+    if (!(RUNNER_REPORT_EVENTS as readonly string[]).includes(report.type)) {
+      throw new CommandError('invalid_event', `a runner may not report ${String(report.type)}`);
+    }
+    if (!PHASE_RUN_FREE.has(report.type) && command.phaseRunId !== s.currentPhaseRunId) {
+      throw new CommandError('stale_phase_run', `phase run ${command.phaseRunId} is not current (${s.currentPhaseRunId})`);
+    }
+    const parsed = JobEventSchema.safeParse({ ...report, jobId: state.id, at: ctx.now, actor: ctx.actor, phaseRunId: command.phaseRunId });
+    if (!parsed.success) {
+      throw new CommandError('invalid_event', `${report.type}: ${parsed.error.issues.map(i => `${i.path.join('.')}: ${i.message}`).join('; ')}`);
+    }
+    const event = parsed.data;
+    if (event.type === 'preview.ready' || event.type === 'preview.failed' || event.type === 'preview.stopped') {
+      const app = event.app ?? LEGACY_PREVIEW_APP;
+      const status = s.previews[app]?.status;
+      // While the operator's check is due the runner starts the apps the change touches by itself.
+      const unasked = event.type === 'preview.ready' && status === undefined && awaitsOperatorCheck(s) && s.uiCheckAutoStart === 'due';
+      if (event.type !== 'preview.stopped' && status !== 'starting' && !unasked) {
+        throw new CommandError('invalid_event', `no ${app} preview is starting (${status ?? 'none'})`);
+      }
+      if (event.type === 'preview.stopped' && (!status || status === 'failed')) {
+        throw new CommandError('invalid_event', `no ${app} preview is running`);
+      }
+    }
+    if (event.type === 'pull_request.checked' && !(s.prCheckPending && s.status === 'queued') && !atPrGate(s)) {
+      throw new CommandError('invalid_event', 'no pull request check is pending');
+    }
+    if (event.type === 'ui_check.blocked' && !awaitsOperatorCheck(s)) {
+      throw new CommandError('invalid_event', 'the job does not wait for the operator\'s browser check');
+    }
+    if (event.type === 'terminal.detached' && !s.terminal) {
+      throw new CommandError('invalid_event', 'no terminal is attached');
+    }
+    if (event.type === 'verification.invalidated' && !verifiedAndWaiting(s, template)) {
+      throw new CommandError('invalid_event', `nothing verified to invalidate while the job is ${s.status} at ${s.phase}`);
+    }
+    if ((event.type === 'phase.succeeded' || event.type === 'phase.failed') && event.phaseId !== s.phase) {
+      throw new CommandError('invalid_event', `${event.type} for ${event.phaseId} while the job is at ${s.phase}`);
+    }
+    if (event.type === 'phase.output_submitted' && event.output === 'implementation_report' && s.fixRequest && s.fixComments) {
+      const missing = unansweredComments(s.fixComments.comments, event.commentAnswers ?? []);
+      if (missing.length > 0) {
+        throw new CommandError('comment_unanswered', `operatorComments has no answer for comment ${missing.join(', ')}; give one entry per comment: addressed, or not_changed with the reason`);
+      }
+    }
+    out.push(event);
+    s = reduce(s, event);
+    if (event.type === 'phase.succeeded' && s.config.autoApprovePlan && s.status === 'waiting' && s.gate === 'plan' && s.planReadiness === 'ready') {
+      const approval = makeEvent(state.id, { now: ctx.now, actor: { kind: 'system', id: 'autopilot' } },
+        { type: 'gate.decided', gate: 'plan', decision: 'approve', subject: gateSubject(s)!, note: 'autopilot' });
+      out.push(approval);
+      s = reduce(s, approval);
+    }
+    const sent = event.type === 'phase.succeeded' && event.phaseId === 'ui_check' ? browserCheckFix(s, ctx) : null;
+    if (sent) {
+      out.push(sent);
+      s = reduce(s, sent);
+    }
+    if (event.type === 'phase.succeeded' && s.config.autoPush && s.trustedInputsChanged.length === 0 && s.status === 'waiting' && s.gate === 'push_gate'
+      && nextStep(template, event.phaseId).kind === 'gate') {
+      const subject = gateSubject(s);
+      if (subject) {
+        const approval = makeEvent(state.id, { now: ctx.now, actor: { kind: 'system', id: 'auto_push' } },
+          { type: 'gate.decided', gate: 'push_gate', decision: 'approve', subject, note: 'auto_push' });
+        out.push(approval);
+        s = reduce(s, approval);
+      }
+    }
+  }
+  if (awaitsOperatorCheck(s) && s.uiCheckAutoStart === 'due' && !s.terminal && anyAppReady(s)) {
+    out.push(makeEvent(state.id, { now: ctx.now, actor: { kind: 'system', id: BROWSER_CHECK_ACTOR } }, { type: 'terminal.attached', by: BROWSER_CHECK_ACTOR, purpose: 'ui_check' }));
+  }
+  return out;
+}
+
+/** A completed browser check that failed criteria sends the job to Fix by itself, when the repo says so and rounds are left. */
+function browserCheckFix(s: JobState, ctx: DecideContext): JobEvent | null {
+  const policy = ctx.browserCheck;
+  if (policy?.onFail !== 'fix' || s.uiCheckFailed === 0 || s.browserFixRounds >= policy.maxFixRounds) return null;
+  if (!templateFor(s).phases.some(p => p.id === 'implementation')) return null;
+  const failed = s.uiCheckFailed;
+  return makeEvent(s.id, { now: ctx.now, actor: { kind: 'system', id: BROWSER_CHECK_ACTOR } }, {
+    type: 'job.sent_back', body: `The browser check failed ${failed} ${failed === 1 ? 'criterion' : 'criteria'}; fix ${failed === 1 ? 'it' : 'them'}.`,
+    browserCheck: { failed, round: s.browserFixRounds + 1, maxRounds: policy.maxFixRounds },
+  });
+}
+
+/** A verified commit exists and no phase is running, at a step after verification. */
+function verifiedAndWaiting(s: JobState, template: Template): boolean {
+  if (s.headCommit === null || !s.phase || !['queued', 'waiting'].includes(s.status)) return false;
+  if (!template.phases.some(p => p.id === 'verification')) return false;
+  return phaseIndex(template, s.phase) > phaseIndex(template, 'verification');
+}

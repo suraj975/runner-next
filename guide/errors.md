@@ -1,0 +1,111 @@
+# Error codes
+
+Every refused request answers with a named code and a message that says what was wrong: `{"code": "...",
+"message": "..."}`. The web UI shows the message; scripts and other agents can act on the code. A test keeps this list
+in step with the codes in the control plane and core, so a new code needs a line here.
+
+## Signing in and access
+
+| Code | What to do |
+|---|---|
+| `unauthorized` | Sign in again: the token is missing, wrong or revoked. `npm start` opens a sign-in link. |
+| `forbidden` | Use the right kind of token: a runner token cannot use the operator's routes, and the other way round. |
+| `out_of_scope` | A browser-check session may act only on its own job. |
+| `sign_in_code_invalid` | The link was not made by this Runner Next. Start it again, or make a link in Settings. |
+| `sign_in_code_used` | A sign-in link works once. Make a new one. |
+| `sign_in_code_expired` | A sign-in link lasts ten minutes. Make a new one. |
+
+## Jobs and commands
+
+| Code | What to do |
+|---|---|
+| `job_not_found` | Check the job id. |
+| `job_terminal` | The job is done or cancelled; start a new one. |
+| `not_allowed_in_status` | The command does not fit where the job is now; the job page shows the commands it allows. |
+| `stale_phase_run` | Nothing to do: a report arrived for a phase run that has already ended. |
+| `invalid_plan` | Fix the plan the message names, then submit it again. |
+| `invalid_request` | Fix the field the message names. |
+| `unknown_repo` | Register the repository first, on the Repos page. |
+| `unknown_environment` | Use one of the environments the message lists, or add it to the repo's profile. |
+| `artifact_not_found` | The artifact id is wrong, or belongs to another job. |
+| `file_not_found` | The file is not part of that artifact. |
+| `comment_not_found` | The comment was deleted, or belongs to another job. |
+| `comment_not_draft` | A comment already sent cannot be changed. |
+| `invalid_comment` | Fix the part of the comment the message names. |
+
+## Attachments and uploads
+
+| Code | What to do |
+|---|---|
+| `attachment_type` | Send a PNG, JPEG, GIF or WebP image, or a text file. |
+| `attachment_not_found` | The attachment is not one of this job's. |
+| `too_many_attachments` | Send fewer files with one message. |
+| `upload_not_found` | The upload expired or was used; upload the file again. |
+
+## Previews
+
+| Code | What to do |
+|---|---|
+| `preview_not_configured` | Add an environment with the app to run to the repo's profile. |
+| `preview_app_unknown` | Use an app named in the repo's environment. |
+
+## Repositories, runners and agents
+
+| Code | What to do |
+|---|---|
+| `repo_not_found` | Check the repository id. |
+| `repo_exists` | A repository with that id is registered already; change it instead. |
+| `runner_not_found` | Start the runner, or check its id on the Runners page. |
+| `agent_not_on_runner` | Install or sign in to that agent on the runner, or pick another. |
+| `sign_in_not_found` | The agent sign-in was cancelled or finished; start it again. |
+| `sign_in_in_progress` | Finish or cancel the sign-in already running on that runner. |
+| `not_waiting_for_code` | That sign-in is not asking for a code. |
+| `not_cleanable` | Nothing to do: the job's working copy is not due for clean-up. |
+
+## Skills
+
+| Code | What to do |
+|---|---|
+| `invalid_skill` | Fix the front matter the message names: `name`, `description` and `phases`. |
+| `skill_conflicts` | Rewrite the sentences listed so the skill fits the phase ([phases.md](phases.md)), or keep it as written on purpose. |
+| `skill_not_found` | Check the skill's name on the Skills page. |
+| `invalid_skill_template` | Fix the template field the message names. |
+| `skill_template_not_found` | Check the template's name. |
+| `skill_template_shipped` | A template shipped with Runner Next cannot be deleted; make your own instead. |
+
+## Secrets, MCP servers and Jira
+
+| Code | What to do |
+|---|---|
+| `invalid_secret_name` | Use letters, digits and `_`, not starting with a digit. |
+| `secret_value_required` | Type a value. |
+| `secret_too_long` | A secret is at most 2,000 bytes. |
+| `secret_not_found` | That runner has no saved secret of that name. |
+| `mcp_server_not_found` | Check the server's name on the MCP servers page. |
+| `jira_in_config` | The Jira site is in the control plane config file; change it there. |
+| `jira_not_configured` | Add the Jira site and email, and the API token, in Settings. |
+
+## Allowed domains
+
+| Code | What to do |
+|---|---|
+| `domain_invalid` | Use a host name such as `learn.microsoft.com`, or `*.example.com` for its subdomains. |
+| `domain_exists` | That domain is already allowed there. |
+| `domain_not_found` | That domain is not on the list. |
+| `lesson_not_found` | That lesson does not exist; reload the Lessons page. |
+| `lesson_invalid` | A lesson needs text, at most 300 characters, and at least one phase. |
+| `lesson_exists` | The same lesson is already kept for that repo, or for every repo. |
+| `lesson_limit` | A repo keeps at most 30 lessons, counting those for every repo. Remove one first. |
+| `lesson_not_proposed` | Only a proposed lesson is kept or dropped; this one was decided already. |
+| `lesson_not_kept` | Only a kept lesson is edited or removed. |
+
+## Notifications
+
+| Code | What to do |
+|---|---|
+| `webhook_url_required` | Paste the webhook address. |
+| `webhook_too_long` | The address is longer than a webhook address can be; check you pasted only the address. |
+| `webhook_host_not_allowed` | Use a Slack or Microsoft Teams webhook address; the message lists the hosts allowed. |
+| `webhook_not_set` | Save a webhook address before sending a test message. |
+| `webhook_not_stored` | The secret store refused the address; the message says why (on macOS, unlock the keychain). |
+| `test_message_failed` | The webhook refused the test message; check the address is still active. |

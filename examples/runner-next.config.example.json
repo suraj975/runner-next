@@ -1,0 +1,14 @@
+{
+  "dataDir": "/home/me/runner-next/data",
+  "port": 4100,
+  "host": "127.0.0.1",
+  "jira": {
+    "baseUrl": "https://example.atlassian.net",
+    "email": "bot@example.com",
+    "fields": { "acceptanceCriteria": "customfield_10100" }
+  },
+  "alerts": {
+    "uiUrl": "http://localhost:5173",
+    "targets": [{ "type": "slack", "webhookEnv": "SLACK_WEBHOOK_URL", "on": ["needs_you", "failed"] }]
+  }
+}

@@ -1,0 +1,270 @@
+// @vitest-environment jsdom
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
+import { useState } from 'react';
+import { render, screen, fireEvent, cleanup, within, waitFor } from '@testing-library/react';
+import { entryKey, linkBaseOf, newEntries, tabTitle, waited, wanted, type AttentionEntry, type NotificationSettings, type NotificationsView } from '../lib/attention';
+
+globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
+
+const DEFAULTS: NotificationSettings = { browser: false, chat: false, chatKind: 'slack', kinds: ['plan_approval', 'push_approval', 'question', 'stopped', 'pr_merged'], scope: 'mine', remindAfterMinutes: 30, quiet: null, linkBase: null };
+const ADDRESS = 'https://hooks.slack.com/services/T000/B000/never-on-the-page';
+const SINCE = new Date(Date.now() - 41 * 60_000 - 5_000).toISOString();
+const entry = (over: Partial<AttentionEntry> = {}): AttentionEntry => ({
+  jobId: 'j1', kind: 'question', line: 'Request date or approval date?', ticketKey: 'ABC-3811', repoId: 'web', repo: 'web-app', since: SINCE, mine: true, ...over,
+});
+
+let waiting: AttentionEntry[] = [];
+let view: NotificationsView = { settings: DEFAULTS, webhookSet: false, lastFailure: null };
+const saveNotifications = vi.fn(async (s: NotificationSettings) => (view = { ...view, settings: s, webhookSet: view.webhookSet && s.chatKind === view.settings.chatKind }));
+const setNotificationWebhook = vi.fn(async (_url: string) => (view = { ...view, webhookSet: true }));
+const removeNotificationWebhook = vi.fn(async () => (view = { ...view, webhookSet: false }));
+const testNotification = vi.fn(async () => ({ sent: true }));
+vi.mock('../lib/api', () => ({
+  api: {
+    attention: vi.fn(async () => waiting),
+    notifications: vi.fn(async () => view),
+    saveNotifications: (s: NotificationSettings) => saveNotifications(s),
+    setNotificationWebhook: (url: string) => setNotificationWebhook(url),
+    removeNotificationWebhook: () => removeNotificationWebhook(),
+    testNotification: () => testNotification(),
+  },
+}));
+
+const { NotificationBell } = await import('./NotificationBell');
+
+/** What the browser was asked to show. */
+const shown: Array<{ title: string; body?: string; tag?: string }> = [];
+class FakeNotification {
+  static permission: NotificationPermission = 'default';
+  static requestPermission = vi.fn(async () => FakeNotification.permission);
+  onclick: (() => void) | null = null;
+  constructor(title: string, options: NotificationOptions = {}) { shown.push({ title, body: options.body, tag: options.tag }); }
+  close() {}
+}
+
+function Bell() {
+  const [open, setOpen] = useState(false);
+  return <NotificationBell pollMs={10} settingsOpen={open} onSettingsOpen={setOpen} />;
+}
+
+beforeEach(() => {
+  waiting = [];
+  view = { settings: DEFAULTS, webhookSet: false, lastFailure: null };
+  shown.length = 0;
+  FakeNotification.permission = 'default';
+  FakeNotification.requestPermission.mockClear();
+  (window as unknown as { Notification: unknown }).Notification = FakeNotification;
+  for (const f of [saveNotifications, setNotificationWebhook, removeNotificationWebhook, testNotification]) f.mockClear();
+});
+afterEach(cleanup);
+
+const openSettings = async () => {
+  fireEvent.click(await screen.findByRole('button', { name: /^Notifications/ }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Notification settings' }));
+  return screen.findByRole('dialog', { name: 'Notification settings' });
+};
+
+describe('what waits, in words', () => {
+  it('the tab title carries the count while it is above zero', () => {
+    expect(tabTitle(0)).toBe('Runner Next');
+    expect(tabTitle(3)).toBe('(3) Runner Next');
+  });
+
+  it('an entry is new when it was not there at the last look; the first look has no news', () => {
+    const a = entry();
+    const b = entry({ jobId: 'j2' });
+    expect(newEntries(null, [a, b])).toEqual([]);
+    expect(newEntries(new Set([entryKey(a)]), [a, b])).toEqual([b]);
+    // The same job waiting again later is another wait.
+    expect(newEntries(new Set([entryKey(a)]), [{ ...a, since: '2026-11-27T12:00:00.000Z' }])).toHaveLength(1);
+  });
+
+  it('the settings choose the kinds and whose jobs', () => {
+    expect(wanted(DEFAULTS, entry())).toBe(true);
+    expect(wanted(DEFAULTS, entry({ mine: false }))).toBe(false);
+    expect(wanted({ ...DEFAULTS, scope: 'all' }, entry({ mine: false }))).toBe(true);
+    expect(wanted({ ...DEFAULTS, kinds: ['stopped'] }, entry())).toBe(false);
+  });
+
+  it('how long, and the app\'s own address', () => {
+    const now = Date.parse('2026-11-27T12:00:00.000Z');
+    expect(waited('2026-11-27T11:59:40.000Z', now)).toBe('just now');
+    expect(waited('2026-11-27T11:19:00.000Z', now)).toBe('41 min');
+    expect(waited('2026-11-27T09:55:00.000Z', now)).toBe('2 h 5 min');
+    expect(waited('2026-11-27T10:00:00.000Z', now)).toBe('2 h');
+    expect(waited('2026-11-25T10:00:00.000Z', now)).toBe('2 d');
+    expect(linkBaseOf({ origin: 'http://mac.local:5173', pathname: '/' })).toBe('http://mac.local:5173');
+    expect(linkBaseOf({ origin: 'https://runner.example', pathname: '/app/' })).toBe('https://runner.example/app');
+  });
+});
+
+describe('the bell', () => {
+  it('shows how many jobs wait, lists them longest first as given, and each entry opens its job', async () => {
+    waiting = [entry(), entry({ jobId: 'j2', kind: 'plan_approval', line: 'The plan is ready for your approval', ticketKey: 'ABC-3900', since: new Date(Date.now() - 5 * 60_000).toISOString() })];
+    render(<Bell />);
+    const bell = await screen.findByRole('button', { name: 'Notifications: 2 waiting' });
+    expect(bell.textContent).toBe('2');
+    fireEvent.click(bell);
+    const items = within(await screen.findByRole('list', { name: 'Jobs waiting' })).getAllByRole('listitem');
+    expect(items.map(li => li.querySelector('a')!.getAttribute('href'))).toEqual(['#/jobs/j1', '#/jobs/j2']);
+    expect(items[0]!.textContent).toContain('ABC-3811');
+    expect(items[0]!.textContent).toContain('A question');
+    expect(items[0]!.textContent).toContain('Request date or approval date?');
+    expect(items[0]!.textContent).toContain('41 min');
+    expect(items[0]!.textContent).toContain('web-app');
+    expect(items[1]!.textContent).toContain('Plan approval');
+  });
+
+  it('says so when nothing waits', async () => {
+    render(<Bell />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Notifications: nothing waits' }));
+    expect(await screen.findByText('No job waits for an operator.')).toBeTruthy();
+  });
+
+  it('keeps the count in the tab title, and takes it out at zero', async () => {
+    waiting = [entry(), entry({ jobId: 'j2' })];
+    const { unmount } = render(<Bell />);
+    await waitFor(() => expect(document.title).toBe('(2) Runner Next'));
+    waiting = [entry()];
+    await waitFor(() => expect(document.title).toBe('(1) Runner Next'));
+    waiting = [];
+    await waitFor(() => expect(document.title).toBe('Runner Next'));
+    waiting = [entry()];
+    await waitFor(() => expect(document.title).toBe('(1) Runner Next'));
+    unmount();
+    expect(document.title).toBe('Runner Next');
+  });
+});
+
+describe('system notifications', () => {
+  it('one for an entry that was not there before, when switched on and the browser allows it', async () => {
+    view = { ...view, settings: { ...DEFAULTS, browser: true } };
+    FakeNotification.permission = 'granted';
+    waiting = [entry()];
+    render(<Bell />);
+    await screen.findByRole('button', { name: 'Notifications: 1 waiting' });
+    // What already waited when the page opened is not news.
+    expect(shown).toEqual([]);
+
+    const fresh = entry({ jobId: 'j2', kind: 'stopped', line: 'FIGMA_API_KEY is not set on runner my-mac', ticketKey: 'ABC-3900' });
+    waiting = [entry(), fresh, entry({ jobId: 'j3', mine: false }), entry({ jobId: 'j4', kind: 'finished' })];
+    await screen.findByRole('button', { name: 'Notifications: 4 waiting' });
+    expect(shown).toEqual([{ title: 'ABC-3900: Stopped', body: 'FIGMA_API_KEY is not set on runner my-mac', tag: entryKey(fresh) }]);
+    // The next looks at the same list show nothing more.
+    await new Promise(r => setTimeout(r, 40));
+    expect(shown).toHaveLength(1);
+    expect(FakeNotification.requestPermission).not.toHaveBeenCalled();
+  });
+
+  it('none while switched off, and none while the browser does not allow them', async () => {
+    FakeNotification.permission = 'granted';
+    render(<Bell />);
+    await screen.findByRole('button', { name: 'Notifications: nothing waits' });
+    waiting = [entry()];
+    await screen.findByRole('button', { name: 'Notifications: 1 waiting' });
+    expect(shown).toEqual([]);
+    cleanup();
+
+    view = { ...view, settings: { ...DEFAULTS, browser: true } };
+    FakeNotification.permission = 'denied';
+    waiting = [];
+    render(<Bell />);
+    await screen.findByRole('button', { name: 'Notifications: nothing waits' });
+    waiting = [entry()];
+    await screen.findByRole('button', { name: 'Notifications: 1 waiting' });
+    expect(shown).toEqual([]);
+    // Loading the page never asks for permission.
+    expect(FakeNotification.requestPermission).not.toHaveBeenCalled();
+  });
+
+  it('permission is asked when the switch is turned on, and the switch stays off when the browser says no', async () => {
+    render(<Bell />);
+    const dialog = await openSettings();
+    FakeNotification.permission = 'denied';
+    fireEvent.click(within(dialog).getByRole('switch', { name: /System notifications/ }));
+    expect((await within(dialog).findByRole('alert')).textContent).toContain('does not allow notifications');
+    expect(FakeNotification.requestPermission).toHaveBeenCalledTimes(1);
+    expect(saveNotifications).not.toHaveBeenCalled();
+
+    FakeNotification.permission = 'granted';
+    fireEvent.click(within(dialog).getByRole('switch', { name: /System notifications/ }));
+    await waitFor(() => expect(saveNotifications).toHaveBeenCalledWith({ ...DEFAULTS, browser: true, linkBase: 'http://localhost:3000' }));
+    await waitFor(() => expect(within(dialog).getByRole('switch', { name: /System notifications/ }).getAttribute('aria-checked')).toBe('true'));
+  });
+});
+
+describe('notification settings', () => {
+  it('the switches and choices save as they change, with the web app\'s own address for the link', async () => {
+    render(<Bell />);
+    const dialog = await openSettings();
+    expect(within(dialog).queryByRole('group', { name: 'Webhook address' })).toBeNull();
+    fireEvent.click(within(dialog).getByRole('switch', { name: /Chat message/ }));
+    await within(dialog).findByRole('group', { name: 'Webhook address' });
+    expect(saveNotifications).toHaveBeenLastCalledWith({ ...DEFAULTS, chat: true, linkBase: 'http://localhost:3000' });
+
+    fireEvent.change(within(dialog).getByRole('combobox', { name: 'Reminder' }), { target: { value: 'off' } });
+    await waitFor(() => expect(saveNotifications).toHaveBeenLastCalledWith(expect.objectContaining({ remindAfterMinutes: null })));
+    fireEvent.change(within(dialog).getByRole('combobox', { name: 'Which jobs' }), { target: { value: 'all' } });
+    await waitFor(() => expect(saveNotifications).toHaveBeenLastCalledWith(expect.objectContaining({ scope: 'all' })));
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: 'Finished' }));
+    await waitFor(() => expect(saveNotifications).toHaveBeenLastCalledWith(expect.objectContaining({ kinds: ['plan_approval', 'push_approval', 'question', 'stopped', 'pr_merged', 'finished'] })));
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: 'Stopped' }));
+    await waitFor(() => expect(saveNotifications).toHaveBeenLastCalledWith(expect.objectContaining({ kinds: ['plan_approval', 'push_approval', 'question', 'pr_merged', 'finished'] })));
+
+    fireEvent.click(within(dialog).getByRole('switch', { name: /Quiet hours/ }));
+    await waitFor(() => expect(saveNotifications).toHaveBeenLastCalledWith(expect.objectContaining({ quiet: { from: '22:00', to: '07:00', timeZone: expect.any(String) } })));
+    fireEvent.change(await within(dialog).findByLabelText('Quiet to'), { target: { value: '06:30' } });
+    await waitFor(() => expect(saveNotifications).toHaveBeenLastCalledWith(expect.objectContaining({ quiet: expect.objectContaining({ from: '22:00', to: '06:30' }) })));
+    fireEvent.change(within(dialog).getByRole('combobox', { name: 'Chat app' }), { target: { value: 'teams' } });
+    await waitFor(() => expect(saveNotifications).toHaveBeenLastCalledWith(expect.objectContaining({ chatKind: 'teams' })));
+    await within(dialog).findByLabelText('Teams webhook address');
+  });
+
+  it('the webhook address is write-only: typed once, then dots with Replace, Remove and Send a test', async () => {
+    view = { ...view, settings: { ...DEFAULTS, chat: true } };
+    render(<Bell />);
+    const dialog = await openSettings();
+    const field = within(dialog).getByLabelText('Slack webhook address') as HTMLInputElement;
+    expect(field.type).toBe('password');
+    expect(within(dialog).queryByRole('button', { name: 'Send a test' })).toBeNull();
+    fireEvent.change(field, { target: { value: ADDRESS } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await within(dialog).findByRole('button', { name: 'Send a test' });
+    expect(setNotificationWebhook).toHaveBeenCalledWith(ADDRESS);
+    expect(within(dialog).queryByLabelText('Slack webhook address')).toBeNull();
+    expect(dialog.innerHTML).not.toContain('never-on-the-page');
+    expect(dialog.textContent).toContain('••••••••');
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Send a test' }));
+    expect((await within(dialog).findByRole('status')).textContent).toContain('Runner Next can reach this channel');
+    expect(testNotification).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Replace' }));
+    const again = within(dialog).getByLabelText('Slack webhook address') as HTMLInputElement;
+    expect(again.value).toBe('');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Remove' }));
+    await within(dialog).findByLabelText('Slack webhook address');
+    expect(removeNotificationWebhook).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows the last message that failed, and a refused address by its code', async () => {
+    view = { settings: { ...DEFAULTS, chat: true }, webhookSet: true, lastFailure: { at: '2026-11-27T10:00:00.000Z', status: 404 } };
+    render(<Bell />);
+    const dialog = await openSettings();
+    expect(dialog.textContent).toContain('Last message failed: the channel answered 404');
+    testNotification.mockRejectedValueOnce(Object.assign(new Error('the channel did not answer'), { code: 'test_message_failed' }));
+    view = { ...view, lastFailure: { at: '2026-11-27T10:05:00.000Z', status: null } };
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Send a test' }));
+    expect((await within(dialog).findByRole('alert')).textContent).toBe('test_message_failed: the channel did not answer');
+    await waitFor(() => expect(dialog.textContent).toContain('Last message failed: the channel did not answer'));
+
+    setNotificationWebhook.mockRejectedValueOnce(Object.assign(new Error('a Slack webhook is an https address on hooks.slack.com'), { code: 'webhook_host_not_allowed' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Replace' }));
+    fireEvent.change(within(dialog).getByLabelText('Slack webhook address'), { target: { value: 'https://evil.example/hook' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(within(dialog).getByRole('alert').textContent).toContain('webhook_host_not_allowed'));
+    // A refused address stays in the field to be corrected, still masked.
+    expect((within(dialog).getByLabelText('Slack webhook address') as HTMLInputElement).type).toBe('password');
+  });
+});

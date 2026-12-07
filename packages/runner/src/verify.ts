@@ -1,0 +1,139 @@
+import { createHash } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
+import { basename, join } from 'node:path';
+import { promisify } from 'node:util';
+import type { RepoProfile } from '@runner-next/core';
+import type { run as runFn } from './exec.js';
+import { dependenciesOutsideWorktree } from './dependency-dirs.js';
+import { changedFiles, commitAll, headSha, porcelainStatus, restoreTracked } from './git.js';
+
+export interface VerificationCheck { name: string; exitCode: number; durationMs: number; timedOut: boolean; outputTail: string }
+
+export interface VerificationResult {
+  status: 'pass' | 'fail';
+  headCommit: string;
+  changedFiles: string[];
+  /** Changed files that can change what the checks prove; autopush waits for a person when any are listed. */
+  trustedInputs: string[];
+  checks: VerificationCheck[];
+  failure: string | null;
+}
+
+const OUTPUT_CAP = 200 * 1024;
+const SETUP_TIMEOUT = 10 * 60_000;
+const VERIFY_TIMEOUT = 20 * 60_000;
+
+export function underForbidden(file: string, forbiddenPaths: string[]): boolean {
+  return forbiddenPaths.some(f => file === f.replace(/\/$/, '') || file.startsWith(f.endsWith('/') ? f : `${f}/`));
+}
+
+function tail(stdout: string, stderr: string): string {
+  const all = stderr ? `${stdout}${stdout.endsWith('\n') || !stdout ? '' : '\n'}${stderr}` : stdout;
+  const buf = Buffer.from(all);
+  return buf.length <= OUTPUT_CAP ? all : buf.subarray(buf.length - OUTPUT_CAP).toString('utf8').replace(/^�+/, '');
+}
+
+function normalise(output: string): string {
+  return output
+    .replace(/\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:?\d{2})?/g, '<time>')
+    .replace(/\d+(\.\d+)?\s?(ms|s)\b/g, '<duration>')
+    .replace(/\b[0-9a-f]{7,}\b/gi, '<hex>')
+    .replace(/(\/[\w.@+-]+)+/g, '<path>');
+}
+
+const CI_PATHS = ['.github/workflows/', '.azure-pipelines/', 'azure-pipelines.yml', '.gitlab-ci.yml'];
+const execGit = promisify(execFile);
+
+async function scriptsOf(read: () => Promise<string>): Promise<string> {
+  try {
+    return JSON.stringify((JSON.parse(await read()) as { scripts?: unknown }).scripts ?? {});
+  } catch {
+    return '{}';
+  }
+}
+
+/** CI files, the profile's trusted paths, and package.json files whose `scripts` differ from the base commit. */
+export async function trustedInputs(worktree: string, baseCommit: string, changed: string[], trustedPaths: string[]): Promise<string[]> {
+  const out: string[] = [];
+  for (const f of changed) {
+    if (underForbidden(f, [...CI_PATHS, ...trustedPaths])) out.push(f);
+    else if (basename(f) === 'package.json') {
+      const before = await scriptsOf(async () => (await execGit('git', ['show', `${baseCommit}:${f}`], { cwd: worktree })).stdout);
+      const after = await scriptsOf(() => readFile(join(worktree, f), 'utf8'));
+      if (before !== after) out.push(f);
+    }
+  }
+  return out.sort();
+}
+
+export function fingerprint(result: VerificationResult): string | null {
+  if (result.status === 'pass') return null;
+  const failed = result.checks.find(c => c.exitCode !== 0 || c.timedOut) ?? result.checks.at(-1);
+  return createHash('sha256')
+    .update([result.failure ?? '', failed?.name ?? '', normalise(failed?.outputTail ?? '')].join('\0'))
+    .digest('hex');
+}
+
+export async function runVerification(deps: { run: typeof runFn }, a: {
+  worktree: string; jobDir: string; baseCommit: string; profile: RepoProfile; ticketKey: string; setupDone: boolean;
+}): Promise<{ result: VerificationResult; setupRan: boolean }> {
+  const changed = await changedFiles(a.worktree, a.baseCommit);
+  const trusted = await trustedInputs(a.worktree, a.baseCommit, changed, a.profile.trustedPaths);
+  const fail = async (failure: string, checks: VerificationCheck[], setupRan = false) =>
+    ({ result: { status: 'fail' as const, headCommit: await headSha(a.worktree), changedFiles: changed, trustedInputs: trusted, checks, failure }, setupRan });
+
+  if (changed.length === 0) return fail('no_changes', []);
+  const forbidden = changed.filter(f => underForbidden(f, a.profile.forbiddenPaths));
+  if (forbidden.length > 0) {
+    return fail('forbidden_paths', [{ name: 'forbidden_paths', exitCode: 1, durationMs: 0, timedOut: false, outputTail: forbidden.join('\n') }]);
+  }
+
+  const outside = dependenciesOutsideWorktree(a.worktree, a.profile);
+  if (outside.length > 0) {
+    return fail('dependencies_outside_worktree', [{ name: 'dependencies_outside_worktree', exitCode: 1, durationMs: 0, timedOut: false,
+      outputTail: `Dependency folders link outside the job's worktree; setup would install through them:\n${outside.join('\n')}` }]);
+  }
+
+  const checks: VerificationCheck[] = [];
+  const exec = async (name: string, command: string, timeoutMs: number) => {
+    const r = await deps.run(command, { cwd: a.worktree, env: { RUNNER_BASE_COMMIT: a.baseCommit }, timeoutMs, maxOutputBytes: OUTPUT_CAP });
+    const check = { name, exitCode: r.exitCode, durationMs: r.durationMs, timedOut: r.timedOut, outputTail: tail(r.stdout, r.stderr) };
+    checks.push(check);
+    return r.exitCode === 0 && !r.timedOut;
+  };
+
+  // The agent's work is committed first, so setup (an install that also syncs files, say) cannot add to it.
+  const { sha } = await commitAll(a.worktree, `${a.ticketKey}: work in progress`);
+  let setupRan = false;
+  if (!a.setupDone && a.profile.setup.length > 0) {
+    setupRan = true;
+    for (const command of a.profile.setup) {
+      if (!await exec('setup', command, SETUP_TIMEOUT)) return { result: { status: 'fail', headCommit: sha, changedFiles: changed, trustedInputs: trusted, checks, failure: 'check_failed' }, setupRan };
+    }
+    const touched = await restoreTracked(a.worktree);
+    if (touched.length > 0) {
+      checks.push({ name: 'setup_restored', exitCode: 0, durationMs: 0, timedOut: false, outputTail: `Setup changed tracked files; restored them so they stay out of the job:\n${touched.join('\n')}` });
+    }
+  }
+
+  for (const v of a.profile.verify) {
+    if (!await exec(v.name, v.command, VERIFY_TIMEOUT)) {
+      return { result: { status: 'fail', headCommit: sha, changedFiles: changed, trustedInputs: trusted, checks, failure: 'check_failed' }, setupRan };
+    }
+  }
+  const leftover = (await porcelainStatus(a.worktree)).trim();
+  if (leftover) {
+    checks.push({ name: 'worktree_clean', exitCode: 1, durationMs: 0, timedOut: false, outputTail: `The checks left changes that are not git-ignored:\n${leftover}` });
+    return { result: { status: 'fail', headCommit: sha, changedFiles: changed, trustedInputs: trusted, checks, failure: 'checks_modified_worktree' }, setupRan };
+  }
+  return { result: { status: 'pass', headCommit: sha, changedFiles: changed, trustedInputs: trusted, checks, failure: null }, setupRan };
+}
+
+/** Why the worktree is no longer the commit verification passed on, or null when it still is. */
+export async function verifiedCommitDrift(worktree: string, verified: string): Promise<{ headCommit: string; detail: string } | null> {
+  const head = await headSha(worktree);
+  if (head !== verified) return { headCommit: head, detail: `HEAD moved from ${verified} to ${head}` };
+  const status = (await porcelainStatus(worktree)).trim();
+  return status ? { headCommit: head, detail: `uncommitted changes:\n${status}` } : null;
+}

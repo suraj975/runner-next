@@ -1,0 +1,221 @@
+import type { ActionName, JobConfig, JobEvent, JobState, Lesson, LessonPhase, McpServer, MessageAttachment, ModelInfo, OperatorCommand, ProviderName, RepoProfile, Skill, SkillPhase, Template } from '@runner-next/core';
+import type { AttentionEntry, NotificationSettings, NotificationsView } from './attention';
+
+export interface PhaseRun { id: string; phaseId: string; attemptNo: number; state: string; sessionId: string | null; startedAt: string; endedAt: string | null; endReason: string | null }
+export interface JobView {
+  job: JobState;
+  allowedActions: ActionName[];
+  gateSubject: string | null;
+  phaseRuns: PhaseRun[];
+  lease: { holderId: string; driver: string; generation: number; expiresAt: string } | null;
+  /** Whether the runner still holds the job's working copy; it goes a minute after the job is done or cancelled. */
+  workingCopy: 'kept' | 'removed';
+  worktree: { runner: string; path: string } | null;
+  /** When the runner removed a finished job's worktree; its records stay. */
+  worktreeRemovedAt: string | null;
+}
+/** GET /jobs extras for the board and the job list: the ticket's title, the tool in use while running, and the diff size. */
+export interface JobCard {
+  title: string | null;
+  now: { tool: string; target: string | null } | null;
+  diff: { files: number; additions: number; deletions: number } | null;
+}
+export interface StoredEvent { seq: number; event: JobEvent }
+export interface ActivityItem { seq: number; phaseRunId: string | null; kind: 'text' | 'tool_use' | 'tool_result'; payload: Record<string, unknown>; at: string }
+export interface ArtifactMeta { artifactId: string; kind: string; revision: number; sha256: string; createdAt: string }
+export interface SkillsView { phases: SkillPhase[]; effective: Skill[]; library: string[]; runners: Array<{ id: string; name: string; lastSeenAt: string | null }> }
+export interface SkillHistory { revision: number; actor: string; createdAt: string; deleted: boolean }
+export type McpServerBody = Omit<McpServer, 'name'>;
+export interface McpServerView extends McpServer {
+  revision: number; updatedBy: string; updatedAt: string;
+  history: Array<{ revision: number; actor: string; createdAt: string; deleted: boolean; enabled: boolean }>;
+}
+export interface McpServersListing {
+  builtIn: Array<{ name: string; title: string; where: string; detail: string }>;
+  servers: McpServerView[]; phases: SkillPhase[]; providers: Array<'claude' | 'codex'>;
+}
+export interface SkillTemplateView { name: string; title: string; description: string; skills: string[]; source: 'shipped' | 'library'; updatedBy?: string; updatedAt?: string }
+/** The models one agent offers: the runner's own list, or the built-in one until a runner reports. */
+export interface AgentModels { provider: ProviderName; source: 'runner' | 'builtin'; models: ModelInfo[] }
+/** `network`: whether the agent holds commands to the allowed domains on that runner; when not, its jobs run with the network off. */
+export interface AgentStatus { signedIn: boolean; detail: string; network?: { ok: boolean; detail: string } }
+export interface SignIn {
+  id: string; runnerId: string; provider: 'claude' | 'codex'; status: 'pending' | 'waiting' | 'succeeded' | 'failed' | 'cancelled' | 'expired';
+  url: string | null; userCode: string | null; needsCode: boolean; detail: string | null;
+}
+/** A named value kept on one runner for the added MCP servers that name it; the value itself never comes back. */
+export interface RunnerSecret {
+  name: string; status: 'set' | 'pending' | 'not_delivered'; source: 'saved' | 'environment';
+  setBy: string | null; setAt: string | null; usedBy: string[]; deleting: boolean; detail: string | null;
+}
+export interface JiraConnection {
+  site: { baseUrl: string; email: string; from: 'config' | 'settings' } | null;
+  token: 'saved' | 'environment' | 'missing';
+}
+export interface RunnerView { id: string; name: string; lastSeenAt: string | null; agents: Partial<Record<'claude' | 'codex' | 'pi', AgentStatus>>; signIns: SignIn[]; secrets: RunnerSecret[] }
+export interface Repo { id: string; name: string; profile: RepoProfile; profileRevision: number }
+/** The domains the agent's sandbox may reach: `shared` in all repos, `repos` each repo's own list from its profile. */
+export type LessonChange = { text?: string; repoId?: string | null; phases?: LessonPhase[] };
+export interface AllowedDomainListing { shared: Array<{ host: string; addedBy: string; addedAt: string }>; repos: Array<{ repoId: string; hosts: string[] }> }
+/** An operator's comment on lines of the change: a draft until sent to Fix, then answered by the agent. */
+export interface OperatorComment {
+  id: string; jobId: string;
+  file: string; startLine: number; endLine: number; commit: string; quote: string; body: string;
+  status: 'draft' | 'sent' | 'answered';
+  batchId: string | null;
+  answer: { outcome: 'addressed' | 'not_changed'; note: string; commit: string | null } | null;
+  createdBy: string; createdAt: string; updatedBy: string; updatedAt: string;
+}
+export type CommentDraft = Pick<OperatorComment, 'file' | 'startLine' | 'endLine' | 'commit' | 'quote' | 'body'>;
+/** Commands the UI sends; the server fills in a message id, and attaches the drafts named in commentIds. */
+/** `attachmentIds`: files uploaded with api.upload; the server attaches them. */
+export type Command = Exclude<OperatorCommand, { type: 'createJob' | 'message' | 'sendBackToFix' | 'continueJob' | 'answer' }>
+  | { type: 'message'; body: string; attachmentIds?: string[] } | { type: 'sendBackToFix'; body: string; commentIds?: string[]; attachmentIds?: string[] }
+  | { type: 'continueJob'; body: string; attachmentIds?: string[] } | { type: 'answer'; questionId: string; answer: string; attachmentIds?: string[] };
+
+const KEY = 'runner-next.settings';
+
+export interface Settings { url: string; token: string }
+
+export function loadSettings(): Settings | null {
+  try {
+    const raw = localStorage.getItem(KEY);
+    return raw ? JSON.parse(raw) as Settings : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveSettings(s: Settings | null): void {
+  if (s) localStorage.setItem(KEY, JSON.stringify(s));
+  else localStorage.removeItem(KEY);
+}
+
+export class ApiError extends Error {
+  constructor(public status: number, public code: string, message: string) {
+    super(message);
+  }
+}
+
+/** Where the control plane probably is: the host the page was opened on (a phone's view of the Mac), at port 4100. */
+export function defaultControlPlaneUrl(loc: { protocol: string; hostname: string }): string {
+  const host = loc.hostname === 'localhost' ? '127.0.0.1' : loc.hostname;
+  return `${loc.protocol}//${host}:4100`;
+}
+
+export async function request<T>(method: string, path: string, body?: unknown, settings = loadSettings()): Promise<T> {
+  if (!settings) throw new ApiError(401, 'unauthorized', 'not signed in');
+  const res = await fetch(settings.url.replace(/\/$/, '') + path, {
+    method,
+    headers: { authorization: `Bearer ${settings.token}`, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await res.text();
+  let data: { code?: string; message?: string } | null;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    // Usually the web app's own address given as the control plane's.
+    throw new ApiError(res.status, 'not_control_plane', `${settings.url.replace(/\/$/, '')} is not the control plane: it answered with a web page. The control plane usually runs on port 4100.`);
+  }
+  if (!res.ok) throw new ApiError(res.status, data?.code ?? 'http_error', data?.message ?? res.statusText);
+  return data as T;
+}
+
+/** A stored file (a UI check screenshot) as an object URL; images cannot send the token themselves. */
+export async function fileObjectUrl(artifactId: string, fileId: string, settings = loadSettings()): Promise<string> {
+  if (!settings) throw new ApiError(401, 'unauthorized', 'not signed in');
+  const res = await fetch(`${settings.url.replace(/\/$/, '')}/artifacts/${artifactId}/files/${fileId}`, { headers: { authorization: `Bearer ${settings.token}` } });
+  if (!res.ok) throw new ApiError(res.status, 'file_not_found', res.statusText);
+  return URL.createObjectURL(await res.blob());
+}
+
+/** A file the operator sent with a message, as an object URL; images cannot send the token themselves. */
+export async function uploadObjectUrl(jobId: string, uploadId: string, settings = loadSettings()): Promise<string> {
+  if (!settings) throw new ApiError(401, 'unauthorized', 'not signed in');
+  const res = await fetch(`${settings.url.replace(/\/$/, '')}/jobs/${jobId}/uploads/${uploadId}`, { headers: { authorization: `Bearer ${settings.token}` } });
+  if (!res.ok) throw new ApiError(res.status, 'upload_not_found', res.statusText);
+  return URL.createObjectURL(await res.blob());
+}
+
+function base64Of(file: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result).replace(/^data:[^,]*,/, ''));
+    r.onerror = () => reject(r.error ?? new Error('the file could not be read'));
+    r.readAsDataURL(file);
+  });
+}
+
+/**
+ * Uploads a file and returns it with its id: for the chat box, a job's upload for a command's attachmentIds; without a
+ * job, the operator's pending upload for New job's attachmentIds.
+ */
+export async function uploadFile(jobId: string | null, file: File, settings = loadSettings()): Promise<MessageAttachment> {
+  const r = await request<{ upload: MessageAttachment }>('POST', jobId === null ? '/uploads' : `/jobs/${jobId}/uploads`, { name: file.name, type: file.type, dataBase64: await base64Of(file) }, settings);
+  return r.upload;
+}
+
+export const api = {
+  templates: () => request<{ templates: Template[] }>('GET', '/templates').then(r => r.templates),
+  signInCode: () => request<{ code: string }>('POST', '/auth/codes').then(r => r.code),
+  jira: () => request<JiraConnection>('GET', '/connections/jira'),
+  saveJiraSite: (site: { baseUrl: string; email: string }) => request<JiraConnection>('PUT', '/connections/jira/site', site),
+  saveJiraToken: (value: string) => request<JiraConnection>('PUT', '/connections/jira/token', { value }),
+  removeJiraToken: () => request<JiraConnection>('DELETE', '/connections/jira/token'),
+  testJira: () => request<{ ok: true; as: string }>('POST', '/connections/jira/test'),
+  models: () => request<{ agents: AgentModels[] }>('GET', '/models').then(r => r.agents),
+  runners: () => request<{ runners: RunnerView[] }>('GET', '/runners').then(r => r.runners),
+  startSignIn: (runnerId: string, provider: 'claude' | 'codex') => request<{ signIn: SignIn }>('POST', `/runners/${runnerId}/sign-ins`, { provider }).then(r => r.signIn),
+  signIn: (id: string) => request<{ signIn: SignIn }>('GET', `/sign-ins/${id}`).then(r => r.signIn),
+  sendSignInCode: (id: string, code: string) => request<{ signIn: SignIn }>('POST', `/sign-ins/${id}/code`, { code }).then(r => r.signIn),
+  setSecret: (runnerId: string, name: string, value: string) => request<{ secret: RunnerSecret }>('PUT', `/runners/${encodeURIComponent(runnerId)}/secrets/${encodeURIComponent(name)}`, { value }).then(r => r.secret),
+  deleteSecret: (runnerId: string, name: string) => request<{ deleting: string }>('DELETE', `/runners/${encodeURIComponent(runnerId)}/secrets/${encodeURIComponent(name)}`),
+  cancelSignIn: (id: string) => request<{ signIn: SignIn }>('POST', `/sign-ins/${id}/cancel`, {}).then(r => r.signIn),
+  attention: () => request<{ attention: AttentionEntry[] }>('GET', '/attention').then(r => r.attention),
+  notifications: () => request<NotificationsView>('GET', '/me/notifications'),
+  saveNotifications: (settings: NotificationSettings) => request<NotificationsView>('PUT', '/me/notifications', settings),
+  setNotificationWebhook: (url: string) => request<NotificationsView>('PUT', '/me/notifications/webhook', { url }),
+  removeNotificationWebhook: () => request<NotificationsView>('DELETE', '/me/notifications/webhook'),
+  testNotification: () => request<{ sent: true }>('POST', '/me/notifications/test', {}),
+  jobs: () => request<{ jobs: JobState[]; cards: Record<string, JobCard> }>('GET', '/jobs'),
+  job: (id: string) => request<JobView>('GET', `/jobs/${id}`),
+  events: (id: string) => request<{ events: StoredEvent[] }>('GET', `/jobs/${id}/events?limit=1000`).then(r => r.events),
+  activity: (id: string) => request<{ items: ActivityItem[] }>('GET', `/jobs/${id}/activity?limit=1000`).then(r => r.items),
+  command: (id: string, command: Command) => request<{ job: JobState }>('POST', `/jobs/${id}/commands`, command),
+  artifacts: (id: string) => request<{ artifacts: ArtifactMeta[] }>('GET', `/jobs/${id}/artifacts`).then(r => r.artifacts),
+  artifact: (artifactId: string) => request<{ kind: string; revision: number; content: string }>('GET', `/artifacts/${artifactId}`),
+  comments: (id: string) => request<{ comments: OperatorComment[] }>('GET', `/jobs/${id}/comments`).then(r => r.comments),
+  createComment: (id: string, draft: CommentDraft) => request<{ comment: OperatorComment }>('POST', `/jobs/${id}/comments`, draft).then(r => r.comment),
+  updateComment: (id: string, commentId: string, body: string) => request<{ comment: OperatorComment }>('PUT', `/jobs/${id}/comments/${commentId}`, { body }).then(r => r.comment),
+  deleteComment: (id: string, commentId: string) => request<null>('DELETE', `/jobs/${id}/comments/${commentId}`),
+  revisePlan: (id: string, content: string) => request<{ job: JobState }>('POST', `/jobs/${id}/plan`, { content }),
+  createJob: (body: { ticketKey: string; repoId: string; templateId: string; ticketText?: string; config?: Partial<JobConfig>; attachmentIds?: string[] }) =>
+    request<{ job: JobState }>('POST', '/jobs', body),
+  uploadPending: (file: File) => uploadFile(null, file),
+  repos: () => request<{ repos: Repo[] }>('GET', '/repos').then(r => r.repos),
+  createRepo: (body: unknown) => request<Repo>('POST', '/repos', body),
+  updateRepo: (id: string, body: unknown) => request<Repo>('PUT', `/repos/${id}`, body),
+  skills: () => request<SkillsView>('GET', '/skills'),
+  skill: (name: string) => request<{ skill: Skill | null; history: SkillHistory[] }>('GET', `/skills/${encodeURIComponent(name)}`),
+  saveSkill: (name: string, markdown: string, keepAsWritten?: boolean) => request<{ skill: Skill }>('PUT', `/skills/${encodeURIComponent(name)}`, { markdown, ...(keepAsWritten ? { keepAsWritten } : {}) }),
+  resetSkill: (name: string) => request<{ removed: string }>('DELETE', `/skills/${encodeURIComponent(name)}`),
+  skillTemplates: () => request<{ templates: SkillTemplateView[] }>('GET', '/skill-templates').then(r => r.templates),
+  saveSkillTemplate: (name: string, body: { title: string; description: string; skills: string[] }) =>
+    request<{ template: SkillTemplateView }>('PUT', `/skill-templates/${encodeURIComponent(name)}`, body),
+  deleteSkillTemplate: (name: string) => request<{ removed: string }>('DELETE', `/skill-templates/${encodeURIComponent(name)}`),
+  mcpServers: () => request<McpServersListing>('GET', '/mcp-servers'),
+  saveMcpServer: (name: string, body: Partial<McpServerBody>) => request<{ server: McpServerView }>('PUT', `/mcp-servers/${encodeURIComponent(name)}`, body),
+  deleteMcpServer: (name: string) => request<{ removed: string }>('DELETE', `/mcp-servers/${encodeURIComponent(name)}`),
+  lessons: (q: { state?: Lesson['state']; repoId?: string; jobId?: string } = {}) =>
+    request<{ lessons: Lesson[] }>('GET', `/lessons${Object.keys(q).length ? `?${new URLSearchParams(q as Record<string, string>)}` : ''}`).then(r => r.lessons),
+  keepLesson: (id: string, edit: LessonChange = {}) => request<Lesson>('POST', `/lessons/${encodeURIComponent(id)}/keep`, edit),
+  dropLesson: (id: string) => request<Lesson>('POST', `/lessons/${encodeURIComponent(id)}/drop`),
+  editLesson: (id: string, edit: LessonChange) => request<Lesson>('PATCH', `/lessons/${encodeURIComponent(id)}`, edit),
+  removeLesson: (id: string) => request<Lesson>('DELETE', `/lessons/${encodeURIComponent(id)}`),
+  writeLesson: (body: { text: string; repoId: string | null; phases: LessonPhase[] }) => request<Lesson>('POST', '/lessons', body),
+  allowedDomains: () => request<AllowedDomainListing>('GET', '/settings/allowed-domains'),
+  addAllowedDomain: (host: string, repoId?: string) => request<{ host: string; repoId: string | null }>('POST', '/settings/allowed-domains', { host, ...(repoId ? { repoId } : {}) }),
+  removeAllowedDomain: (host: string, repoId?: string) =>
+    request<{ removed: string; repoId: string | null; stillAllowedIn: string[] }>('DELETE', '/settings/allowed-domains', { host, ...(repoId ? { repoId } : {}) }),
+};

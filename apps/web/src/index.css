@@ -1,0 +1,115 @@
+@import "tailwindcss";
+
+/*
+ * Design tokens (plan 13, revision 2). `ink` is the neutral scale (Radix slate); `brand` is the one action colour.
+ * Status tints keep Tailwind's names but take contrast-checked values: 700 text passes 4.5:1 on white and on its 50 tint.
+ */
+@theme {
+  --font-sans: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-ink-50: #f9f9fb;
+  --color-ink-100: #f0f0f3;
+  --color-ink-200: #e8e8ec;
+  --color-ink-300: #d9d9e0;
+  --color-ink-400: #8b8d98;
+  --color-ink-500: #60646c;
+  --color-ink-600: #50535a;
+  --color-ink-700: #3a3d43;
+  --color-ink-800: #2b2e33;
+  --color-ink-900: #1c2024;
+
+  --color-brand: #0d74ce;
+  --color-brand-hover: #0b65b8;
+  --color-brand-soft: #e6f4fe;
+  --color-brand-text: #0d74ce;
+  --color-on-brand: #ffffff;
+
+  --color-amber-50: #fff7c2; --color-amber-100: #ffee9c; --color-amber-200: #f3d673; --color-amber-300: #e9c162;
+  --color-amber-500: #ffc53d; --color-amber-700: #a25f03; --color-amber-800: #a25f03; --color-amber-900: #4f3422; --color-amber-950: #4f3422;
+
+  --color-rose-50: #feebec; --color-rose-100: #ffdbdc; --color-rose-200: #fdbdbe; --color-rose-300: #f4a9aa; --color-rose-400: #eb8e90;
+  --color-rose-500: #e5484d; --color-rose-600: #c92b30; --color-rose-700: #c92b30; --color-rose-800: #641723; --color-rose-900: #641723; --color-rose-950: #641723;
+
+  --color-emerald-50: #e6f6eb; --color-emerald-100: #d6f1df; --color-emerald-200: #adddc0; --color-emerald-300: #8eceaa;
+  --color-emerald-500: #30a46c; --color-emerald-600: #207c54; --color-emerald-700: #207c54; --color-emerald-800: #193b2d;
+
+  --color-blue-50: #e6f4fe; --color-blue-500: #0090ff; --color-blue-700: #0d6dc3;
+}
+
+/*
+ * shadcn/ui's semantic tokens as aliases of ours (plan 13, revision 3), so its components look like the rest of the UI
+ * and follow dark mode: `accent` here is shadcn's hover surface; our action colour is `brand`.
+ */
+@theme inline {
+  --color-background: var(--color-ink-50);
+  --color-foreground: var(--color-ink-900);
+  --color-card: var(--color-white);
+  --color-card-foreground: var(--color-ink-900);
+  --color-popover: var(--color-white);
+  --color-popover-foreground: var(--color-ink-900);
+  --color-primary: var(--color-brand);
+  --color-primary-foreground: var(--color-on-brand);
+  --color-secondary: var(--color-ink-100);
+  --color-secondary-foreground: var(--color-ink-900);
+  --color-muted: var(--color-ink-100);
+  --color-muted-foreground: var(--color-ink-500);
+  --color-accent: var(--color-ink-100);
+  --color-accent-foreground: var(--color-ink-900);
+  --color-destructive: var(--color-rose-600);
+  --color-border: var(--color-ink-200);
+  --color-input: var(--color-ink-300);
+  --color-ring: var(--color-brand);
+}
+
+html { -webkit-tap-highlight-color: transparent; }
+
+/*
+ * On a phone nothing may widen the page: a stray wide element is clipped rather than making the whole page pan
+ * sideways (`clip`, unlike `hidden`, keeps `position: sticky` working). A double tap no longer zooms; pinch still does.
+ */
+html, body { overflow-x: clip; }
+html { touch-action: manipulation; }
+
+/* Scroll areas stay visibly scrollable (dembrandt scroll-areas): a thin, always-present scrollbar. */
+* { scrollbar-width: thin; scrollbar-color: var(--color-ink-300) transparent; }
+
+/* A sideways list fades at an edge only where more is hidden; set by useScrollFade. */
+.fade-x { -webkit-mask-image: linear-gradient(to right, transparent 0, #000 var(--fade-l, 0px), #000 calc(100% - var(--fade-r, 0px)), transparent 100%);
+  mask-image: linear-gradient(to right, transparent 0, #000 var(--fade-l, 0px), #000 calc(100% - var(--fade-r, 0px)), transparent 100%); }
+
+/*
+ * Dark mode remaps the same variables, so components change no classes. White becomes the raised surface, ink flips,
+ * and each tint takes Radix's dark step for its role: 50/100 backgrounds, 200/300 borders, 600-700 text, 800-950 strong text.
+ */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --color-white: #18191b;
+  --color-ink-50: #111113;
+  --color-ink-100: #212225;
+  --color-ink-200: #2e3135;
+  --color-ink-300: #363a3f;
+  --color-ink-400: #777b84;
+  --color-ink-500: #b0b4ba;
+  --color-ink-600: #c3c6cb;
+  --color-ink-700: #d4d6da;
+  --color-ink-800: #e2e3e6;
+  --color-ink-900: #edeef0;
+
+  --color-brand-soft: #0d2847;
+  --color-brand-text: #70b8ff;
+
+  --color-amber-50: #302008; --color-amber-100: #3f2700; --color-amber-200: #5c3d05; --color-amber-300: #714f19;
+  --color-amber-700: #ffca16; --color-amber-800: #ffca16; --color-amber-900: #ffe7b3; --color-amber-950: #ffe7b3;
+
+  --color-rose-50: #3b1219; --color-rose-100: #500f1c; --color-rose-200: #72232d; --color-rose-300: #8c333a;
+  --color-rose-600: #ff9592; --color-rose-700: #ff9592; --color-rose-800: #ffd1d9; --color-rose-900: #ffd1d9; --color-rose-950: #ffd1d9;
+
+  --color-emerald-50: #132d21; --color-emerald-100: #113b29; --color-emerald-200: #20573e; --color-emerald-300: #28684a;
+  --color-emerald-600: #3dd68c; --color-emerald-700: #3dd68c; --color-emerald-800: #b1f1cb;
+
+  --color-blue-50: #0d2847; --color-blue-700: #70b8ff;
+  --color-sky-50: #112840; --color-sky-100: #113555; --color-sky-700: #75c7f0; --color-sky-800: #c2f3ff;
+  --color-violet-50: #291f43; --color-violet-700: #baa7ff;
+  --color-indigo-50: #182449; --color-indigo-100: #1d2e62; --color-indigo-700: #9eb1ff; --color-indigo-800: #d6e1ff;
+}

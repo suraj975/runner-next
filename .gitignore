@@ -1,0 +1,18 @@
+node_modules
+dist/
+*.tsbuildinfo
+.DS_Store
+*.db
+*.db-wal
+*.db-shm
+runner-next.config.json
+runner.config.json
+data/
+.claude/launch.json
+
+# Local secrets for the runner (node --env-file=runner.env)
+runner.env
+*.env
+
+# Words the public leak check refuses (npm run check:public); private by nature
+.public-deny

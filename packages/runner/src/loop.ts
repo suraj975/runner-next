@@ -1,0 +1,852 @@
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { join, sep } from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { agentFor, awaitsOperatorCheck, getPhase, templateFor, providersFor, resolveEnvironment, sessionPlan, touchedApps, type JobId, type JobState, type PhaseAgent, type PhaseRunId, type PortHolder, type ProviderName, type EnvironmentApp, type RepoProfile } from '@runner-next/core';
+import type { ModelInfo, ProviderAdapter } from '@runner-next/providers';
+import { StaleLeaseError, type Claim, type ControlPlaneClient, type Inbox } from './client.js';
+import { codexHome, type RunnerConfig } from './config.js';
+import type { run as runFn } from './exec.js';
+import { runPreflight } from './preflight.js';
+import { branchName, changedFiles, createWorktree, diffText, ensureBranch, fileAt, fileDiffs, resolveBase } from './git.js';
+import { acquireLock, LockHeldError } from './lock.js';
+import { answerFromRecord, answerWithoutAgent, runAgentPhase, runDiscussionTurn, type LiveSession, type AgentPhaseDeps } from './agent-phase.js';
+import type { PhaseContext } from './prompts.js';
+import { fingerprint, runVerification, verifiedCommitDrift } from './verify.js';
+import { pullRequestBody, pullRequestTitle, runPush, type CodeHost } from './push.js';
+import type { Skill } from './skills.js';
+import { ensureAttachments, fetchMessageFiles, type DownloadOutcome } from './attachments.js';
+import { buildHandoff } from './handoff.js';
+import { CLEANUP_EVERY_MS, cleanupWorktrees, everyInterval } from './cleanup.js';
+import { browserMcpServer } from './browser-mcp.js';
+import { defaultSpawnLogin, SignInWorker, type SpawnLogin } from './sign-in.js';
+import { bringDependencyDirs, DependencyDirError } from './dependency-dirs.js';
+import { withoutMcpEnv } from './mcp-servers.js';
+import { applyPendingSecrets, withSavedSecrets, type SecretStore } from './secrets.js';
+import { readInstructions, readRepoSkills, RepoSkillError, skillsForJob } from './job-skills.js';
+import { agentTerminal, claudeTerminal, runTerminal, uiCheckBrief, type TerminalRequest, type TerminalSpec } from './terminal.js';
+import { ATTACHABLE, modelFor } from '@runner-next/core';
+import { deniedReadPaths, sessionEnv } from './agent-phase.js';
+import { PreviewManager } from './preview.js';
+
+export interface RunnerDeps {
+  cfg: RunnerConfig;
+  client: ControlPlaneClient;
+  adapters: Record<string, ProviderAdapter>;
+  run: typeof runFn;
+  newId: () => string;
+  host: (profile: RepoProfile) => CodeHost | Promise<CodeHost>;
+  env: Record<string, string | undefined>;
+  /** This runner's saved secrets, for the added MCP servers that name them. */
+  secrets: SecretStore;
+  skills: Map<string, Skill>;
+  log?: (line: string) => void;
+  /** How an agent's login runs for a sign-in from the UI; the agents' own CLIs by default. */
+  spawnLogin?: SpawnLogin;
+  /** What an attached terminal runs; the agent's own CLI by default. */
+  terminal?: (r: TerminalRequest) => TerminalSpec;
+  /** How often a job waiting at the PR approval has its pull request's state read; 5 minutes by default. */
+  prCheckEveryMs?: number;
+  /** How long an app's start waits for a port another job's app holds; the preview manager's 10 seconds by default. */
+  portClashWaitMs?: number;
+}
+
+const RENEW_MS = 15_000;
+const PR_CHECK_EVERY_MS = 5 * 60_000;
+const DIFF_CAP = 100 * 1024;
+/** The control plane takes a failed phase's detail up to this length. */
+const PHASE_DETAIL_MAX = 2000;
+const DIFF_CAPS = { maxFileBytes: 200 * 1024, maxTotalBytes: 2 * 1024 * 1024 };
+const exec = promisify(execFile);
+const MAX_SHOT_BYTES = 2 * 1024 * 1024;
+const SHOT_TYPES: Record<string, string> = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png' };
+
+const sleep = (ms: number, signal?: AbortSignal) => new Promise<void>(resolve => {
+  const t = setTimeout(resolve, ms);
+  signal?.addEventListener('abort', () => { clearTimeout(t); resolve(); }, { once: true });
+});
+
+type NetworkCheck = { ok: true } | { ok: false; reason: string };
+
+/**
+ * Asks an agent once per runner start whether its sandbox holds commands to the allowed domains. An agent with no such
+ * check always does. One whose check fails or throws, or that this runner does not have, gets no domains, so its
+ * network stays off.
+ */
+export function networkChecks(adapters: Record<string, ProviderAdapter>, log: (line: string) => void): (provider: string) => Promise<NetworkCheck> {
+  const asked = new Map<string, Promise<NetworkCheck>>();
+  const ask = async (provider: string): Promise<NetworkCheck> => {
+    const adapter = adapters[provider];
+    if (!adapter) return { ok: false, reason: `${provider} is not installed on this runner` };
+    if (!adapter.networkCheck) return { ok: true };
+    const answer = await adapter.networkCheck().catch((e): NetworkCheck => ({ ok: false, reason: e instanceof Error ? e.message : String(e) }));
+    if (!answer.ok) log(`${provider} jobs run with the network off: ${answer.reason}`);
+    return answer;
+  };
+  return provider => {
+    if (!asked.has(provider)) asked.set(provider, ask(provider));
+    return asked.get(provider)!;
+  };
+}
+
+interface DriveState {
+  /** Each agent's answer to whether it holds commands to the allowed domains on this machine. */
+  network: (provider: string) => Promise<NetworkCheck>;
+  sessions: Map<JobId, LiveSession>;
+  phaseRunning: Set<JobId>;
+  previews: PreviewManager;
+  /** Jobs whose check in the operator's Chrome is due, in order; only the first has its apps and its session running. */
+  chromeChecks: Array<{ jobId: JobId; ticketKey: string }>;
+}
+
+/** Every agent the job's phases run on must exist on this runner; there is no silent fallback (S7). */
+const requiredProviders = (job: JobState): string[] => providersFor(job);
+
+function adapterFor(deps: RunnerDeps, job: JobState, phaseId: string): ProviderAdapter | null {
+  return deps.adapters[agentFor(job, getPhase(templateFor(job), phaseId)).provider] ?? null;
+}
+
+/** A hand-off of up to about 8k tokens of the earlier conversation; the phase prompt carries the rest. */
+const HANDOFF_BUDGET_CHARS = 32_000;
+
+async function resetWorktree(worktree: string, baseCommit: string): Promise<void> {
+  await exec('git', ['reset', '--quiet', '--hard', baseCommit], { cwd: worktree });
+  await exec('git', ['clean', '-fdq'], { cwd: worktree });
+}
+
+async function buildContext(deps: RunnerDeps, job: JobState, phaseId: string, repoName: string, worktree: string, jobDir: string, profile: RepoProfile,
+  reportDownloads: (outcome: DownloadOutcome) => Promise<unknown>, handoff: string | null = null): Promise<PhaseContext> {
+  const phase = getPhase(templateFor(job), phaseId);
+  const [ticket, plan, verification, review, uiCheck] = await Promise.all(
+    ['ticket', 'plan', 'verification', 'review', 'ui_check'].map(k => deps.client.latestArtifact(job.id, k)));
+  const reentry = phaseId === 'implementation' && (job.attempts[phaseId] ?? 0) > 1 || (phaseId === 'implementation' && (verification || review));
+  let feedbackKind: PhaseContext['feedbackKind'] = null;
+  if (reentry && (verification || review)) {
+    const newer = !review || (verification && verification.seq > review.seq) ? 'verification' : 'review';
+    const content = newer === 'verification' ? verification!.content : review!.content;
+    const failed = newer === 'verification' ? JSON.parse(content).status === 'fail' : JSON.parse(content).verdict === 'request_changes';
+    if (failed) feedbackKind = newer;
+  }
+  const forReview = phaseId === 'review' && job.baseCommit;
+  // An agent taking over implementation from another agent sees the changes the earlier one made.
+  const showDiff = forReview || (handoff !== null && phaseId === 'implementation' && job.baseCommit);
+  const attachments = await ensureAttachments(deps.client, job.id, jobDir, deps.log ?? (() => {}), reportDownloads);
+  const followUp = phaseId === 'implementation' && job.followUpOpen;
+  const sentFiles = phaseId !== 'implementation' ? undefined : job.fixRequest ? job.fixRequest.attachments : followUp ? job.followUps.at(-1)?.attachments : undefined;
+  return {
+    attachments,
+    requestFiles: await fetchMessageFiles(deps.client, job.id, jobDir, sentFiles, deps.log ?? (() => {})),
+    implementationReport: followUp ? (await deps.client.latestArtifact(job.id, 'implementation_report'))?.content ?? null : null,
+    job, phase, attemptNo: job.attempts[phaseId] ?? 1, repoName,
+    ticket: ticket?.content ?? null, plan: plan?.content ?? null,
+    verification: verification?.content ?? null, review: review?.content ?? null, feedbackKind,
+    diff: showDiff ? await diffText(worktree, job.baseCommit!, DIFF_CAP) : null,
+    changedFiles: showDiff ? await changedFiles(worktree, job.baseCommit!) : [],
+    handoff,
+    reviewGuidelines: forReview ? await fileAt(worktree, job.baseCommit!, profile.reviewGuidelines) : null,
+    projectInstructions: job.baseCommit ? await readInstructions(worktree, job.baseCommit, profile) : [],
+    // The review judges only a check of the commit under review; implementation gets the latest, whichever commit.
+    uiCheckResult: !uiCheck ? null
+      : forReview ? (JSON.parse(uiCheck.content).commit === job.headCommit ? uiCheck.content : null)
+      : phaseId === 'implementation' ? uiCheck.content : null,
+  };
+}
+
+/**
+ * Claude in Chrome needs the operator's claude.ai sign-in and refuses a long-lived token or an API key, so the UI
+ * check session drops both and uses the login stored on this machine. Its test login is added by name.
+ */
+export function uiCheckEnv(base: Record<string, string>, login: Record<string, string>): Record<string, string> {
+  const env = { ...base, ...login };
+  for (const k of ['CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN']) delete env[k];
+  return env;
+}
+
+export async function driveJob(deps: RunnerDeps, claim: Claim, signal?: AbortSignal, shared?: DriveState): Promise<void> {
+  const { client, cfg } = deps;
+  const log = deps.log ?? (() => {});
+  const jobId = claim.job.id;
+  const generation = claim.generation;
+  const profile = claim.repo.profile;
+  // A control plane that sends no list means the repo's own; a missing list must never open the sandbox's network.
+  const domainsFor = async (provider: string, inbox: Inbox): Promise<string[]> => {
+    const domains = inbox.allowedDomains ?? profile.network.allowedDomains;
+    return domains.length === 0 || (await state.network(provider)).ok ? domains : [];
+  };
+  const jobDir = join(cfg.dataDir, 'jobs', jobId);
+  const worktree = join(jobDir, 'worktree');
+  const state: DriveState = shared ?? { sessions: new Map(), phaseRunning: new Set(), previews: new PreviewManager(log, deps.portClashWaitMs), chromeChecks: [], network: networkChecks(deps.adapters, log) };
+  // The MCP servers page is read before each phase, as the skill library is.
+  const phaseDeps = async (adapter: ProviderAdapter, skills: Map<string, Skill>): Promise<AgentPhaseDeps> => ({
+    client, adapter, pollMs: Math.max(10, cfg.pollSeconds * 1000), sessions: state.sessions, dataDir: cfg.dataDir, allowApiKey: cfg.allowApiKey, skills, signal, stallMs: cfg.stallMinutes * 60_000,
+    mcp: { servers: await client.mcpServers(), env: deps.env, secrets: deps.secrets, runner: cfg.name }, log,
+  });
+
+  /** Every skill name a job may ask for: this runner's, the library's and the repo's named ones. */
+  const knownSkills = async (job: JobState): Promise<Map<string, Skill>> => {
+    const library = await client.librarySkills();
+    const repo = profile.repoSkills.map(r => [r.name, { name: r.name } as Skill] as const);
+    return new Map([...deps.skills, ...library.map(s => [s.name, s] as const), ...repo]);
+  };
+
+  let lock: { release(): Promise<void> };
+  try {
+    lock = await acquireLock(jobDir);
+  } catch (e) {
+    if (e instanceof LockHeldError) {
+      log(`job ${jobId}: ${e.message}; leaving it to the lease`);
+      return;
+    }
+    throw e;
+  }
+
+  let lost = false;
+  let seenSinceClaim = false;
+  let ended = false;
+  let prCheckedAt = 0;
+  const renew = setInterval(() => {
+    client.renew(jobId, generation).then(ok => {
+      if (!ok) {
+        lost = true;
+        void state.sessions.get(jobId)?.session.interrupt();
+      }
+    }, () => {});
+  }, Math.min(RENEW_MS, claim.leaseTtlSeconds * 1000 / 3));
+
+  const closeSession = async () => {
+    const live = state.sessions.get(jobId);
+    state.sessions.delete(jobId);
+    if (live) await live.session.close().catch(() => {});
+  };
+  const report = (phaseRunId: PhaseRunId | null, events: Array<Record<string, unknown> & { type: string }>) => client.report(jobId, generation, phaseRunId, events);
+  const setupMarker = join(jobDir, 'setup.done');
+  /** Claude in Chrome saves a screenshot under the session's temp folder; this is that folder, the only place a named file is read from. */
+  const shotsDir = join(jobDir, 'ui-check', 'shots');
+
+  try {
+    for (;;) {
+      if (signal?.aborted) {
+        await closeSession();
+        await client.release(jobId, generation, 'released').catch(() => {});
+        return;
+      }
+      if (lost) throw new StaleLeaseError('lease renewal failed');
+      let inbox: Inbox;
+      try {
+        inbox = await client.inbox(jobId, generation);
+      } catch (e) {
+        if (e instanceof StaleLeaseError) throw e;
+        log(`job ${jobId}: inbox failed: ${e instanceof Error ? e.message : String(e)}`);
+        await sleep(cfg.pollSeconds * 1000, signal);
+        continue;
+      }
+      const job = inbox.job;
+
+      // The job's app for the operator: started on request, stopped when the request goes or a phase needs the worktree.
+      // After a runner restart, a preview or UI check the job still lists is not running here: say so, never restart it unasked.
+      if (!seenSinceClaim) {
+        seenSinceClaim = true;
+        const stale: Array<Record<string, unknown> & { type: string }> = [];
+        for (const [app, p] of Object.entries(job.previews)) {
+          if (p.status !== 'failed' && !state.previews.running(jobId, app)) stale.push({ type: 'preview.stopped', app, reason: 'exited', detail: 'the runner restarted; start the preview again' });
+        }
+        if (job.terminal?.purpose === 'ui_check') stale.push({ type: 'terminal.detached', reason: 'exited' });
+        if (stale.length > 0) {
+          await report(null, stale).catch(e => log(`job ${jobId}: ${e instanceof Error ? e.message : String(e)}`));
+          continue;
+        }
+      }
+
+      // Each app is reconciled by itself: started when the job lists it as starting, stopped when the job no longer lists it.
+      const environment = inbox.preview ?? resolveEnvironment(profile, job.config.environment);
+      const previewReport = (events: Array<Record<string, unknown> & { type: string }>) =>
+        report(null, events).catch(e => log(`job ${jobId}: preview report: ${e instanceof Error ? e.message : String(e)}`));
+      for (const app of state.previews.apps(jobId)) {
+        const listed = job.previews[app];
+        if (!listed || listed.status === 'failed') await state.previews.stop(jobId, app);
+      }
+      for (const [app, listed] of Object.entries(job.previews)) {
+        if (listed.status !== 'starting') continue;
+        const setting = environment?.apps.find(a => a.name === app);
+        if (!setting) {
+          // The job switched to an environment without this app, or the profile dropped it.
+          await state.previews.stop(jobId, app);
+          await previewReport([{ type: 'preview.failed', app, reason: 'app_unknown', detail: `${environment ? `environment ${environment.name}` : 'the repo profile'} has no app ${app}` }]);
+          continue;
+        }
+        const runningNow = state.previews.current(jobId, app);
+        // The job switched environment: the app still running the old one is stopped here and started again below.
+        if (runningNow) {
+          const same = runningNow.command === setting.command && runningNow.port === setting.port && runningNow.path === setting.path;
+          if (!same) await state.previews.stop(jobId, app);
+          else if (runningNow.ready) await previewReport([{ type: 'preview.ready', app, url: `http://localhost:${runningNow.port}${runningNow.path}` }]);
+        }
+        if (!state.previews.running(jobId, app) && existsSync(join(worktree, '.git'))) {
+          void state.previews.start(jobId, worktree, setting, deps.env, {
+            ready: url => { void previewReport([{ type: 'preview.ready', app, url }]); },
+            failed: (reason, detail, holder) => { void previewReport([{ type: 'preview.failed', app, reason, detail, ...(holder ? { holder } : {}) }]); },
+            exited: detail => { void previewReport([{ type: 'preview.stopped', app, reason: 'exited', detail }]); },
+          });
+        }
+      }
+
+      if ((job.status === 'done' || job.status === 'cancelled') && inbox.messages.length > 0) {
+        // A question after the job ended is answered from its record; the working copy is going or gone, and nothing moves.
+        await state.previews.stop(jobId);
+        await closeSession();
+        const agent = agentFor(job, getPhase(templateFor(job), 'implementation'));
+        const adapter = deps.adapters[agent.provider] ?? null;
+        if (adapter) await answerFromRecord(await phaseDeps(adapter, new Map()), { job, generation, profile, allowedDomains: await domainsFor(agent.provider, inbox), model: agent.model, messages: inbox.messages });
+        else await answerWithoutAgent(client, { job, generation, messages: inbox.messages, text: `This runner has no ${agent.provider} agent to answer questions about this job.` });
+        continue;
+      }
+
+      if (job.status === 'done' || job.status === 'cancelled') {
+        await state.previews.stop(jobId);
+        await closeSession();
+        await client.release(jobId, generation, 'released').catch(() => {});
+        ended = true;
+        return;
+      }
+
+      if (job.status === 'preflight') {
+        const missing = requiredProviders(job).find(n => !deps.adapters[n]);
+        if (missing) {
+          await report(null, [{ type: 'preflight.failed', check: `provider:${missing}`, output: `${missing} is not installed on this runner` }]);
+          continue;
+        }
+        if (templateFor(job).phases.some(p => p.id === 'ui_check') && !(inbox.preview ?? resolveEnvironment(profile, job.config.environment))) {
+          await report(null, [{ type: 'preflight.failed', check: 'ui_check_preview', output: 'the pipeline checks the app in a browser, but the repo profile has no environment to run it in' }]);
+          continue;
+        }
+        const providers = requiredProviders(job).map(n => deps.adapters[n]!);
+        const pf = await runPreflight({
+          run: deps.run, env: deps.env, platform: process.platform, providers,
+          skills: {
+            all: await knownSkills(job), requested: job.config.skills,
+            ...(inbox.skillTemplate !== undefined ? { template: { asked: job.config.skillTemplate ?? profile.skillTemplate, resolved: inbox.skillTemplate } } : {}),
+          },
+          codeHost: async () => deps.host(profile),
+        }, profile, cfg);
+        if (!pf.ok) {
+          await report(null, [{ type: 'preflight.failed', check: pf.check, output: pf.output }]);
+          continue;
+        }
+        try {
+          const requested = job.baseBranch ?? profile.defaultBase;
+          const base = await resolveBase(profile.path, requested);
+          const branch = branchName(job.ticketKey, job.id);
+          await createWorktree({ repoPath: profile.path, jobDir, baseCommit: base.baseCommit, branch });
+          await bringDependencyDirs({ repoPath: profile.path, worktree, dirs: profile.dependencyDirs, log });
+          await readRepoSkills(worktree, base.baseCommit, profile);
+          writeFileSync(join(jobDir, 'base.json'), JSON.stringify({ ...base, requested, at: new Date().toISOString() }, null, 2));
+          await report(null, [{ type: 'preflight.passed', baseCommit: base.baseCommit, branch }]);
+        } catch (e) {
+          const check = e instanceof DependencyDirError ? 'dependency_dirs' : e instanceof RepoSkillError ? 'repo_skills' : 'worktree';
+          await report(null, [{ type: 'preflight.failed', check, output: e instanceof Error ? e.message : String(e) }]);
+        }
+        continue;
+      }
+
+      if (job.status === 'running') {
+        // A phase marked running that this process is not executing belongs to an earlier attempt; give the job back.
+        await closeSession();
+        await client.release(jobId, generation, 'released').catch(() => {});
+        return;
+      }
+
+      if (job.status === 'queued' && job.prCheckPending) {
+        // A follow-up round adds to the pushed pull request; only this runner holds the code host's token to ask about it.
+        let pr: 'open' | 'merged' | 'closed';
+        try {
+          pr = await (await deps.host(profile)).pullRequestState(job.prUrl!);
+        } catch (e) {
+          await report(null, [{ type: 'preflight.failed', check: 'pull_request', output: `could not read ${job.prUrl}: ${e instanceof Error ? e.message : String(e)}` }]);
+          continue;
+        }
+        if (pr !== 'open') log(`job ${jobId}: ${job.prUrl} is ${pr}; the follow-up round ends`);
+        await report(null, [{ type: 'pull_request.checked', state: pr }]);
+        continue;
+      }
+
+      if (job.status === 'queued' && job.phase) {
+        const phase = getPhase(templateFor(job), job.phase);
+        if (!existsSync(join(worktree, '.git'))) {
+          try {
+            // A runner without the job's working copy (another machine, a wiped data folder) makes it again; a pushed job's comes from its branch.
+            if (job.prUrl) await ensureBranch(profile.path, job.branch!);
+            await createWorktree({ repoPath: profile.path, jobDir, baseCommit: job.baseCommit!, branch: job.branch! });
+            await bringDependencyDirs({ repoPath: profile.path, worktree, dirs: profile.dependencyDirs, log });
+          } catch (e) {
+            await report(null, [{ type: 'preflight.failed', check: e instanceof DependencyDirError ? 'dependency_dirs' : 'worktree', output: e instanceof Error ? e.message : String(e) }]);
+            continue;
+          }
+        }
+        if (job.worktreeResetPending) {
+          await closeSession();
+          await resetWorktree(worktree, job.baseCommit!);
+        }
+        if (phase.kind === 'agent' && !adapterFor(deps, job, phase.id)) {
+          const name = agentFor(job, phase).provider;
+          await report(null, [{ type: 'preflight.failed', check: `provider:${name}`, output: `${name} is not installed on this runner` }]);
+          continue;
+        }
+        if ((phase.id === 'review' || phase.id === 'push') && job.headCommit) {
+          const drift = await verifiedCommitDrift(worktree, job.headCommit);
+          if (drift) {
+            log(`job ${jobId}: ${phase.id} needs verification again: ${drift.detail}`);
+            await report(null, [{ type: 'verification.invalidated', ...drift }]);
+            continue;
+          }
+        }
+        await state.previews.stop(jobId);
+        const phaseRunId = deps.newId() as PhaseRunId;
+        const started = await client.startPhase(jobId, generation, phase.id, phaseRunId).catch(e => {
+          if (e instanceof StaleLeaseError) throw e;
+          log(`job ${jobId}: start ${phase.id} rejected: ${e instanceof Error ? e.message : String(e)}`);
+          return null;
+        });
+        if (!started?.started) continue;
+        state.phaseRunning.add(jobId);
+        try {
+          await runPhase(started.job, phase.id, phaseRunId, inbox);
+        } finally {
+          state.phaseRunning.delete(jobId);
+        }
+        continue;
+      }
+
+      if (job.status === 'waiting' && job.gate === 'pr_gate' && job.prUrl && Date.now() - prCheckedAt >= (deps.prCheckEveryMs ?? PR_CHECK_EVERY_MS)) {
+        // Only this runner holds the code host's token; the operator sees the state and marks the job complete.
+        prCheckedAt = Date.now();
+        try {
+          const pr = await (await deps.host(profile)).pullRequestState(job.prUrl);
+          if ((pr === 'closed' ? 'abandoned' : pr) !== job.prState) {
+            await report(null, [{ type: 'pull_request.checked', state: pr }]);
+            continue;
+          }
+        } catch (e) {
+          if (e instanceof StaleLeaseError) throw e;
+          log(`job ${jobId}: could not read ${job.prUrl}: ${e instanceof Error ? e.message : String(e)}`);
+        }
+      }
+
+      if (job.uiCheckSubmitted && ATTACHABLE.includes(job.status) && !job.terminal) {
+        const sent = await sendCheckScreenshots().then(() => true, e => {
+          if (e instanceof StaleLeaseError) throw e;
+          log(`job ${jobId}: the check's screenshots were not sent: ${e instanceof Error ? e.message : String(e)}`);
+          return false;
+        });
+        if (!sent) await sleep(cfg.pollSeconds * 1000, signal);
+        continue;
+      }
+
+      const checkDue = awaitsOperatorCheck(job) && job.uiCheckAutoStart === 'due';
+      const queuedAt = state.chromeChecks.findIndex(q => q.jobId === jobId);
+      if (checkDue && queuedAt < 0) state.chromeChecks.push({ jobId, ticketKey: job.ticketKey });
+      else if (queuedAt >= 0 && !checkDue && !(awaitsOperatorCheck(job) && job.terminal?.purpose === 'ui_check')) state.chromeChecks.splice(queuedAt, 1);
+
+      if (checkDue && !job.terminal && state.chromeChecks[0]?.jobId === jobId) {
+        // This job's turn: its apps start here, and the control plane attaches the check session once they are reported.
+        const apps = await startTouchedApps(inbox, (app, detail) => { void previewReport([{ type: 'preview.stopped', app, reason: 'exited', detail }]); });
+        const events = 'failed' in apps
+          ? [{ type: 'ui_check.blocked', reason: apps.portInUse ? 'port_in_use' : 'app_did_not_load', detail: apps.failed.slice(0, PHASE_DETAIL_MAX) }]
+          : apps.running.map(a => ({ type: 'preview.ready', app: a.name, url: a.url }));
+        const taken = await report(null, events).then(() => true, e => {
+          if (e instanceof StaleLeaseError) throw e;
+          log(`job ${jobId}: the Chrome check did not start: ${e instanceof Error ? e.message : String(e)}`);
+          return false;
+        });
+        if ('failed' in apps || !taken) await state.previews.stop(jobId);
+        continue;
+      }
+
+      if (job.terminal?.purpose === 'ui_check' && ATTACHABLE.includes(job.status)) {
+        const ended = await runUiCheckSession(job);
+        const after = signal?.aborted ? null : await client.inbox(jobId, generation).then(i => i.job, () => null);
+        // The job's own check ended with nothing recorded and nothing said: its apps and its place in the queue are given up.
+        if (after && awaitsOperatorCheck(after) && !after.uiCheckBlocked && !after.uiCheckSubmitted) {
+          const detail = ended === 'stalled' ? `the check session wrote nothing for ${cfg.stallMinutes} minutes`
+            : ended === 'exited' ? 'the check session ended without a result' : 'the check session was detached before it gave a result';
+          await report(null, [{ type: 'ui_check.blocked', reason: 'no_result', detail }]).catch(e => {
+            if (e instanceof StaleLeaseError) throw e;
+            log(`job ${jobId}: ${e instanceof Error ? e.message : String(e)}`);
+          });
+        }
+        continue;
+      }
+
+      if (job.terminal && ATTACHABLE.includes(job.status)) {
+        await closeSession();
+        const template = templateFor(job);
+        const current = job.phase ? getPhase(template, job.phase) : null;
+        const writing = job.status === 'paused' && current?.kind === 'agent' && current.access === 'write';
+        const agentPhase = current?.kind === 'agent' ? current : getPhase(template, template.phases.find(p => p.kind === 'agent')!.id);
+        const tmp = join(jobDir, 'tmp');
+        if (writing) mkdirSync(tmp, { recursive: true });
+        // The agent that owns the builder session opens it; with no session yet, the phase's own agent starts one.
+        const owner = (inbox.builderSessionId ? inbox.builderProvider as ProviderName | null : null) ?? agentFor(job, agentPhase).provider;
+        const agent = agentFor(job, agentPhase);
+        await runTerminal({ cfg, client, spec: deps.terminal ?? agentTerminal, log, signal }, {
+          provider: owner, job, generation, worktree, profile, allowedDomains: await domainsFor(owner, inbox), access: writing ? 'write' : 'read',
+          model: agent.provider === owner ? agent.model : '',
+          sessionId: inbox.builderSessionId, writablePaths: writing ? [worktree, tmp] : [],
+          deniedReadPaths: deniedReadPaths(cfg.dataDir),
+          env: { ...withoutMcpEnv(sessionEnv(cfg.allowApiKey), await client.mcpServers()), ...(owner === 'codex' ? { CODEX_HOME: codexHome(cfg) } : {}) },
+        });
+        continue;
+      }
+
+      if ((job.status === 'waiting' || job.status === 'needs_input') && inbox.messages.length > 0 && (inbox.builderSessionId || state.sessions.has(jobId))) {
+        // The discussion continues in the builder session, on the agent that owns it.
+        const owner = state.sessions.get(jobId)?.provider ?? inbox.builderProvider ?? agentFor(job, getPhase(templateFor(job), 'analysis')).provider;
+        const adapter = deps.adapters[owner] ?? null;
+        if (adapter) {
+          await runDiscussionTurn(await phaseDeps(adapter, await skillsForJob({ runner: deps.skills, client, job, worktree, profile, template: inbox.skillTemplate })), { job, generation, phaseRunId: null, profile, allowedDomains: await domainsFor(owner, inbox), worktree, messages: inbox.messages, builderSessionId: inbox.builderSessionId });
+          continue;
+        }
+      }
+
+      await sleep(cfg.pollSeconds * 1000, signal);
+    }
+  } catch (e) {
+    const live = state.sessions.get(jobId);
+    if (live) await live.session.interrupt().catch(() => {});
+    await closeSession();
+    if (!(e instanceof StaleLeaseError)) {
+      log(`job ${jobId}: ${e instanceof Error ? e.stack ?? e.message : String(e)}`);
+      // A runner fault must show on the job, not leave it holding a lease that looks busy until it expires.
+      await report(null, [{ type: 'preflight.failed', check: 'runner_error', output: e instanceof Error ? e.message : String(e) }]).catch(() => {});
+      await client.release(jobId, generation, 'released').catch(() => {});
+    }
+  } finally {
+    await state.previews.stop(jobId);
+    state.chromeChecks = state.chromeChecks.filter(q => q.jobId !== jobId);
+    clearInterval(renew);
+    await lock.release();
+    // Claiming an ended job for a question made its folder again when clean-up had removed it; an empty one goes.
+    if (ended && existsSync(jobDir)) try { rmdirSync(jobDir); } catch { /* the working copy is still there for clean-up */ }
+  }
+
+  /** Sends the files the submitted check names, those inside the session's folder that are images within the size limit, then empties the folder. */
+  async function sendCheckScreenshots(): Promise<void> {
+    const held = await client.latestArtifact(jobId, 'ui_check_held');
+    const body = JSON.parse(held?.content ?? '{}') as { body?: { criteria?: Array<{ screenshots?: string[] }> } };
+    const names = [...new Set((body.body?.criteria ?? []).flatMap(c => c.screenshots ?? []))];
+    const root = existsSync(shotsDir) ? realpathSync(shotsDir) + sep : null;
+    const files = names.flatMap(name => {
+      try {
+        const real = realpathSync(name);
+        const mimeType = SHOT_TYPES[real.split('.').at(-1)!.toLowerCase()];
+        const stat = statSync(real);
+        if (!root || !real.startsWith(root) || !mimeType || !stat.isFile() || stat.size === 0 || stat.size > MAX_SHOT_BYTES) return [];
+        return [{ name, mimeType, base64: readFileSync(real).toString('base64') }];
+      } catch {
+        return [];
+      }
+    });
+    await client.uiCheckFiles(jobId, generation, files);
+    rmSync(shotsDir, { recursive: true, force: true });
+  }
+
+  /** A fresh Claude session that checks the preview in the operator's Chrome and reports through a job-scoped token. */
+  async function runUiCheckSession(job: JobState): Promise<'detached' | 'exited' | 'stalled'> {
+    // One empty folder for every UI check session, so Claude Code's trust prompt is answered once, not per job.
+    const workspace = join(cfg.dataDir, 'ui-check-workspace');
+    mkdirSync(workspace, { recursive: true });
+    const dir = join(jobDir, 'ui-check');
+    mkdirSync(dir, { recursive: true });
+    rmSync(shotsDir, { recursive: true, force: true });
+    mkdirSync(shotsDir, { recursive: true });
+    const { token, tokenId } = await client.uiCheckToken(jobId, generation);
+    const mcpConfigPath = join(dir, 'mcp.json');
+    writeFileSync(mcpConfigPath, JSON.stringify({ mcpServers: { 'runner-next': { type: 'http', url: `${cfg.controlPlaneUrl.replace(/\/$/, '')}/mcp`, headers: { Authorization: `Bearer ${token}` } } } }), { mode: 0o600 });
+    try {
+      const plan = await client.latestArtifact(jobId, 'plan');
+      let criteria: string[] = [];
+      try { criteria = (JSON.parse(plan?.content ?? '{}') as { acceptanceCriteria?: string[] }).acceptanceCriteria ?? []; } catch { criteria = []; }
+      const withSaved = await withSavedSecrets(deps.env, deps.secrets);
+      const login = Object.fromEntries(['PREVIEW_LOGIN_EMAIL', 'PREVIEW_LOGIN_PASSWORD'].flatMap(k => withSaved[k] ? [[k, withSaved[k]!]] : []));
+      const template = templateFor(job);
+      // Always Claude (Claude in Chrome); a first phase on another agent leaves Claude its default model.
+      const first = agentFor(job, getPhase(template, template.phases.find(p => p.kind === 'agent')!.id));
+      return await runTerminal({ cfg, client, spec: deps.terminal ?? claudeTerminal, log, signal }, {
+        provider: 'claude', job, generation, worktree, profile, allowedDomains: [], access: 'read', model: first.provider === 'claude' ? first.model : '',
+        sessionId: null, writablePaths: [], deniedReadPaths: deniedReadPaths(cfg.dataDir),
+        env: { ...uiCheckEnv(withoutMcpEnv(sessionEnv(cfg.allowApiKey), await client.mcpServers()), login), TMPDIR: shotsDir }, purpose: 'ui_check', cwd: workspace,
+        uiCheck: { mcpConfigPath, brief: uiCheckBrief({ ticketKey: job.ticketKey, jobId, criteria, testLogin: Boolean(login.PREVIEW_LOGIN_EMAIL && login.PREVIEW_LOGIN_PASSWORD), apps: Object.entries(job.previews).flatMap(([name, p]) => p.status === 'ready' && p.url ? [{ name, url: p.url }] : []) }) },
+        ...(cfg.stallMinutes > 0 ? { idleMs: cfg.stallMinutes * 60_000 } : {}),
+      });
+    } finally {
+      rmSync(mcpConfigPath, { force: true });
+      await client.revokeUiCheckToken(jobId, generation, tokenId).catch(e => log(`job ${jobId}: revoke UI check token: ${e instanceof Error ? e.message : String(e)}`));
+    }
+  }
+
+  type StartedApps = { failed: string; portInUse?: boolean; holder?: PortHolder } | { apps: EnvironmentApp[]; running: Array<{ name: string; url: string; changedPaths: string[] }> };
+
+  /** The apps the job's change touches, started one after the other; an app already up is taken as it is. */
+  async function startTouchedApps(inbox: Inbox, exited: (app: string, detail: string) => void = () => {}): Promise<StartedApps> {
+    const environment = inbox.preview ?? resolveEnvironment(profile, inbox.job.config.environment);
+    if (!environment) return { failed: 'the repo profile has no environment to run the app in' };
+    const apps = touchedApps(environment, await changedFiles(worktree, inbox.job.baseCommit!));
+    const running: Array<{ name: string; url: string; changedPaths: string[] }> = [];
+    for (const app of apps) {
+      const started: { url?: string; failed?: string; reason?: string; holder?: PortHolder } = {};
+      const up = state.previews.current(jobId, app.name);
+      if (up?.ready) started.url = `http://localhost:${up.port}${up.path}`;
+      else {
+        await state.previews.start(jobId, worktree, app, deps.env, {
+          ready: url => { started.url = url; },
+          failed: (reason, detail, holder) => { Object.assign(started, { failed: detail, reason, holder }); },
+          exited: detail => exited(app.name, detail),
+        });
+      }
+      if (!started.url) {
+        return { failed: `the ${app.name} app did not start: ${started.failed ?? 'no answer'}`, portInUse: started.reason === 'port_in_use', ...(started.holder ? { holder: started.holder } : {}) };
+      }
+      running.push({ name: app.name, url: started.url, changedPaths: app.changedPaths });
+    }
+    return { apps, running };
+  }
+
+  /**
+   * For the UI check phase: the apps the job's change touches, started by the runner one after the other, a secrets
+   * file with the test login for the browser only (never the agent's environment), and the headless browser limited
+   * to the started apps' origins.
+   */
+  async function openUiCheckBrowser(phaseRunId: PhaseRunId, inbox: Inbox): Promise<{ failed: string; portInUse?: boolean; holder?: PortHolder } | { ctx: NonNullable<PhaseContext['uiCheck']>; session: { mcpServers: Array<{ name: string; command: string; args: string[] }>; screenshotDir: string } }> {
+    const dir = join(jobDir, 'ui-check');
+    const screenshotDir = join(dir, phaseRunId);
+    mkdirSync(screenshotDir, { recursive: true });
+    const secretsFile = join(dir, 'secrets.env');
+    const withSaved = await withSavedSecrets(deps.env, deps.secrets);
+    const login = ['PREVIEW_LOGIN_EMAIL', 'PREVIEW_LOGIN_PASSWORD'].flatMap(k => withSaved[k] ? [`${k}=${withSaved[k]}`] : []);
+    writeFileSync(secretsFile, login.join('\n') + '\n', { mode: 0o600 });
+    const started = await startTouchedApps(inbox);
+    if ('failed' in started) return started;
+    const { apps, running } = started;
+    return {
+      ctx: { apps: running, login: login.length === 2, tool: profile.browserCheck.tool },
+      session: { mcpServers: [browserMcpServer({ tool: profile.browserCheck.tool, origins: apps.map(a => `http://localhost:${a.port}`), outputDir: screenshotDir, secretsFile })], screenshotDir },
+    };
+  }
+
+  async function runPhase(job: JobState, phaseId: string, phaseRunId: PhaseRunId, inbox: Inbox): Promise<void> {
+    const phase = getPhase(templateFor(job), phaseId);
+    if (phase.kind === 'agent') {
+      const environment = inbox.preview ?? resolveEnvironment(profile, job.config.environment);
+      if (phaseId === 'ui_check' && environment?.browserCheck === 'operator') {
+        // The headless browser cannot sign in to this environment: no agent runs, and the check is made in the operator's Chrome, one job at a time.
+        const ahead = state.chromeChecks.find(q => q.jobId !== jobId);
+        if (!state.chromeChecks.some(q => q.jobId === jobId)) state.chromeChecks.push({ jobId, ticketKey: job.ticketKey });
+        await report(phaseRunId, [{ type: 'phase.failed', phaseId, reason: 'ui_check_by_operator', detail: ahead ? `waiting for the browser check of ${ahead.ticketKey} to finish` : 'starting the apps for the check in Chrome' }]);
+        return;
+      }
+      const adapter = adapterFor(deps, job, phaseId);
+      if (!adapter) {
+        await report(phaseRunId, [{ type: 'phase.failed', phaseId, reason: 'provider_unavailable' }]);
+        return;
+      }
+      const next = agentFor(job, phase);
+      const live = state.sessions.get(jobId);
+      // A session bound before plan 14 has no recorded agent; those jobs ran on one agent, so it is the configured one.
+      const builder: PhaseAgent | null = live ? { provider: live.provider as PhaseAgent['provider'], model: live.model }
+        : inbox.builderSessionId ? { provider: (inbox.builderProvider ?? next.provider) as PhaseAgent['provider'], model: next.model } : null;
+      let builderSessionId = inbox.builderSessionId;
+      let handoff: string | null = null;
+      if (phaseId === 'implementation' && job.followUpOpen) {
+        // A follow-up round starts a new session; its prompt carries the plan, the last report and the request.
+        await closeSession();
+        builderSessionId = null;
+      } else if (sessionPlan(phase, builder, next) === 'fresh_with_handoff') {
+        await closeSession();
+        builderSessionId = null;
+        const brief = buildHandoff({ from: builder!.provider, items: await client.transcript(jobId, generation), budgetChars: HANDOFF_BUDGET_CHARS });
+        handoff = brief.text || null;
+        log(`job ${jobId}: ${phaseId} moves from ${builder!.provider} to ${next.provider}; a fresh session gets a hand-off of ${brief.included.length} items`);
+        if (handoff) {
+          await report(phaseRunId, [{ type: 'phase.output_submitted', output: 'handoff', content: JSON.stringify({ from: builder!.provider, to: next.provider, included: brief.included, omitted: brief.omitted, text: handoff }) }]);
+        }
+      }
+      const ctx = await buildContext(deps, job, phaseId, claim.repo.name, worktree, jobDir, profile,
+        outcome => report(phaseRunId, [{ type: 'attachments.downloaded', ...outcome }]), handoff);
+      ctx.lessons = inbox.lessons ?? [];
+      const skills = await skillsForJob({ runner: deps.skills, client, job, worktree, profile, template: inbox.skillTemplate });
+      let uiCheck: Parameters<typeof runAgentPhase>[1]['uiCheck'];
+      if (phaseId === 'ui_check') {
+        const browser = await openUiCheckBrowser(phaseRunId, inbox);
+        if ('failed' in browser) {
+          await state.previews.stop(jobId);
+          rmSync(join(jobDir, 'ui-check', 'secrets.env'), { force: true });
+          log(`job ${jobId}: UI check cannot start the preview: ${browser.failed}`);
+          // A port in use stays in use: its own reason, which stops the job once instead of using up the attempts.
+          await report(phaseRunId, [{
+            type: 'phase.failed', phaseId, reason: browser.portInUse ? 'preview_port_in_use' : 'preview_failed', detail: browser.failed.slice(0, PHASE_DETAIL_MAX),
+            ...(browser.holder ? { holder: browser.holder } : {}),
+          }]);
+          return;
+        }
+        ctx.uiCheck = browser.ctx;
+        uiCheck = browser.session;
+      }
+      let outcome: Awaited<ReturnType<typeof runAgentPhase>>;
+      try {
+        outcome = await runAgentPhase(await phaseDeps(adapter, skills), { job, generation, phaseRunId, phase, profile, allowedDomains: await domainsFor(adapter.name, inbox), worktree, ctx, builderSessionId, ...(uiCheck ? { uiCheck } : {}) });
+      } finally {
+        if (phaseId === 'ui_check') {
+          await state.previews.stop(jobId);
+          rmSync(join(jobDir, 'ui-check', 'secrets.env'), { force: true });
+        }
+      }
+      if (outcome.kind === 'aborted' || signal?.aborted) return;
+      if (outcome.kind === 'succeeded') await report(phaseRunId, [{ type: 'phase.succeeded', phaseId }]);
+      else await report(phaseRunId, [{ type: 'phase.failed', phaseId, reason: outcome.reason, ...(outcome.reason === 'mcp_env_missing' ? { detail: outcome.detail.slice(0, PHASE_DETAIL_MAX) } : {}) }]);
+      return;
+    }
+    if (phaseId === 'verification') {
+      const { result, setupRan } = await runVerification({ run: deps.run }, {
+        worktree, jobDir, baseCommit: job.baseCommit!, profile, ticketKey: job.ticketKey, setupDone: existsSync(setupMarker),
+      });
+      if (setupRan && result.checks.every(c => c.name !== 'setup' || c.exitCode === 0)) {
+        mkdirSync(jobDir, { recursive: true });
+        writeFileSync(setupMarker, new Date().toISOString());
+      }
+      const fp = fingerprint(result);
+      // What the operator reviews before approving the push: the verified commit, file by file.
+      const changes = result.headCommit !== job.baseCommit
+        ? [{ type: 'phase.output_submitted', output: 'diff', content: JSON.stringify(await fileDiffs(worktree, job.baseCommit!, result.headCommit, DIFF_CAPS)) }]
+        : [];
+      await report(phaseRunId, [
+        ...changes,
+        { type: 'phase.output_submitted', output: 'verification', content: JSON.stringify(result) },
+        result.status === 'pass'
+          ? { type: 'phase.succeeded', phaseId, headCommit: result.headCommit }
+          : { type: 'phase.failed', phaseId, reason: 'verification_failed', ...(fp ? { fingerprint: fp } : {}) },
+      ]);
+      return;
+    }
+    if (phaseId === 'push') {
+      const [ticket, plan, verification, review, uiCheck] = await Promise.all(['ticket_context', 'plan', 'verification', 'review', 'ui_check'].map(k => client.latestArtifact(job.id, k)));
+      const title = pullRequestTitle(job.ticketKey, ticket?.content ?? null, profile.pullRequest.titleFormat, plan?.content ?? null);
+      const body = pullRequestBody({
+        ticketKey: job.ticketKey, ticket: ticket?.content ?? null, jobId: job.id, plan: plan?.content ?? null, verification: verification?.content ?? null,
+        review: review?.content ?? null, uiCheck: uiCheck?.content ?? null, headCommit: job.headCommit, followUps: job.followUps,
+      });
+      let host: CodeHost;
+      try {
+        host = await deps.host(profile);
+      } catch (e) {
+        await report(phaseRunId, [{ type: 'phase.failed', phaseId, reason: 'push_failed' }]);
+        log(`job ${jobId}: code host: ${e instanceof Error ? e.message : String(e)}`);
+        return;
+      }
+      const outcome = await runPush({ host }, { worktree, job, profile, title, body });
+      await report(phaseRunId, [outcome.ok
+        ? { type: 'phase.succeeded', phaseId, prUrl: outcome.prUrl }
+        : { type: 'phase.failed', phaseId, reason: outcome.reason, ...(outcome.reason === 'branch_moved' ? { detail: outcome.detail } : {}) }]);
+      if (!outcome.ok) log(`job ${jobId}: push failed: ${outcome.reason}: ${outcome.detail}`);
+      return;
+    }
+    await report(phaseRunId, [{ type: 'phase.failed', phaseId, reason: 'unknown_runner_phase' }]);
+  }
+}
+
+const MODEL_LIST_TIMEOUT_MS = 30_000;
+
+interface AgentStatus { signedIn: boolean; detail: string; network?: { ok: boolean; detail: string } }
+
+/** Whether each agent is signed in on this runner and, for one that is asked, whether it holds to the allowed domains; for the Runners page. */
+async function agentStatus(adapters: Record<string, ProviderAdapter>, network: DriveState['network']): Promise<Record<string, AgentStatus>> {
+  const out: Record<string, AgentStatus> = {};
+  await Promise.all(Object.entries(adapters).map(async ([name, adapter]) => {
+    const a = await adapter.available().catch(e => ({ ok: false as const, reason: e instanceof Error ? e.message : String(e) }));
+    out[name] = a.ok ? { signedIn: true, detail: 'Signed in' } : { signedIn: false, detail: a.reason.slice(0, 2000) };
+    if (adapter.networkCheck) {
+      const n = await network(name);
+      out[name].network = { ok: n.ok, detail: n.ok ? '' : n.reason.slice(0, 2000) };
+    }
+  }));
+  return out;
+}
+
+/** Each agent's model list; an agent that cannot say is left out, and the UI falls back to its built-in list. */
+async function listModels(adapters: Record<string, ProviderAdapter>, log: (line: string) => void): Promise<Record<string, ModelInfo[]>> {
+  const out: Record<string, ModelInfo[]> = {};
+  await Promise.all(Object.entries(adapters).map(async ([name, adapter]) => {
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      out[name] = await Promise.race([
+        adapter.models(),
+        new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('timed out')), MODEL_LIST_TIMEOUT_MS); }),
+      ]);
+    } catch (e) {
+      log(`${name} did not list its models: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      clearTimeout(timer);
+    }
+  }));
+  return out;
+}
+
+export async function runLoop(deps: RunnerDeps, signal: AbortSignal): Promise<void> {
+  const { client, cfg } = deps;
+  const log = deps.log ?? (() => {});
+  const state: DriveState = { sessions: new Map(), phaseRunning: new Set(), previews: new PreviewManager(log, deps.portClashWaitMs), chromeChecks: [], network: networkChecks(deps.adapters, log) };
+  const drives = new Map<JobId, Promise<void>>();
+
+  // The hello carries this runner's skills and models to the UI; it is repeated until the control plane takes it.
+  let greeted = false;
+  let models: Record<string, ModelInfo[]> | null = null;
+  let envNames: string[] = [];
+  const hello = async () => {
+    if (greeted) return;
+    models ??= await listModels(deps.adapters, log);
+    const agents = await agentStatus(deps.adapters, state.network);
+    greeted = await client.hello({ name: cfg.name, repoIds: cfg.repoIds, capabilities: [], toolchain: {}, skills: [...deps.skills.values()], dataDir: cfg.dataDir, models, agents, envNames })
+      .then(() => true, e => { log(`hello failed: ${e instanceof Error ? e.message : String(e)}`); return false; });
+  };
+  const cleanup = everyInterval(async () => {
+    await cleanupWorktrees({ client, dataDir: cfg.dataDir, log, busy: id => drives.has(id as JobId) })
+      .then(n => { if (n) log(`clean-up: removed the worktrees of ${n} finished job${n === 1 ? '' : 's'}`); })
+      .catch(e => log(`clean-up failed: ${e instanceof Error ? e.message : String(e)}`));
+  }, CLEANUP_EVERY_MS);
+  // A sign-in from the Runners page; once an agent signs in, the next hello reports it and its models.
+  const signIns = new SignInWorker({
+    client, spawn: deps.spawnLogin ?? (provider => defaultSpawnLogin(codexHome(cfg))(provider)), log,
+    onSignedIn: () => { greeted = false; models = null; },
+  });
+  signal.addEventListener('abort', () => signIns.stop(), { once: true });
+  // Secrets set or deleted on the Runners page; the hello says which of the servers' names this runner's environment has.
+  const secrets = async () => {
+    const used = await applyPendingSecrets({ client, store: deps.secrets, log });
+    const have = used.filter(n => deps.env[n]);
+    if (have.join() === envNames.join()) return;
+    envNames = have;
+    greeted = false;
+  };
+  while (!signal.aborted) {
+    await secrets().catch(e => log(`secrets: ${e instanceof Error ? e.message : String(e)}`));
+    await hello();
+    await cleanup();
+    await signIns.poll().catch(e => log(`sign-ins: ${e instanceof Error ? e.message : String(e)}`));
+    let claimed: Claim | null = null;
+    if (state.phaseRunning.size < cfg.maxActiveJobs) {
+      try {
+        claimed = await client.claim(cfg.repoIds);
+      } catch (e) {
+        log(`claim failed: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
+    if (claimed && !drives.has(claimed.job.id)) {
+      const id = claimed.job.id;
+      log(`claimed ${claimed.job.ticketKey} (${id}) at ${claimed.job.status}/${claimed.job.phase}, generation ${claimed.generation}`);
+      drives.set(id, driveJob(deps, claimed, signal, state).catch(e => log(`job ${id}: ${String(e)}`)).finally(() => drives.delete(id)));
+      continue;
+    }
+    await sleep(cfg.pollSeconds * 1000, signal);
+  }
+  for (const live of state.sessions.values()) await live.session.interrupt().catch(() => {});
+  await state.previews.stopAll();
+  await Promise.all(drives.values());
+}

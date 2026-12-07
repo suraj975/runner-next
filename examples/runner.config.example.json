@@ -1,0 +1,8 @@
+{
+  "controlPlaneUrl": "http://127.0.0.1:4100",
+  "token": "rn_r_REPLACE_WITH_A_RUNNER_TOKEN",
+  "name": "my-machine",
+  "dataDir": "/home/me/.runner-next",
+  "repoIds": ["my-app"],
+  "providers": { "claude": true, "codex": false }
+}

@@ -1,0 +1,50 @@
+// @vitest-environment jsdom
+import { describe, it, expect } from 'vitest';
+import { boardPath, newJobPath, parseRoute, replace } from './router';
+
+describe('parseRoute', () => {
+  it('a sign-in link carries its code', () => {
+    expect(parseRoute('#/sign-in?code=rn_c_abc-1')).toEqual({ page: 'signIn', code: 'rn_c_abc-1' });
+  });
+
+  it('the board carries the search and the new-job page carries the ticket', () => {
+    expect(parseRoute('#/?q=4432')).toEqual({ page: 'board', q: '4432' });
+    expect(parseRoute('#/new?ticket=SHOP-4502')).toEqual({ page: 'new', ticket: 'SHOP-4502' });
+    expect(parseRoute('')).toEqual({ page: 'board', q: '' });
+    expect(parseRoute('#/')).toEqual({ page: 'board', q: '' });
+    expect(parseRoute('#/new')).toEqual({ page: 'new', ticket: '' });
+  });
+
+  it('the other pages parse as before', () => {
+    expect(parseRoute('#/jobs/a%20b')).toEqual({ page: 'job', id: 'a b' });
+    expect(parseRoute('#/repos')).toEqual({ page: 'repos' });
+    expect(parseRoute('#/settings')).toEqual({ page: 'settings' });
+    expect(parseRoute('#/nowhere')).toEqual({ page: 'board', q: '' });
+    expect(parseRoute('#/mcp-servers')).toEqual({ page: 'mcp' });
+  });
+
+  it('an encoded query survives a round trip', () => {
+    for (const q of ['shop 4432', 'runner/shop-4432', 'a+b & c=d?#%', 'trailing ', 'تقرير']) {
+      expect(parseRoute(`#${boardPath(q)}`), q).toEqual({ page: 'board', q });
+    }
+    expect(boardPath('')).toBe('/');
+    expect(boardPath('shop 4432')).toBe('/?q=shop%204432');
+    expect(parseRoute(`#${newJobPath('AB 1')}`)).toEqual({ page: 'new', ticket: 'AB 1' });
+  });
+});
+
+describe('replace', () => {
+  it('changes the address without a new history entry and tells the listeners', () => {
+    window.location.hash = '#/';
+    const entries = window.history.length;
+    let heard = 0;
+    const on = () => { heard++; };
+    window.addEventListener('hashchange', on);
+    replace(boardPath('shop 4432'));
+    window.removeEventListener('hashchange', on);
+    expect(window.location.hash).toBe('#/?q=shop%204432');
+    expect(parseRoute(window.location.hash)).toEqual({ page: 'board', q: 'shop 4432' });
+    expect(window.history.length).toBe(entries);
+    expect(heard).toBe(1);
+  });
+});

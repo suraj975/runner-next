@@ -1,0 +1,443 @@
+import type { FastifyInstance } from 'fastify';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { ZodError, z } from 'zod';
+import { CommandError, JOB_STATUSES, SKILL_AUTHORING_GUIDE, UI_CHECK_SESSION_BLOCKS, skillConflicts, type Actor, type JobId, type JobState, type JobStatus } from '@runner-next/core';
+import type { EventBus } from './sse.js';
+import type { LeaseStore } from './leases.js';
+import type { RepoStore } from './repos.js';
+import { HttpError } from './auth.js';
+import { jobView, requireJob } from './http.js';
+import { DEFAULT_TEMPLATE, createJob, runCommand, type OperationDeps } from './operations.js';
+import { UploadInput } from './uploads.js';
+import { submitUiCheck, UiCheckInput, UI_CHECK_BODY_LIMIT } from './ui-checks.js';
+import type { SkillLibrary } from './skills.js';
+import type { SkillTemplateStore } from './skill-templates.js';
+import { mcpServerListing, type McpServerStore } from './mcp-servers.js';
+import type { RunnerSecrets } from './secrets.js';
+import type { AllowedDomains } from './allowed-domains.js';
+import type { Lessons } from './lessons.js';
+
+export interface McpDeps extends OperationDeps {
+  bus: EventBus;
+  leases: LeaseStore;
+  repos: RepoStore;
+  skillLibrary: SkillLibrary;
+  skillTemplates: SkillTemplateStore;
+  mcpServers: McpServerStore;
+  secrets: RunnerSecrets;
+  allowedDomains: AllowedDomains;
+  lessons: Lessons;
+}
+
+const STATUS = z.enum(JOB_STATUSES as [JobStatus, ...JobStatus[]]);
+const STOP_STATUSES: JobStatus[] = ['waiting', 'needs_input', 'done', 'cancelled'];
+const MAX_WAIT_SECONDS = 300;
+
+type Text = { content: Array<{ type: 'text'; text: string }>; isError?: boolean };
+const ok = (value: unknown): Text => ({ content: [{ type: 'text', text: JSON.stringify(value, null, 2) }] });
+
+function failure(e: unknown): Text {
+  const code = e instanceof CommandError || e instanceof HttpError ? e.code ?? 'error'
+    : e instanceof ZodError ? 'invalid_request' : 'internal';
+  const message = e instanceof ZodError ? e.issues.map(i => `${i.path.join('.') || '(input)'}: ${i.message}`).join('; ')
+    : e instanceof Error ? e.message : String(e);
+  return { content: [{ type: 'text', text: `${code}: ${message}` }], isError: true };
+}
+
+/** Every tool reports a rejection as an error whose text starts with the named code. */
+function safe<A>(fn: (args: A) => unknown | Promise<unknown>) {
+  return async (args: A): Promise<Text> => {
+    try {
+      return ok(await fn(args));
+    } catch (e) {
+      return failure(e);
+    }
+  };
+}
+
+function details(deps: McpDeps, job: JobState) {
+  const plan = deps.store.latestArtifact(job.id, 'plan');
+  let planSummary: string | null = null;
+  if (plan) {
+    const content = deps.store.getArtifact(plan.artifactId)!.content;
+    try { planSummary = (JSON.parse(content) as { summary?: string }).summary ?? null; } catch { planSummary = content.slice(0, 500); }
+  }
+  const question = job.pendingQuestionId
+    ? deps.store.eventsAfter(job.id, 0, 100_000).map(e => e.event).reverse()
+      .find(e => e.type === 'question.asked' && e.questionId === job.pendingQuestionId) ?? null
+    : null;
+  return { ...jobView(deps, job), planSummary, pendingQuestion: question };
+}
+
+function waitFor(deps: McpDeps, jobId: JobId, until: JobStatus[], seconds: number) {
+  return new Promise<{ reached: boolean; job: JobState }>(resolve => {
+    const check = () => {
+      const job = requireJob(deps.store, jobId);
+      if (!until.includes(job.status)) return false;
+      done({ reached: true, job });
+      return true;
+    };
+    const unsubscribe = deps.bus.subscribe(jobId, () => { check(); });
+    const timer = setTimeout(() => done({ reached: false, job: requireJob(deps.store, jobId) }), seconds * 1000);
+    let finished = false;
+    function done(r: { reached: boolean; job: JobState }) {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      unsubscribe();
+      resolve(r);
+    }
+    check();
+  });
+}
+
+/** The only tools a UI check session's job token sees, each limited to that job. */
+const JOB_SCOPED_TOOLS = new Set(['job_get', 'job_artifact', 'job_submit_ui_check', 'job_ui_check_blocked']);
+
+export function buildMcpServer(deps: McpDeps, actor: Actor, jobScope: string | null = null): McpServer {
+  const server = new McpServer({ name: 'runner-next', version: '0.1.0' });
+  if (jobScope !== null) {
+    // Registration is filtered here, so every tool below stays written once for both kinds of caller.
+    const register = server.registerTool.bind(server) as (name: string, def: unknown, handler: (a: { jobId?: string }, extra: unknown) => Promise<Text>) => unknown;
+    (server as unknown as { registerTool: typeof register }).registerTool = (name, def, handler) => {
+      if (!JOB_SCOPED_TOOLS.has(name)) return undefined;
+      return register(name, def, (a, extra) => a.jobId === jobScope ? handler(a, extra)
+        : Promise.resolve(failure(new HttpError(403, `this session may act only on job ${jobScope}`, 'out_of_scope'))));
+    };
+  }
+
+  server.registerTool('repo_list', {
+    description: 'List the repositories registered with Runner Next (id, name, checkout path, default base branch, default pipeline). Use an id as repoId in job_create.',
+    inputSchema: {},
+  }, safe(() => ({ repos: deps.repos.list().map(r => ({ id: r.id, name: r.name, path: r.profile.path, defaultBase: r.profile.defaultBase, environments: r.profile.environments.map(e => e.name), apps: Object.fromEntries(r.profile.environments.map(e => [e.name, e.apps.map(a => a.name)])), defaultEnvironment: r.profile.defaultEnvironment ?? r.profile.environments[0]?.name ?? null, defaultTemplate: r.profile.defaultTemplate ?? DEFAULT_TEMPLATE })) })));
+
+  server.registerTool('job_create', {
+    description: 'Open a ticket as a job. A runner on the repo\'s machine picks it up and runs analysis, then waits at the plan gate for approval. Returns the job.',
+    inputSchema: {
+      ticketKey: z.string().min(1).describe('Ticket key, for example ABC-123'),
+      repoId: z.string().min(1).describe('A repo id from repo_list'),
+      ticketText: z.string().optional().describe('A description. With a Jira key it is extra context: the ticket (description, acceptance criteria, comments, parent, attachments) is fetched and decides what is done, and this text is added as notes. For a key Jira does not have it is the whole task, and it is required.'),
+      templateId: z.enum(['standard', 'quick', 'standard-ui']).optional().describe('standard (analysis, plan gate, implementation, verification, review, push gate), quick (no analysis or review), or standard-ui (standard plus a headless browser check of the app after verification; the repo needs a preview). Default: the repo\'s defaultTemplate (repo_list shows it), else standard.'),
+      provider: z.enum(['claude', 'codex']).optional().describe('Agent provider. Default claude.'),
+      model: z.string().optional(),
+      phaseModels: z.record(z.string(), z.string().min(1)).optional().describe('Model per phase, for example {"review":"opus"}; other phases use model'),
+      skills: z.array(z.string()).optional().describe('Skill names to add, or -name to remove a default skill'),
+      subagents: z.boolean().optional().describe('Let the agent start subagents for parallel reading or edits; they keep the same sandbox and tool rules. Default false.'),
+      autopilot: z.boolean().optional().describe('Run every phase and open the PR without approvals: a ready plan and a passing review are approved by the system. A plan that needs a decision, a failing check or a blocking review still stops the job.'),
+      environment: z.string().min(1).optional().describe('An environment of the repo (repo_list shows them, for example UAT or Dev) for the preview and the browser check. Default: the repo\'s default.'),
+      baseBranch: z.string().min(1).optional().describe('Branch the job starts from and its pull request targets. Default: the repo\'s defaultBase.'),
+      attachmentIds: z.array(z.string().min(1)).max(12).optional().describe('Up to 12 ids from job_upload called without a jobId: images or text files every phase\'s agent reads with the ticket, listed first as from you. upload_not_found for an id that is not your unused upload, too_many_attachments for more than 12.'),
+    },
+  }, safe(async a => {
+    const config: Record<string, unknown> = {};
+    if (a.provider) config.provider = a.provider;
+    if (a.model) config.model = a.model;
+    if (a.phaseModels) config.phaseModels = a.phaseModels;
+    if (a.skills) config.skills = a.skills;
+    if (a.subagents) config.subagents = true;
+    if (a.autopilot) { config.autoApprovePlan = true; config.autoPush = true; }
+    if (a.environment) config.environment = a.environment;
+    return await createJob(deps, {
+      ticketKey: a.ticketKey, repoId: a.repoId, ...(a.templateId ? { templateId: a.templateId } : {}),
+      ...(a.ticketText ? { ticketText: a.ticketText } : {}), ...(Object.keys(config).length ? { config } : {}),
+      ...(a.baseBranch ? { baseBranch: a.baseBranch } : {}), ...(a.attachmentIds ? { attachmentIds: a.attachmentIds } : {}),
+    }, actor);
+  }));
+
+  server.registerTool('job_list', {
+    description: 'List jobs with their status, phase and spend, optionally filtered by status or repo.',
+    inputSchema: { status: STATUS.optional(), repoId: z.string().optional() },
+  }, safe(a => ({
+    jobs: deps.store.listJobs(a).map(j => ({ id: j.id, ticketKey: j.ticketKey, repoId: j.repoId, status: j.status, phase: j.phase, reason: j.reason, spentUsd: j.spentUsd, prUrl: j.prUrl })),
+  })));
+
+  server.registerTool('job_get', {
+    description: 'Get one job: its state, allowedActions (the only commands that will be accepted now), gateSubject (pass it to decideGate), pendingQuestion, planSummary and phase runs.',
+    inputSchema: { jobId: z.string().min(1) },
+  }, safe(a => details(deps, requireJob(deps.store, a.jobId))));
+
+  server.registerTool('job_command', {
+    description: [
+      'Send any operator command to a job (job_approve, job_reject, job_pause and job_resume are shortcuts). Check allowedActions with job_get first. Commands:',
+      '{type:"message", body, attachmentIds?} talks to the running agent (body may be empty when files are attached); on a done or cancelled job it is a question answered from the job\'s record (plan, report, review, evidence, diff), and nothing can be changed;',
+      '{type:"decideGate", gate:"plan"|"push_gate"|"pr_gate", decision:"approve"|"reject", subject:<gateSubject from job_get>, note?}; after the push a job waits at "pr_gate" (PR approval) with its working copy kept: approve there marks the job complete (done; the working copy is removed a minute later), and reject is refused with pr_gate_reject (send changes to Fix with continueJob, or cancel);',
+      '{type:"answer", questionId, answer, attachmentIds?};',
+      '{type:"pause"} {type:"resume"} {type:"retry"} {type:"cancel"} {type:"attach"} {type:"detach"};',
+      '{type:"attach", purpose:"ui_check"} starts a Claude session that checks the job\'s running apps in the operator\'s Chrome; on a job that needs input with reason ui_check_by_operator that session starts by itself (job_get shows uiCheckAutoStart "due" until it has, and uiCheckBlocked {reason, detail} when it could not check), and with no app running this command asks the runner to start the apps and the check again, one job at a time;',
+      '{type:"previewStart", app?} {type:"previewStop", app?} run or stop one app of the job\'s environment on the runner machine; app is its name (repo_list shows each environment\'s apps), the environment\'s first app when left out, and preview_app_unknown for a name the environment does not list. Several apps can run at once; job_get shows previews.<app>.status and previews.<app>.url when ready;',
+      '{type:"rewind", toPhase, worktree:"keep"|"reset"};',
+      '{type:"skipUiCheck"} only while the job needs input with reason ui_check_by_operator (its environment leaves the browser check to the operator\'s own Chrome): goes on without a browser check, and Evidence says who skipped it; not_allowed_in_status anywhere else. A check recorded there with job_submit_ui_check completes the phase instead;',
+      '{type:"sendBackToFix", body?, commentIds?} at the push approval: back to Implementation with the work kept; the fix session gets body, the open review findings and failed browser criteria (an empty body means what was agreed in the chat), and your draft comments named in commentIds (see job_comments), which the agent must answer one by one (comment_not_found for an id that is not your draft);',
+      '{type:"continueJob", body} while the job waits at "pr_gate": sends changes to Fix, a follow-up round on the same branch and pull request, straight to Implementation in a new session with body as the brief, then the usual checks and push approval, and after the push back to "pr_gate"; the push adds commits and the PR description gets a "Follow-up N" section. Refused with not_allowed_in_status anywhere else (a done job takes no more changes: start a new job), or pr_closed once job.prState is merged or abandoned; a closed PR found when the round starts ends it with reason pr_closed;',
+      '{type:"configure", config:{model?, skills?}}.',
+      'message, answer, sendBackToFix and continueJob take attachmentIds: up to 6 ids from job_upload (screenshots or text files), each sent once; the agent gets them as files to read. upload_not_found for an id of another job or one already sent, too_many_attachments for more than 6.',
+      'A rejected command returns an error starting with its code, for example stale_subject.',
+    ].join(' '),
+    inputSchema: { jobId: z.string().min(1), command: z.record(z.string(), z.unknown()).describe('The command object, with a type field') },
+  }, safe(a => runCommand(deps, a.jobId, a.command, actor)));
+
+  server.registerTool('job_upload', {
+    description: 'Upload a file for an agent. With jobId: send it with the next job_command (message, answer, sendBackToFix or continueJob, in attachmentIds). Without jobId: a pending upload for job_create\'s attachmentIds, only yours, removed after 24 hours if no job takes it. Images: PNG, JPEG, GIF or WebP up to 8 MB, checked from the bytes. Text: .md, .markdown, .txt, .json, .yaml, .yml, .csv, .log up to 512 kB. Refused with attachment_type or attachment_too_large. Returns upload.id.',
+    inputSchema: {
+      jobId: z.string().min(1).optional(),
+      name: z.string().min(1).max(200).describe('The file name; its extension decides a text file\'s kind'),
+      type: z.string().optional().describe('The MIME type, if known'),
+      dataBase64: z.string().min(1).describe('The file\'s bytes, base64'),
+    },
+  }, safe(a => ({ upload: deps.uploads.put(a.jobId === undefined ? null : requireJob(deps.store, a.jobId).id, UploadInput.parse({ name: a.name, type: a.type ?? '', dataBase64: a.dataBase64 }), actor, deps.newId(), new Date().toISOString()) })));
+
+  const decide = (decision: 'approve' | 'reject') => safe(async (a: { jobId: string; gate?: 'plan' | 'push_gate' | 'pr_gate'; subject: string; note?: string }) => {
+    const job = requireJob(deps.store, a.jobId);
+    const gate = a.gate ?? job.gate;
+    if (!gate) throw new CommandError('wrong_gate', `job is ${job.status}, not waiting at a gate`);
+    return runCommand(deps, job.id, { type: 'decideGate', gate, decision, subject: a.subject, note: a.note ?? '' }, actor);
+  });
+  const gateInput = {
+    jobId: z.string().min(1),
+    gate: z.enum(['plan', 'push_gate', 'pr_gate']).optional().describe('Default: the gate the job is waiting at'),
+    subject: z.string().min(1).describe('gateSubject from job_get: plan@<revision> or commit@<sha>. It binds the decision to what you read; a stale one is refused with stale_subject.'),
+    note: z.string().optional(),
+  };
+
+  server.registerTool('job_approve', {
+    description: 'Approve the gate the job waits at. At the plan gate, implementation starts. At the push gate, the runner pushes that exact commit and opens the pull request; the job then waits at the PR approval (gate pr_gate). At the PR approval, approve marks the job complete: it is done and its working copy is removed. Read the plan (job_artifact plan) or the change (job_artifact diff) first, and pass gateSubject from job_get.',
+    inputSchema: gateInput,
+  }, decide('approve'));
+
+  server.registerTool('job_reject', {
+    description: 'Reject the gate the job waits at, with a note saying why; the job then needs input (retry re-runs the phase before the gate). The PR approval has no reject (pr_gate_reject): send changes with continueJob or cancel the job. Pass gateSubject from job_get.',
+    inputSchema: gateInput,
+  }, decide('reject'));
+
+  server.registerTool('job_pause', {
+    description: 'Pause a job: a running agent is interrupted at once, and nothing more runs until job_resume.',
+    inputSchema: { jobId: z.string().min(1) },
+  }, safe(a => runCommand(deps, a.jobId, { type: 'pause' }, actor)));
+
+  server.registerTool('job_resume', {
+    description: 'Resume a paused job; an interrupted agent continues where it stopped.',
+    inputSchema: { jobId: z.string().min(1) },
+  }, safe(a => runCommand(deps, a.jobId, { type: 'resume' }, actor)));
+
+  server.registerTool('job_submit_ui_check', {
+    description: [
+      'Record a browser check of a job, done while it waits at the push gate (or needs input, or is paused):',
+      'one result per acceptance criterion (passed, failed or not_checked) with what you observed, and screenshots as base64 PNG or JPEG',
+      '(at most 20, 2 MB each), referred to by name from the criterion each one shows; a screenshot no criterion names is kept as a general one. A check session the runner started sends no bytes: it names the files Claude in Chrome saved (save_to_disk) in each criterion\'s screenshots, and the runner sends them. It is evidence for the operator and the PR description;',
+      'it never blocks the push. On a job that needs input with reason ui_check_by_operator this check is the job\'s browser check: the job goes on, or to Fix when a criterion failed and the repo\'s browserCheck.onFail is fix. Read the criteria with job_artifact kind=plan and the preview URLs from job_get (previews.<app>.url). When several apps run, give each criterion the app it was checked on.',
+    ].join(' '),
+    inputSchema: { jobId: z.string().min(1), ...UiCheckInput.shape },
+  }, safe(a => submitUiCheck({ store: deps.store, dispatcher: deps.dispatcher, repos: deps.repos, newId: deps.newId, clock: () => new Date().toISOString() }, a.jobId, (({ jobId: _j, ...rest }) => rest)(a), actor, jobScope !== null)));
+
+  server.registerTool('job_ui_check_blocked', {
+    description: [
+      'For the check session attached to a job that waits for its browser check (needs input, reason ui_check_by_operator): say that the check cannot be made, instead of job_submit_ui_check.',
+      'reason is chrome_not_connected (no Claude in Chrome tools or no browser connected), sign_in_needed (a sign-in page it cannot pass; name the host in detail) or app_did_not_load.',
+      'The job keeps waiting and shows the reason, the session is detached and the job\'s apps are stopped. not_allowed_in_status without an attached check session.',
+    ].join(' '),
+    inputSchema: { jobId: z.string().min(1), reason: z.enum(UI_CHECK_SESSION_BLOCKS), detail: z.string().min(1).max(2000) },
+  }, safe(a => runCommand(deps, a.jobId, { type: 'blockUiCheck', reason: a.reason, detail: a.detail }, actor)));
+
+  server.registerTool('repo_create', {
+    description: [
+      'Register a repository that is checked out on the runner machine, so jobs can run on it.',
+      'path is the absolute path of the checkout on that machine; verify lists the commands that must pass before a push (tests, build).',
+      'The runner serves only the repo ids in its runner.config.json repoIds, so add the new id there and restart the runner.',
+    ].join(' '),
+    inputSchema: {
+      id: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/).optional().describe('Short id, for example my-app; generated if left out'),
+      name: z.string().min(1),
+      path: z.string().min(1).describe('Absolute path of the git checkout on the runner machine'),
+      defaultBase: z.string().min(1).optional().describe('Branch jobs start from, default main'),
+      setup: z.array(z.string().min(1)).optional().describe('Commands run once per job before the checks, for example pnpm install --frozen-lockfile'),
+      verify: z.array(z.object({ name: z.string().min(1), command: z.string().min(1) })).min(1),
+      codeHost: z.enum(['local', 'github', 'azure-devops']).optional().describe('Where pull requests are opened; local keeps the branch on the machine. Default local.'),
+    },
+  }, safe(a => {
+    const repo = deps.repos.create({
+      ...(a.id ? { id: a.id } : {}), name: a.name,
+      profile: { path: a.path, verify: a.verify, ...(a.defaultBase ? { defaultBase: a.defaultBase } : {}), ...(a.setup ? { setup: a.setup } : {}), ...(a.codeHost ? { codeHost: { type: a.codeHost } } : {}) },
+    });
+    return { repo, next: `add "${repo.id}" to repoIds in the runner's runner.config.json and restart the runner` };
+  }));
+
+  server.registerTool('job_wait', {
+    description: `Wait until a job reaches one of the given statuses (default waiting, needs_input, done, cancelled), at most ${MAX_WAIT_SECONDS} seconds. Returns reached and the job.`,
+    inputSchema: {
+      jobId: z.string().min(1),
+      until: z.array(STATUS).min(1).optional(),
+      timeoutSeconds: z.number().positive().max(MAX_WAIT_SECONDS).optional().describe('Default 60'),
+    },
+  }, safe(async a => {
+    const job = requireJob(deps.store, a.jobId);
+    const r = await waitFor(deps, job.id, a.until ?? STOP_STATUSES, a.timeoutSeconds ?? 60);
+    return { reached: r.reached, ...details(deps, r.job) };
+  }));
+
+  server.registerTool('job_artifact', {
+    description: 'Read the latest artifact of a kind for a job: plan, review, verification, ticket, implementation_report, or diff (the verified change, file by file, with patches).',
+    inputSchema: { jobId: z.string().min(1), kind: z.enum(['plan', 'review', 'verification', 'ticket', 'implementation_report', 'diff']) },
+  }, safe(a => {
+    const job = requireJob(deps.store, a.jobId);
+    const latest = deps.store.latestArtifact(job.id, a.kind);
+    if (!latest) throw new HttpError(404, `no ${a.kind} artifact for job ${job.id}`, 'artifact_not_found');
+    const art = deps.store.getArtifact(latest.artifactId)!;
+    return { kind: art.kind, revision: art.revision, content: art.content };
+  }));
+
+  server.registerTool('job_comments', {
+    description: 'List the comments on a job\'s change: your drafts and every comment sent to Fix, with file, lines, the commit written on, the quoted code, status (draft, sent, answered) and the agent\'s answer. Drafts are written in the web Changes tab; send them with job_command sendBackToFix commentIds.',
+    inputSchema: { jobId: z.string().min(1) },
+  }, safe(a => ({ comments: deps.store.comments.list(requireJob(deps.store, a.jobId).id, actor) })));
+
+  server.registerTool('job_activity', {
+    description: 'Read the live transcript of what the agent said and which tools it called, after a sequence number.',
+    inputSchema: { jobId: z.string().min(1), after: z.number().int().nonnegative().optional(), limit: z.number().int().positive().max(500).optional() },
+  }, safe(a => ({ items: deps.store.activityAfter(requireJob(deps.store, a.jobId).id, a.after ?? 0, a.limit ?? 100) })));
+
+  server.registerTool('skill_templates_list', {
+    description: 'List the skill templates (named sets of skills a repo or job uses): shipped ones and library ones, which replace a shipped one of the same name. Each lists its skill names.',
+    inputSchema: {},
+  }, safe(() => ({ templates: deps.skillTemplates.list() })));
+
+  server.registerTool('skill_guide', {
+    description: 'How a skill must be written to work inside a runner phase. Read it before writing or importing skills with skill_save.',
+    inputSchema: {},
+  }, safe(() => ({ guide: SKILL_AUTHORING_GUIDE })));
+
+  server.registerTool('skill_save', {
+    description: [
+      'Save one skill to the shared skill library, as its SKILL.md text. It replaces a skill of the same name for every runner.',
+      'To import a local folder of skills, read each <name>/SKILL.md, rewrite it to follow the guide below (keep what the team wants',
+      'done to the code, drop what only works in a chat session), send each with skill_save, then group them with skill_template_save.',
+      'A skill whose instructions clash with the runner is refused with skill_conflicts, listing each clash and its fix: rewrite and save',
+      'again. keepAsWritten: true saves it unchanged, for a person who has decided to. A malformed skill returns invalid_skill.',
+      '\n\n' + SKILL_AUTHORING_GUIDE,
+    ].join(' '),
+    inputSchema: {
+      name: z.string().min(1).describe('Must equal the name in the front matter'),
+      markdown: z.string().min(1).max(256 * 1024).describe('The whole SKILL.md text'),
+      keepAsWritten: z.boolean().optional().describe('Save even with conflicts. Only when a person asked for the skill unchanged.'),
+    },
+  }, safe(a => {
+    const conflicts = skillConflicts(a.markdown);
+    if (conflicts.length > 0 && !a.keepAsWritten) {
+      throw new HttpError(409, `the skill tells the agent to do what the runner forbids or does itself:\n${conflicts.map(c => `- ${c.code}: "${c.quote}" ${c.fix}`).join('\n')}`, 'skill_conflicts');
+    }
+    return { skill: deps.skillLibrary.save(a.name, a.markdown, actor.id, new Date().toISOString()), conflicts };
+  }));
+
+  server.registerTool('skill_template_save', {
+    description: [
+      'Create or replace a skill template: a named set of skills (each keeps its own phases). Repos name one in their profile (skillTemplate)',
+      'and a job can pick another; skills outside it do not apply by default. Claude Code can read a local folder of SKILL.md files, send each with',
+      'skill_save, then group them here. A rejected template returns invalid_skill_template.',
+    ].join(' '),
+    inputSchema: {
+      name: z.string().min(1).describe('Lowercase letters, digits, - and _'),
+      title: z.string().min(1),
+      description: z.string(),
+      skills: z.array(z.string()).describe('Skill names in the library or shipped with the runner'),
+    },
+  }, safe(a => ({ template: deps.skillTemplates.save(a.name, { title: a.title, description: a.description, skills: a.skills }, actor.id, new Date().toISOString()) })));
+
+  server.registerTool('mcp_server_list', {
+    description: 'List the MCP servers the agents can reach in a job: the built-in ones, and the added ones with their phases, agents, whether each is on, and who changed it last.',
+    inputSchema: {},
+  }, safe(() => mcpServerListing(deps.mcpServers)));
+
+  server.registerTool('mcp_server_save', {
+    description: [
+      'Add or replace an MCP server the agents get in the phases and agents named. stdio: the runner\'s agent CLI starts command with args, outside the',
+      'agent\'s sandbox. http: the agent CLI connects to url. env lists names of variables in the runner\'s environment, never values: a stdio server gets',
+      'them in its own environment, and an http header may use ${NAME}. A runner takes each value from its saved secrets (see runner_secret_list), then',
+      'from its environment; a runner with neither stops the phase with mcp_env_missing.',
+      'A server is off unless enabled is true; only turn one on when a person asked to. The names runner-next, runner and browser return',
+      'mcp_name_reserved; a malformed server returns invalid_mcp_server.',
+    ].join(' '),
+    inputSchema: {
+      name: z.string().min(1).describe('Lowercase letters, digits, - and _'),
+      description: z.string().optional(),
+      transport: z.enum(['stdio', 'http']),
+      command: z.string().optional(),
+      args: z.array(z.string()).optional(),
+      url: z.string().optional(),
+      headers: z.record(z.string(), z.string()).optional(),
+      env: z.array(z.string()).optional().describe('Names of secrets saved on the runner, or of variables in its environment'),
+      phases: z.array(z.string()).describe('Any of analysis, implementation, fix, review, discussion'),
+      providers: z.array(z.string()).describe('Any of claude, codex'),
+      enabled: z.boolean().optional(),
+    },
+  }, safe(({ name, ...body }) => ({ server: deps.mcpServers.save(name, body, actor.id, new Date().toISOString()) })));
+
+  const domainScope = {
+    host: z.string().min(1).describe('A host name such as learn.microsoft.com, or a wildcard under one name such as *.example.com; no scheme, path or port'),
+    repoId: z.string().min(1).optional().describe('A repo id from repo_list, for that repo only. Left out: all repos.'),
+  };
+
+  server.registerTool('allowed_domain_list', {
+    description: 'List the domains the agent\'s sandbox may reach from the commands it runs: shared (allowed in all repos, with who added each and when) and repos (each repo\'s own list, kept in its profile). A job may reach both together. The list does not cover web search or MCP servers.',
+    inputSchema: {},
+  }, safe(() => deps.allowedDomains.list()));
+
+  server.registerTool('allowed_domain_add', {
+    description: 'Allow a domain for the agent\'s sandbox, in all repos or in one. It applies from each job\'s next phase; a running phase keeps its list. Only add one a person asked for: an agent can send code from the working copy to a site it may reach. domain_invalid for what is not a host name, domain_exists when it is already allowed there or in all repos, repo_not_found for an unknown repo.',
+    inputSchema: domainScope,
+  }, safe(a => deps.allowedDomains.add(a, actor.id, new Date().toISOString())));
+
+  server.registerTool('allowed_domain_remove', {
+    description: 'Stop allowing a domain, in all repos or in one repo\'s own list. Removing it from all repos leaves a repo\'s own entry; stillAllowedIn names those repos. domain_not_found when it is not in that list.',
+    inputSchema: domainScope,
+  }, safe(a => deps.allowedDomains.remove(a)));
+
+  server.registerTool('lesson_list', {
+    description: 'List lessons: one line of guidance each, proposed by a job (from an operator\'s answer, a send-back, or the same failure twice) or written by a person. A kept lesson is given to every later job on its repo (repoId null: every repo) in the phases it names. Filter by state (proposed, kept, dropped), repoId or jobId.',
+    inputSchema: {
+      state: z.enum(['proposed', 'kept', 'dropped']).optional(),
+      repoId: z.string().min(1).optional().describe('A repo id from repo_list'),
+      jobId: z.string().min(1).optional(),
+    },
+  }, safe(a => ({ lessons: deps.lessons.list(a) })));
+
+  server.registerTool('lesson_keep', {
+    description: 'Keep a proposed lesson, so later jobs are given it. Only keep one a person approved. Optionally edit its text (at most 300 characters), its repo (repoId null: every repo) or its phases. lesson_not_proposed when it is not a proposal, lesson_exists when the same lesson is already kept there, lesson_limit when the repo has 30 kept.',
+    inputSchema: {
+      id: z.string().min(1),
+      text: z.string().optional(),
+      repoId: z.string().min(1).nullable().optional().describe('A repo id, or null for every repo; left out: the repo it was proposed for'),
+      phases: z.array(z.enum(['analysis', 'implementation', 'fix', 'review', 'ui_check'])).optional(),
+    },
+  }, safe(({ id, ...edit }) => deps.lessons.keep(id, edit, actor.id, new Date().toISOString())));
+
+  server.registerTool('lesson_drop', {
+    description: 'Drop a proposed lesson; the same lesson is not proposed again. lesson_not_proposed when it is not a proposal.',
+    inputSchema: { id: z.string().min(1) },
+  }, safe(({ id }) => deps.lessons.drop(id, actor.id, new Date().toISOString())));
+
+  server.registerTool('runner_secret_list', {
+    description: [
+      'List each runner\'s secrets: the named values an added MCP server gets on that runner. Returns names, status (set, pending, not_delivered),',
+      'where each comes from (saved, or the runner\'s environment) and the servers using it; never a value. No tool sets or reads a value: a person',
+      'types it on the Runners page, since a value typed into a chat would stay in its transcript.',
+    ].join(' '),
+    inputSchema: {},
+  }, safe(() => ({ runners: deps.store.listRunners().map(r => ({ id: r.id, name: r.name, secrets: deps.secrets.list(r) })) })));
+
+  return server;
+}
+
+/** Streamable HTTP, stateless: one MCP server per request, authenticated like every other route. */
+export function registerMcpRoute(app: FastifyInstance, deps: McpDeps): void {
+  app.post('/mcp', { bodyLimit: UI_CHECK_BODY_LIMIT, config: { jobScoped: true } }, async (req, reply) => {
+    const server = buildMcpServer(deps, req.actor, req.jobScope);
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+    reply.raw.on('close', () => { void transport.close(); void server.close(); });
+    await server.connect(transport);
+    reply.hijack();
+    await transport.handleRequest(req.raw, reply.raw, req.body);
+  });
+  for (const method of ['GET', 'DELETE'] as const) {
+    app.route({ method, url: '/mcp', handler: async (_req, reply) => reply.status(405).send({ code: 'method_not_allowed', message: 'this MCP server is stateless; use POST' }) });
+  }
+}

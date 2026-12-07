@@ -1,0 +1,217 @@
+import { fileURLToPath } from 'node:url';
+import * as pty from 'node-pty';
+import WebSocket from 'ws';
+import { codexPermissionArgs, parseCodexModel, toClaudeCliArgs } from '@runner-next/providers';
+import type { JobState, ProviderName, RepoProfile } from '@runner-next/core';
+import type { ControlPlaneClient } from './client.js';
+import type { RunnerConfig } from './config.js';
+import { encodeHookConfig } from './policy-hook.js';
+
+export interface TerminalSpec { file: string; args: string[]; env: Record<string, string> }
+
+export interface TerminalRequest {
+  /** The agent that owns the session; its own CLI opens it. */
+  provider: ProviderName;
+  job: JobState; worktree: string; profile: RepoProfile; access: 'read' | 'write'; model: string;
+  sessionId: string | null; writablePaths: string[]; deniedReadPaths: string[]; env: Record<string, string>;
+  /** The domains the session's sandbox may reach: the job's effective list when the terminal opens. */
+  allowedDomains: string[];
+  /** `ui_check`: a fresh Claude session that checks the preview in the operator's Chrome, not the job's session. */
+  purpose?: 'session' | 'ui_check';
+  /** Where the process starts; the worktree unless set. */
+  cwd?: string;
+  uiCheck?: { mcpConfigPath: string; brief: string };
+}
+
+const UI_CHECK_TOOLS = [
+  'mcp__runner-next__job_get', 'mcp__runner-next__job_artifact', 'mcp__runner-next__job_submit_ui_check', 'mcp__runner-next__job_ui_check_blocked',
+  'mcp__claude-in-chrome', 'Bash(printenv PREVIEW_LOGIN_EMAIL)', 'Bash(printenv PREVIEW_LOGIN_PASSWORD)',
+];
+
+/** What the UI check session is told: the criteria, every running preview by name and address, how to log in, and how to report. */
+export function uiCheckBrief(a: { ticketKey: string; jobId: string; apps: Array<{ name: string; url: string }>; criteria: string[]; testLogin: boolean }): string {
+  const shots = 'For each criterion you could see, take one screenshot with save_to_disk true and give the saved path the tool returns in that criterion\'s screenshots; send no image bytes.';
+  const several = a.apps.length > 1;
+  const origins = [...new Set(a.apps.map(p => new URL(p.url).origin))];
+  return [
+    ...(several
+      ? [`Check ticket ${a.ticketKey} in the browser. This job's apps are running (job id ${a.jobId}):`, ...a.apps.map(p => `- ${p.name}: ${p.url}`), 'Check each criterion on the app it belongs to.']
+      : [`Check ticket ${a.ticketKey} in the browser. The app for this job is running at ${a.apps[0]!.url} (job id ${a.jobId}).`]),
+    '',
+    'Acceptance criteria to check:',
+    ...a.criteria.map((c, i) => `${i + 1}. ${c}`),
+    '',
+    'How:',
+    `- Use Claude in Chrome. Open only ${origins.join(' and ')}; do not visit any other site.`,
+    '- If you cannot check at all, do not call job_submit_ui_check: call job_ui_check_blocked once with jobId, a reason and one line of detail, then stop. The reasons:',
+    '  chrome_not_connected: you have no Claude in Chrome tools, or no browser is connected.',
+    '  sign_in_needed: a sign-in page you cannot pass; name its host in the detail.',
+    '  app_did_not_load: the app\'s page stays blank or shows an error. First wait ten seconds and try once more in a new tab.',
+    '- Judge each criterion only from what you see in the browser, never from the code or the diff.',
+    '- A criterion about the code itself (which component or import is used, which files changed, how text is written in source) is code_level: the reviewer checks it. Do not mark it not_checked.',
+    '- not_checked is only for something a user could see that you could not reach (a page that would not load, a role you could not sign in as). Say why.',
+    '- failed means you saw the app behave differently from the criterion; say exactly what you saw instead.',
+    a.testLogin
+      ? '- A test login is set. If the app asks you to sign in, read it by running exactly `printenv PREVIEW_LOGIN_EMAIL` and exactly `printenv PREVIEW_LOGIN_PASSWORD`, each as its own command; any other shell command is refused. The sign-in page the app itself sends you to is allowed, also on another host; type the login only there. Never write them into your answer. A login that is refused is sign_in_needed.'
+      : '- No test login is set on this runner. If the app asks you to sign in, that is sign_in_needed.',
+    '- For each criterion, do what a user would do to see it, and note exactly what you observed.',
+    `- When done, call job_submit_ui_check once with jobId, url${several ? ` ${a.apps[0]!.url}` : ''}, source "claude-in-chrome", one entry per criterion in the order above`,
+    `  (status passed, failed, not_checked or code_level, what you observed${several ? ', and app (the name of the app you checked it on)' : ''}), and a one-line summary that names any failed criterion. ${shots}`,
+    '- Do not change any code. Then tell the operator you are finished.',
+  ].join('\n');
+}
+
+/** A fresh Claude session in the operator's Chrome, allowed only the job's read tools, the check tool and the test login. */
+export function claudeUiCheck(r: TerminalRequest): TerminalSpec {
+  if (!r.uiCheck) throw new Error('a UI check session needs its MCP config and brief');
+  return {
+    file: 'claude',
+    args: [
+      '--setting-sources', '', '--strict-mcp-config', '--mcp-config', r.uiCheck.mcpConfigPath,
+      '--chrome', '--remote-control', `${r.job.ticketKey} UI check`,
+      '--permission-mode', 'dontAsk', '--allowedTools', UI_CHECK_TOOLS.join(','), '--disallowedTools', 'Edit,Write,NotebookEdit',
+      '--model', r.model,
+      '--append-system-prompt', 'You are checking a running app against acceptance criteria for Runner Next. You never change code. You report through job_submit_ui_check, or through job_ui_check_blocked when you cannot check.',
+      r.uiCheck.brief,
+    ],
+    env: r.env,
+  };
+}
+
+const HOOK_SCRIPT = fileURLToPath(new URL('./policy-hook.js', import.meta.url));
+
+/** The job's own agent session in an interactive `claude`, under the same sandbox and tool policy. */
+function operatorNote(r: TerminalRequest): string {
+  return `The operator has attached to this session in a terminal for ticket ${r.job.ticketKey}. `
+    + `Access: ${r.access === 'write' ? 'you may edit files in the working directory' : 'read-only'}. Work with the operator; `
+    + 'when they detach, Runner Next continues the phase in this same conversation. Never commit or push.';
+}
+
+/** The terminal for the agent that owns the job's session. */
+export function agentTerminal(r: TerminalRequest): TerminalSpec {
+  return r.provider === 'codex' ? codexTerminal(r) : claudeTerminal(r);
+}
+
+/**
+ * `codex resume <thread>` in the worktree, under the phase's permission profile (reads except the denied paths, writes
+ * only in a paused write phase, the network only to the job's allowed domains) and never asking to run outside it. `CODEX_HOME` comes with `env`.
+ */
+export function codexTerminal(r: TerminalRequest): TerminalSpec {
+  const { model, effort } = parseCodexModel(r.model);
+  return {
+    file: 'codex',
+    args: [
+      ...(r.sessionId ? ['resume', r.sessionId] : []),
+      ...codexPermissionArgs({ access: r.access, writablePaths: r.writablePaths, deniedReadPaths: r.deniedReadPaths, allowedDomains: r.allowedDomains }),
+      '-c', `developer_instructions=${JSON.stringify(operatorNote(r))}`,
+      ...(effort ? ['-c', `model_reasoning_effort="${effort}"`] : []),
+      ...(model ? ['--model', model] : []),
+      '--cd', r.worktree, '--ask-for-approval', 'never',
+    ],
+    env: r.env,
+  };
+}
+
+export function claudeTerminal(r: TerminalRequest): TerminalSpec {
+  if (r.purpose === 'ui_check') return claudeUiCheck(r);
+  const hook = `${JSON.stringify(process.execPath)} ${JSON.stringify(HOOK_SCRIPT)} ${encodeHookConfig({ access: r.access, worktree: r.worktree, forbiddenPaths: r.profile.forbiddenPaths })}`;
+  return {
+    file: 'claude',
+    args: toClaudeCliArgs({
+      access: r.access, writablePaths: r.writablePaths, deniedReadPaths: r.deniedReadPaths,
+      allowedDomains: r.allowedDomains, excludedCommands: r.profile.sandbox.excludedCommands,
+      subagents: r.job.config.subagents, model: r.model, resumeSessionId: r.sessionId,
+      appendSystemPrompt: operatorNote(r),
+    }, hook),
+    env: r.env,
+  };
+}
+
+export interface TerminalDeps {
+  cfg: RunnerConfig;
+  client: ControlPlaneClient;
+  spec: (r: TerminalRequest) => TerminalSpec;
+  log: (line: string) => void;
+  signal?: AbortSignal;
+}
+
+const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
+
+/**
+ * A resize to the same size does not reach the program, so the terminal is made one row smaller and then restored:
+ * two real size changes, after which a full-screen program repaints its whole screen for a page that just joined.
+ */
+export function redraw(term: { cols: number; rows: number; resize(cols: number, rows: number): void }, ms = 60): void {
+  const { cols, rows } = term;
+  term.resize(cols, Math.max(5, rows - 1));
+  setTimeout(() => term.resize(cols, rows), ms);
+}
+
+/**
+ * Runs the attached terminal until the operator detaches (the job's `terminal` clears) or exits the CLI,
+ * relaying it through the control plane, which accepts keys only from the attached operator.
+ * With `idleMs`, a terminal that writes nothing for that long is ended as `stalled`.
+ */
+export async function runTerminal(d: TerminalDeps, r: TerminalRequest & { generation: number; idleMs?: number }): Promise<'detached' | 'exited' | 'stalled'> {
+  const spec = d.spec(r);
+  const term = pty.spawn(spec.file, spec.args, { name: 'xterm-256color', cols: 120, rows: 32, cwd: r.cwd ?? r.worktree, env: spec.env });
+  let exited: number | null = null;
+  const exit = new Promise<void>(resolve => term.onExit(e => { exited = e.exitCode; resolve(); }));
+  const pending: string[] = [];
+  let ws: WebSocket | null = null;
+  const url = `${d.cfg.controlPlaneUrl.replace(/^http/, 'ws')}/runner/jobs/${r.job.id}/terminal?generation=${r.generation}`;
+  const connect = () => {
+    const sock = new WebSocket(url, { headers: { authorization: `Bearer ${d.cfg.token}` } });
+    sock.on('open', () => { for (const chunk of pending.splice(0)) sock.send(JSON.stringify({ t: 'o', d: chunk })); });
+    sock.on('message', raw => {
+      try {
+        const f = JSON.parse(String(raw)) as { t: string; d?: string; cols?: number; rows?: number };
+        if (f.t === 'i' && typeof f.d === 'string') term.write(f.d);
+        else if (f.t === 'r' && f.cols && f.rows) term.resize(Math.max(20, f.cols), Math.max(5, f.rows));
+        else if (f.t === 'redraw' && exited === null) redraw(term);
+      } catch {
+        // not a frame
+      }
+    });
+    sock.on('error', e => d.log(`job ${r.job.id}: terminal relay: ${e.message}`));
+    ws = sock;
+  };
+  const out = (chunk: string) => {
+    if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ t: 'o', d: chunk }));
+    else pending.push(chunk);
+  };
+  let lastOutput = Date.now();
+  term.onData(chunk => { lastOutput = Date.now(); out(chunk); });
+  connect();
+  d.log(`job ${r.job.id}: terminal attached by ${r.job.terminal?.by ?? '?'} (${spec.file})`);
+
+  let result: 'detached' | 'exited' | 'stalled' = 'detached';
+  for (;;) {
+    await Promise.race([exit, sleep(Math.max(20, d.cfg.pollSeconds * 1000))]);
+    if (exited !== null) {
+      result = 'exited';
+      break;
+    }
+    if (d.signal?.aborted) break;
+    if (r.idleMs && Date.now() - lastOutput >= r.idleMs) {
+      result = 'stalled';
+      break;
+    }
+    const job = await d.client.inbox(r.job.id, r.generation).then(i => i.job, () => null);
+    if (job && (!job.terminal || job.status === 'cancelled')) break;
+    const sock = ws as WebSocket | null;
+    if (sock && (sock.readyState === WebSocket.CLOSED)) connect();
+  }
+  if (exited === null) {
+    term.kill();
+    await Promise.race([exit, sleep(5000)]);
+  }
+  const sock = ws as WebSocket | null;
+  if (sock?.readyState === WebSocket.OPEN) sock.send(JSON.stringify({ t: 'exit', code: exited ?? 0 }));
+  sock?.close();
+  if (result === 'exited') {
+    await d.client.report(r.job.id, r.generation, null, [{ type: 'terminal.detached', reason: 'exited' }]).catch(() => {});
+  }
+  d.log(`job ${r.job.id}: terminal ${result}`);
+  return result;
+}
