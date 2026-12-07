@@ -87,7 +87,7 @@ async function boot(verify = 'test -f src/b.txt', preflight: Array<{ name: strin
       const cfg: RunnerConfig = { controlPlaneUrl: server.url, token: runnerToken, name: 'test', dataDir: runnerDataDir, repoIds: ['repo-1'], pollSeconds: 0.02, maxActiveJobs: 2, allowApiKey: false, providers: { claude: true, codex: false }, stallMinutes: opts.stallMinutes ?? 0 };
       const deps: RunnerDeps = {
         cfg, client: opts.client ?? new ControlPlaneClient(cfg), adapters: Object.fromEntries([adapter, ...(opts.more ?? [])].map(a => [a.name, a])), run, newId: randomUUID,
-        host: opts.host ?? (() => new LocalCodeHost()), env: {}, secrets: new FileSecretStore(runnerDataDir), ...(opts.terminal ? { terminal: opts.terminal } : {}), ...(opts.prCheckEveryMs ? { prCheckEveryMs: opts.prCheckEveryMs } : {}), portClashWaitMs: opts.portClashWaitMs ?? 300, skills: loadSkills([BUNDLED_SKILLS_DIR]), log: opts.log ?? (process.env.RN_DEBUG ? (l: string) => console.log(`[${runnerDataDir.slice(-6)}] ${l}`) : undefined),
+        host: opts.host ?? (() => new LocalCodeHost()), env: { PATH: process.env.PATH }, secrets: new FileSecretStore(runnerDataDir), ...(opts.terminal ? { terminal: opts.terminal } : {}), ...(opts.prCheckEveryMs ? { prCheckEveryMs: opts.prCheckEveryMs } : {}), portClashWaitMs: opts.portClashWaitMs ?? 300, skills: loadSkills([BUNDLED_SKILLS_DIR]), log: opts.log ?? (process.env.RN_DEBUG ? (l: string) => console.log(`[${runnerDataDir.slice(-6)}] ${l}`) : undefined),
       };
       const ctrl = new AbortController();
       const loop = runLoop(deps, ctrl.signal);

@@ -124,6 +124,16 @@ describe('PreviewManager', () => {
     expect([...admin.got.exited, ...portal.got.exited, ...admin.got.failed, ...portal.got.failed]).toEqual([]);
   });
 
+  it('stop returns only once the port is free, even when the shell exits before the server it started', async () => {
+    const port = await freePort();
+    const m = new PreviewManager();
+    managers.push(m);
+    const slowServer = `node -e "process.on('SIGTERM', () => setTimeout(() => process.exit(0), 500)); require('http').createServer((q, s) => s.end('ok')).listen(${port}, '127.0.0.1')"; true`;
+    await m.start('job-1', tempDir('rn-wt-'), app({ command: slowServer, port, path: '/', startTimeoutSeconds: 10 }), process.env, events().on);
+    await m.stop('job-1', 'admin');
+    expect(await portInUse(port)).toBe(false);
+  });
+
   it('a command that exits before the port answers fails with its output; one that dies later is reported', async () => {
     const port = await freePort();
     const m = new PreviewManager();

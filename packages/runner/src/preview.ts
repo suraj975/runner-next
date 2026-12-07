@@ -165,8 +165,15 @@ export class PreviewManager {
     const exited = new Promise<void>(res => r.child.once('exit', () => res()));
     const kill = (signal: NodeJS.Signals) => { try { process.kill(-r.child.pid!, signal); } catch { /* already gone */ } };
     kill('SIGTERM');
+    const until = Date.now() + 5000;
     const done = await Promise.race([exited.then(() => true), new Promise<boolean>(res => setTimeout(() => res(false), 5000))]);
-    if (!done) kill('SIGKILL');
+    // The shell can exit before the server it started has let go of the port.
+    let free = done && !(await portInUse(r.port));
+    while (done && !free && Date.now() < until) {
+      await new Promise(res => setTimeout(res, 100));
+      free = !(await portInUse(r.port));
+    }
+    if (!free) kill('SIGKILL');
     if (this.previews.get(k) === r) this.previews.delete(k);
     this.log(`job ${jobId}: ${app} preview stopped`);
   }
