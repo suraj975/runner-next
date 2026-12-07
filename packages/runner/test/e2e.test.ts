@@ -1404,7 +1404,7 @@ describe('runner end to end with the fake provider', { timeout: 120000 }, () => 
     const r = env.runner(new FakeAdapter(script()), {
       terminal: req => { request = req; return { file: process.execPath, args: [fakeClaude, req.uiCheck!.mcpConfigPath, req.job.id, seen], env: req.env }; },
     });
-    r.deps.env = { PREVIEW_LOGIN_EMAIL: 'tester@example.test', PREVIEW_LOGIN_PASSWORD: 'not-a-real-password' };
+    r.deps.env = { PATH: process.env.PATH, PREVIEW_LOGIN_EMAIL: 'tester@example.test', PREVIEW_LOGIN_PASSWORD: 'not-a-real-password' };
     const id = await createJob(env);
     await approveGate(env, id, 'plan');
     await waitFor(env, id, at('waiting', 'push_gate'), 'push gate');
