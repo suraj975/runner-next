@@ -372,12 +372,14 @@ describe('runner end to end with the fake provider', { timeout: 120000 }, () => 
 
   describe('continuing a pushed job', () => {
     /** A GitHub repo backed by a bare remote, with one pull request whose state the test sets. */
-    function github(env: Env) {
+    function github(env: Env, routes: (url: string, method: string, init: RequestInit) => Response | null = () => null) {
       const remote = tempDir('rn-remote-');
       execFileSync('git', ['clone', '-q', '--bare', env.repo, remote]);
       const pr = { state: 'open', merged: false, opened: [] as Json[], patched: [] as Json[] };
       const fetchImpl = (async (url: string, init: RequestInit = {}) => {
         const method = init.method ?? 'GET';
+        const routed = routes(url, method, init);
+        if (routed) return routed;
         if (url === 'https://api.gh.test/repos/acme/demo' && method === 'GET') return new Response(JSON.stringify({ full_name: 'acme/demo', permissions: { push: true } }));
         if (url === 'https://api.gh.test/repos/acme/demo/pulls' && method === 'POST') {
           pr.opened.push(JSON.parse(String(init.body)));
@@ -393,6 +395,82 @@ describe('runner end to end with the fake provider', { timeout: 120000 }, () => 
       const host = () => new GitHubCodeHost({ target: { provider: 'github', org: 'acme', project: '', repo: 'demo' }, token: 'ghp_test', pushUrl: remote, fetchImpl, apiBase: 'https://api.gh.test' });
       return { remote, pr, host };
     }
+
+    /** The github() remote, with review comments on the pull request and a record of the runner's replies. */
+    function reviewed(env: Env, replyStatus = 201) {
+      const replies: Array<{ url: string; body: string }> = [];
+      const lineComments: Json[] = [
+        { id: 11, path: 'src/b.txt', line: 1, user: { login: 'rania' }, body: 'Say saved in b.txt', created_at: '2026-01-01T00:00:00Z' },
+        { id: 12, path: 'src/b.txt', line: 1, user: { login: 'omar' }, body: 'Is this cached?', created_at: '2026-01-02T00:00:00Z' },
+      ];
+      const gh = github(env, (url, method, init) => {
+        if (url === 'https://api.gh.test/repos/acme/demo/pulls/1/comments?per_page=100') return new Response(JSON.stringify(lineComments));
+        if (url === 'https://api.gh.test/repos/acme/demo/issues/1/comments?per_page=100') return new Response('[]');
+        if (method === 'POST' && url.includes('/replies')) {
+          replies.push({ url, body: JSON.parse(String(init.body)).body });
+          return new Response('{}', { status: replyStatus });
+        }
+        return null;
+      });
+      return { ...gh, replies };
+    }
+
+    const answered = () => {
+      let n = 0;
+      return script({
+        implementation: () => ++n === 1
+          ? [{ write: { path: 'src/b.txt', content: 'b\n' } }, { tool: 'submit_implementation_report', input: report }, { endTurn: { usd: 1 } }]
+          : [{ write: { path: 'src/b.txt', content: 'b saved\n' } }, { tool: 'submit_implementation_report', input: { ...report, operatorComments: [{ id: 'r11', outcome: 'addressed', note: 'b.txt says saved' }] } }, { endTurn: { usd: 1 } }],
+      });
+    };
+
+    it('review comments: read once at the PR approval, sent to Fix, answered, and replied to on the pull request after the push', async () => {
+      env = await boot('test -f src/b.txt', [], { type: 'github', remote: 'https://github.com/acme/demo.git' });
+      const gh = reviewed(env);
+      const adapter = new FakeAdapter(answered());
+      env.runner(adapter, { host: gh.host, prCheckEveryMs: 40 });
+      const id = await createJob(env);
+      await approveGate(env, id, 'plan');
+      await approveGate(env, id, 'push_gate');
+      const read = await waitFor(env, id, j => j.job.prComments?.length === 2, 'the review comments');
+      expect(read.job.prComments.map((c: Json) => c.id)).toEqual(['r12', 'r11']);
+      expect(read.allowedActions).toContain('readPrComments');
+      await new Promise(r => setTimeout(r, 300));
+      expect((await events(env, id)).filter(e => e.type === 'pull_request.comments_read')).toHaveLength(1);
+
+      const asked = await env.op('POST', `/jobs/${id}/commands`, { type: 'readPrComments' });
+      expect(asked.status).toBe(200);
+      await waitFor(env, id, j => j.job.prCommentsReadPending === false, 'Read now');
+      expect((await events(env, id)).filter(e => e.type === 'pull_request.comments_read')).toHaveLength(2);
+
+      const sent = await env.op('POST', `/jobs/${id}/commands`, { type: 'continueJob', body: '', prCommentIds: ['r11'] });
+      expect(sent.status).toBe(200);
+      await waitFor(env, id, at('waiting', 'push_gate'), 'push gate of round 2');
+      const impl = adapter.sessions.filter(s => phaseOf(s.opts) === 'implementation').at(-1)!;
+      expect(impl.received[0]).toContain('## Review comments from the pull request');
+      expect(impl.received[0]).toContain('Say saved in b.txt');
+      expect(impl.received[0]).not.toContain('Is this cached?');
+
+      await approveGate(env, id, 'push_gate');
+      const after = await waitFor(env, id, j => pushed(j) && j.job.prCommentRounds?.[0]?.replies !== null, 'the replies');
+      expect(after.job.prCommentRounds[0]).toMatchObject({ round: 2, answers: [{ id: 'r11', outcome: 'addressed' }], replies: [{ id: 'r11', ok: true }] });
+      expect(gh.replies).toEqual([{ url: 'https://api.gh.test/repos/acme/demo/pulls/1/comments/11/replies', body: `Fixed in ${after.job.headCommit.slice(0, 7)}: b.txt says saved` }]);
+    });
+
+    it('a reply the code host refuses is recorded and the push still succeeds', async () => {
+      env = await boot('test -f src/b.txt', [], { type: 'github', remote: 'https://github.com/acme/demo.git' });
+      const gh = reviewed(env, 403);
+      env.runner(new FakeAdapter(answered()), { host: gh.host, prCheckEveryMs: 40 });
+      const id = await createJob(env);
+      await approveGate(env, id, 'plan');
+      await approveGate(env, id, 'push_gate');
+      await waitFor(env, id, j => j.job.prComments?.length === 2, 'the review comments');
+      await env.op('POST', `/jobs/${id}/commands`, { type: 'continueJob', body: 'And keep it short', prCommentIds: ['r11'] });
+      await waitFor(env, id, at('waiting', 'push_gate'), 'push gate of round 2');
+      await approveGate(env, id, 'push_gate');
+      const after = await waitFor(env, id, j => pushed(j) && j.job.prCommentRounds?.[0]?.replies !== null, 'the replies');
+      expect(after.job.prCommentRounds[0].replies).toEqual([{ id: 'r11', ok: false, detail: expect.stringContaining('403') }]);
+    });
 
     let round = 0;
     const rounds = () => script({

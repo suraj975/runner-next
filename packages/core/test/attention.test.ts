@@ -5,8 +5,8 @@ import { completedRun, created, ev, standardRun, upTo } from './fixtures.js';
 const at = (events: JobEvent[], over: Partial<JobState> = {}): JobState => ({ ...replay(events), ...over });
 
 describe('attentionOf', () => {
-  it('names the seven kinds', () => {
-    expect(ATTENTION_KINDS).toEqual(['plan_approval', 'push_approval', 'question', 'browser_check', 'stopped', 'pr_merged', 'finished']);
+  it('names the eight kinds', () => {
+    expect(ATTENTION_KINDS).toEqual(['plan_approval', 'push_approval', 'question', 'browser_check', 'stopped', 'pr_merged', 'pr_comments', 'finished']);
   });
 
   it('a job waiting at the plan or the push approval', () => {

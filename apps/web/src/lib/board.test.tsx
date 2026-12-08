@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import type { JobState } from '@runner-next/core';
 import { jobGroup, stateLine } from './board';
 
-const job = (over: Partial<JobState>) => ({ status: 'running', phase: 'implementation', gate: null, reason: null, ...over }) as JobState;
+const job = (over: Partial<JobState>) => ({ status: 'running', phase: 'implementation', gate: null, reason: null, prComments: [], prCommentRounds: [], ...over }) as JobState;
 const none = { title: null, now: null, diff: null };
 
 describe('stateLine', () => {
@@ -12,6 +12,9 @@ describe('stateLine', () => {
     expect(stateLine(job({ status: 'waiting', gate: 'pr_gate', prUrl: 'https://x/pr/1', prState: 'open' }), none)).toEqual({ text: 'Pull request open', tone: 'wait' });
     expect(stateLine(job({ status: 'waiting', gate: 'pr_gate', prUrl: 'https://x/pr/1', prState: 'merged' }), none)).toEqual({ text: 'Pull request merged · mark complete', tone: 'wait' });
     expect(stateLine(job({ status: 'waiting', gate: 'pr_gate', prUrl: 'local://runner/a', prState: 'open' }), none)).toEqual({ text: 'Branch ready', tone: 'wait' });
+    const comment = (id: string, resolved = false) => ({ id, author: 'Rania', body: 'x', replies: [], resolved, createdAt: '2026-01-01T00:00:00Z' });
+    expect(stateLine(job({ status: 'waiting', gate: 'pr_gate', prUrl: 'https://x/pr/1', prState: 'open', prComments: [comment('a'), comment('b'), comment('c', true)], prCommentRounds: [] }), none))
+      .toEqual({ text: '2 review comments not sent to Fix', tone: 'wait' });
   });
 
   it('a finished job reads Done or Cancelled', () => {

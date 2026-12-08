@@ -83,6 +83,22 @@ describe('a job continued after the push', () => {
     expect(screen.getByText('the pull request is open')).toBeTruthy();
   });
 
+  it('review comments sent with no note show as the round, and the timeline counts them and the read', () => {
+    const comment = { id: 't1', author: 'sam', body: 'Use a constant', replies: [], resolved: false, createdAt: '2026-11-26T08:00:00Z' };
+    const events = [
+      ev(1, '2026-11-26T08:55:00Z', { type: 'pull_request.comments_read', comments: [comment, { ...comment, id: 't2', resolved: true }], actor: { kind: 'runner', id: 'mac' } }),
+      ev(2, '2026-11-26T09:00:00Z', { type: 'job.continued', body: '', round: 2, prComments: [comment], replyOnPr: false }),
+    ];
+    const messages = operatorMessages(events);
+    expect(messages).toEqual([expect.objectContaining({ body: '', round: 2, prComments: 1 })]);
+    render(<ActivityStream items={[]} messages={messages} />);
+    expect(screen.getByText('Round 2 · 1 review comment from the pull request sent to Fix')).toBeTruthy();
+    cleanup();
+    render(<Timeline events={events} />);
+    expect(screen.getByText('Round 2, asked by alex: 1 review comment, no replies on the pull request')).toBeTruthy();
+    expect(screen.getByText(/read 2 review comments on the pull request, 1 open/)).toBeTruthy();
+  });
+
   it('a merged pull request ends the round, and the timeline says to start a new job', () => {
     render(<Timeline events={[ev(1, '2026-11-26T09:00:01Z', { type: 'pull_request.checked', state: 'merged' })]} />);
     expect(screen.getByText('the pull request was merged')).toBeTruthy();

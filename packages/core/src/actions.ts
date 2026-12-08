@@ -2,7 +2,7 @@ import type { OperatorCommand } from './commands.js';
 import type { JobState } from './schemas.js';
 import { templateFor } from './templates.js';
 import { awaitsOperatorCheck } from './reducer.js';
-import { ATTACHABLE, PREVIEWABLE, canAsk, canContinue, canSendBackToFix } from './decide.js';
+import { ATTACHABLE, PREVIEWABLE, canAsk, canContinue, canReadPrComments, canSendBackToFix } from './decide.js';
 
 export type ActionName = Exclude<OperatorCommand['type'], 'createJob'>;
 
@@ -21,6 +21,7 @@ export function allowedActions(state: JobState): ActionName[] {
   if (state.status === 'needs_input') out.push('retry');
   if (awaitsOperatorCheck(state)) out.push('skipUiCheck');
   if (canContinue(state)) out.push('continueJob');
+  if (canReadPrComments(state)) out.push('readPrComments');
   if (canSendBackToFix(state) && templateFor(state).phases.some(p => p.id === 'implementation')) out.push('sendBackToFix');
   if (state.pendingQuestionId !== null) out.push('answer');
   if (state.planRevision >= 1 && templateFor(state).phases.some(p => p.id === 'plan')) out.push('revisePlan');

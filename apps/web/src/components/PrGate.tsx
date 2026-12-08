@@ -91,7 +91,7 @@ export function PrGateBanner({ job, canComplete, canCancel, onComplete, onCancel
         <span className={`size-2 shrink-0 rounded-full ${merged ? 'bg-emerald-500' : 'bg-amber-500'}`} />
         <div className="min-w-0 flex-1 basis-52">
           <p className="text-[13px] font-semibold text-ink-900">{prGateHeadline(job)}</p>
-          <p className="text-xs text-ink-500">Review comments? Use Send changes to Fix in the chat below.</p>
+          <p className="text-xs text-ink-500">{hasPullRequest(job) ? 'Pick review comments to send to Fix under Review comments, or write what to change in the chat.' : 'More changes? Use Send changes to Fix in the chat below.'}</p>
         </div>
         {hasPullRequest(job) && (
           <a href={job.prUrl!} target="_blank" rel="noreferrer" className="inline-flex h-8 shrink-0 items-center rounded-md border border-ink-300 bg-white px-3 text-[13px] font-medium text-ink-900 hover:bg-ink-50">Open pull request</a>

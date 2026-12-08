@@ -1,4 +1,4 @@
-import { redact, type JobState, type RepoProfile } from '@runner-next/core';
+import { redact, PR_COMMENT_BODY_MAX, type JobState, type PrComment, type PrReplyResult, type RepoProfile } from '@runner-next/core';
 import { changedFiles, headSha, isAncestor, porcelainStatus } from './git.js';
 import { underForbidden } from './verify.js';
 
@@ -13,6 +13,10 @@ export interface CodeHost {
   /** Whether the pull request a follow-up round would add to can still take commits. */
   pullRequestState(url: string): Promise<'open' | 'merged' | 'closed'>;
   updatePullRequest(a: { url: string; body: string }): Promise<void>;
+  /** Open and resolved review threads, newest first, without those the runner's own token started. */
+  pullRequestComments(url: string): Promise<PrComment[]>;
+  /** Replies in thread `id`; `resolve` marks it fixed where the host can; `quote` is the comment, for a host whose conversation comments have no threads. */
+  replyToPrComment(a: { url: string; id: string; body: string; resolve: boolean; quote?: string }): Promise<void>;
 }
 
 /** Keeps the branch in the local repository; the "pull request" is the branch itself. */
@@ -30,6 +34,10 @@ export class LocalCodeHost implements CodeHost {
     return 'open';
   }
   async updatePullRequest(): Promise<void> {}
+  async pullRequestComments(): Promise<PrComment[]> {
+    return [];
+  }
+  async replyToPrComment(): Promise<void> {}
 }
 
 interface PrParts {
@@ -149,7 +157,7 @@ export function pullRequestBody(p: PrParts): string {
       const passed = browser.filter(c => c.status === 'passed').length;
       lines.push('## Browser check', '', `${passed} of ${browser.length} criteria passed${where ? ` ${where}` : ''}${when}.`, '');
     }
-    for (const f of p.followUps ?? []) lines.push(`## Follow-up ${f.round}`, '', cutAtWord(f.body.trim(), FOLLOW_UP_MAX), '');
+    for (const f of p.followUps ?? []) lines.push(`## Follow-up ${f.round}`, '', cutAtWord(f.body.trim() || 'Review comments from the pull request.', FOLLOW_UP_MAX), '');
     return `${lines.join('\n')}\n${footer}`;
   };
 
@@ -194,4 +202,27 @@ export async function runPush(deps: { host: CodeHost }, a: { worktree: string; j
   } catch (e) {
     return { ok: false, reason: 'push_failed', detail: redact(e instanceof Error ? e.message : String(e)) };
   }
+}
+
+/**
+ * After a round that took review comments is pushed, one reply in each of their threads with the agent's answer; an
+ * addressed one is marked fixed where the host can. Null when the round sent none or the operator turned replies off.
+ * A reply that fails is recorded and does not fail the push.
+ */
+export async function replyToPrComments(host: CodeHost, job: JobState): Promise<{ round: number; replies: PrReplyResult[] } | null> {
+  const round = job.prCommentRounds.at(-1);
+  if (!round || round.round !== job.followUps.length + 1 || !round.reply || round.replies !== null || !job.prUrl || !job.headCommit) return null;
+  const replies: PrReplyResult[] = [];
+  for (const c of round.comments) {
+    const a = round.answers.find(x => x.id === c.id);
+    if (!a) continue;
+    const said = a.outcome === 'addressed' ? `Fixed in ${job.headCommit.slice(0, 7)}: ${a.note}` : `Not changed: ${a.note}`;
+    try {
+      await host.replyToPrComment({ url: job.prUrl, id: c.id, body: said.slice(0, PR_COMMENT_BODY_MAX), resolve: a.outcome === 'addressed', quote: c.body });
+      replies.push({ id: c.id, ok: true });
+    } catch (e) {
+      replies.push({ id: c.id, ok: false, detail: redact(e instanceof Error ? e.message : String(e)).slice(0, 500) });
+    }
+  }
+  return { round: round.round, replies };
 }

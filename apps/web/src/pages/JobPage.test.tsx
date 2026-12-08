@@ -84,6 +84,21 @@ describe('JobPage', () => {
     await waitFor(() => expect(commands).toEqual([['job-3811', { type: 'previewStart', app: 'admin' }]]));
   });
 
+  it('review comments at the PR approval take one line above the chat; the list is in its own section', async () => {
+    const comment = (id: string, author: string, resolved = false) => ({ id, author, body: `Comment ${id}`, replies: [], resolved, createdAt: at });
+    job = then(atUiCheck(), ev({ type: 'phase.succeeded', phaseId: 'ui_check' }, 'pr4'), ...run('review', 5),
+      { ...ev({ type: 'gate.decided', gate: 'push_gate', decision: 'approve', subject: 'commit@abc', note: '' }), actor: { kind: 'user', id: 'alex' } } as JobEvent,
+      ...run('push', 6, { prUrl: 'https://github.com/acme/admin/pull/7' }),
+      ev({ type: 'pull_request.comments_read', comments: [comment('r1', 'Sam'), comment('r2', 'Lee'), comment('r3', 'Kim', true)] }));
+    expect(job).toMatchObject({ status: 'waiting', gate: 'pr_gate' });
+    render(<JobPage id="job-3811" />);
+    const line = within(await screen.findByRole('region', { name: 'Review comments to send' }));
+    expect(line.getByText('2 review comments on the pull request not sent to Fix')).toBeTruthy();
+    expect(screen.queryByRole('checkbox', { name: 'Send Sam\'s comment to Fix' })).toBeNull();
+    fireEvent.click(line.getByRole('button', { name: 'Review them' }));
+    expect(await screen.findByRole('checkbox', { name: 'Send Sam\'s comment to Fix' })).toBeTruthy();
+  });
+
   it('a browser check stopped by another job\'s app: Stop it and retry stops the app there, then retries here', async () => {
     job = then(atUiCheck(), ev({
       type: 'phase.failed', phaseId: 'ui_check', reason: 'preview_port_in_use', holder: { jobId: 'job-4031', app: 'admin' },

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { agentFor, awaitsOperatorCheck, templateFor, parseEntry, phaseEntry, resolveEnvironment, type ActionName, type Environment, type JobConfig, type JobState, type PhaseAgent, type PortHolder, type ProviderName } from '@runner-next/core';
+import { agentFor, awaitsOperatorCheck, templateFor, unsentPrComments, parseEntry, phaseEntry, resolveEnvironment, type ActionName, type Environment, type JobConfig, type JobState, type PhaseAgent, type PortHolder, type ProviderName } from '@runner-next/core';
 import { api, fileObjectUrl, uploadFile, uploadObjectUrl, type ActivityItem, type Command, type JobCard, type JobView, type OperatorComment, type StoredEvent } from '../lib/api';
 import { useJobs } from '../lib/useJobs';
 import type { Stop } from '../lib/transcript';
@@ -22,7 +22,8 @@ import { TicketView, type Downloads } from '../components/TicketView';
 import { AppsBar, useCheckWhenUp } from '../components/AppsBar';
 import { OperatorCheck } from '../components/OperatorCheck';
 import { stopHolderThen } from '../lib/stop-holder';
-import { EndedBanner, PrGateBanner } from '../components/PrGate';
+import { EndedBanner, PrGateBanner, hasPullRequest } from '../components/PrGate';
+import { PrComments } from '../components/PrComments';
 import { EDITORS, editorLink, loadEditor, saveEditor, type Editor } from '../lib/editor';
 import { SkillsUsed } from '../components/SkillsUsed';
 import { Button, Chevron, ErrorText, Section, StatusBadge, Switch, inputClass } from '../components/ui';
@@ -44,7 +45,7 @@ import { useTheme } from '../lib/theme';
 
 const NO_PREVIEWS: JobState['previews'] = {};
 
-type Tab = 'activity' | 'plan' | 'changes' | 'evidence' | 'ticket' | 'terminal' | 'config' | 'timeline';
+type Tab = 'activity' | 'plan' | 'changes' | 'evidence' | 'comments' | 'ticket' | 'terminal' | 'config' | 'timeline';
 
 export function JobPage({ id }: { id: string }) {
   const models = useModels();
@@ -223,11 +224,15 @@ export function JobPage({ id }: { id: string }) {
   const status = working ? `Working · ${TITLES[job.phase ?? ''] ?? job.phase}` : job.status === 'waiting' ? `Waiting for you · ${TITLES[job.gate ?? ''] ?? job.gate ?? ''}`
     : job.status === 'paused' ? 'Paused' : awaitsOperatorCheck(job) ? 'Waiting for you · check it in your Chrome' : job.status === 'needs_input' ? 'Stopped: needs your input' : job.status === 'done' ? 'Done' : job.status === 'cancelled' ? 'Cancelled' : job.status === 'queued' ? 'Queued for a runner' : '';
 
+  // Review comments get their own section, so a long review never pushes the chat out of view.
+  const showComments = hasPullRequest(job) && (atPrGate || job.prCommentRounds.length > 0);
+  const unsentComments = atPrGate ? unsentPrComments(job).length : 0;
   const tabs: Array<{ id: Tab; label: string; icon: string; badge?: ReactNode }> = [
     { id: 'activity', label: 'Chat', icon: 'M4 5h16v11H9l-5 4z', badge: work ? <Dot tone="bg-blue-500 animate-pulse" /> : null },
     { id: 'plan', label: 'Plan', icon: 'M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01', badge: job.gate === 'plan' ? <Dot tone="bg-amber-500" /> : null },
     { id: 'changes', label: 'Changes', icon: 'M6 3v12M18 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM18 9a9 9 0 0 1-9 9', badge: changes ? <Count n={changes.set.files.length} /> : null },
     { id: 'evidence', label: 'Evidence', icon: 'M12 3l8 4v5c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V7zM9 12l2 2 4-4', badge: verification ? <Dot tone={verification === 'pass' ? 'bg-emerald-500' : 'bg-rose-500'} /> : null },
+    ...(showComments ? [{ id: 'comments' as const, label: 'Review comments', icon: '', badge: unsentComments > 0 ? <Count n={unsentComments} /> : null }] : []),
     { id: 'ticket', label: 'Ticket', icon: '' },
     { id: 'terminal', label: 'Terminal', icon: 'M4 17l6-6-6-6M12 19h8', badge: job.terminal ? <Dot tone="bg-emerald-500" /> : null },
     { id: 'config', label: 'Config', icon: '' },
@@ -277,6 +282,12 @@ export function JobPage({ id }: { id: string }) {
           onAnswer={answer => send({ type: 'answer', questionId: job.pendingQuestionId!, answer })} />
       )}
       {operatorBlock}
+      {unsentComments > 0 && current !== 'comments' && (
+        <div role="region" aria-label="Review comments to send" className="flex items-center gap-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[13px]">
+          <span className="min-w-0 flex-1 text-ink-900">{unsentComments === 1 ? '1 review comment' : `${unsentComments} review comments`} on the pull request not sent to Fix</span>
+          <Button className="h-7" onClick={() => setTab('comments')}>Review them</Button>
+        </div>
+      )}
       <StopNotice job={job} jobs={jobs} {...(can('retry') ? { onStopAndRetry: (holder: PortHolder) => void stopHolderAnd(holder, { type: 'retry' }) } : {})} />
       {/* Read again when the job moves on, so a lesson proposed in the last phase shows. */}
       <JobLessons key={`${job.status}/${job.phase ?? ''}`} jobId={job.id} />
@@ -337,7 +348,12 @@ export function JobPage({ id }: { id: string }) {
       pills={[...(modelPill ? [] : [job.config.model]), job.config.autoApprovePlan && job.config.autoPush ? 'Autopilot on' : 'Autopilot off']} />
   );
 
-  const panels: Record<Exclude<Tab, 'activity'>, ReactNode> = {
+  const panels: Partial<Record<Exclude<Tab, 'activity'>, ReactNode>> = {
+    ...(showComments ? {
+      comments: <PrComments job={job} canSend={can('continueJob')} canRead={can('readPrComments')}
+        onSend={({ ids, note, reply }) => commandOrThrow({ type: 'continueJob', body: note, prCommentIds: ids, replyOnPr: reply })}
+        onRead={() => send({ type: 'readPrComments' })} />,
+    } : {}),
     plan: plan
       ? <PlanView content={plan.content} revision={plan.revision} approved={job.approvedPlanRevision === job.planRevision}
           canRevise={can('revisePlan')} onRevise={async c => { await api.revisePlan(id, c).catch(e => setError(String(e.message))); await refresh(); }}
@@ -448,9 +464,9 @@ export function JobPage({ id }: { id: string }) {
     );
   }
 
-  // Four sections and More: five labelled tabs do not fit a phone, so Ticket, Terminal, Config and Timeline live in the drawer.
+  // Four sections and More: five labelled tabs do not fit a phone, so Review comments, Ticket, Terminal, Config and Timeline live in the drawer.
   const bottomTabs = tabs.filter(t => ['activity', 'plan', 'changes', 'evidence'].includes(t.id));
-  const inDrawer = ['terminal', 'config', 'timeline'].includes(current);
+  const inDrawer = ['comments', 'terminal', 'config', 'timeline'].includes(current);
   return (
     <div className="pb-[calc(8rem+env(safe-area-inset-bottom))]">
       <header className="sticky top-0 z-20 flex h-14 items-center gap-1 border-b border-ink-200 bg-white/95 px-1 backdrop-blur">
@@ -518,7 +534,7 @@ export function JobPage({ id }: { id: string }) {
               </section>
             )}
             <section aria-label="Sections" className="overflow-hidden rounded-xl border border-ink-200">
-              {(['ticket', 'terminal', 'config', 'timeline'] as const).map(t => (
+              {([...(showComments ? ['comments' as const] : []), 'ticket', 'terminal', 'config', 'timeline'] as const).map(t => (
                 <button key={t} onClick={() => { setTab(t); setSheet(null); }} aria-current={current === t ? 'page' : undefined}
                   className={`flex min-h-12 w-full items-center gap-3 border-b border-ink-200 px-4 text-left text-[15px] last:border-b-0 ${current === t ? 'bg-brand-soft text-brand-text' : 'text-ink-900'}`}>
                   {TAB_LABELS[t]}
@@ -660,7 +676,7 @@ function ApproveSheet({ gate, subject, items, diff, onChanges, onDecide, onCance
 /** The template's phases as dots on a hairline; the current one is filled in its status colour. */
 const PHONE_MAIN_ACTIONS: ActionName[] = ['pause', 'resume', 'retry', 'detach'];
 const PHONE_DRAWER_ACTIONS: ActionName[] = ['attach', 'rewind', 'cancel'];
-const TAB_LABELS: Partial<Record<Tab, string>> = { ticket: 'Ticket', terminal: 'Terminal', config: 'Config', timeline: 'Timeline' };
+const TAB_LABELS: Partial<Record<Tab, string>> = { comments: 'Review comments', ticket: 'Ticket', terminal: 'Terminal', config: 'Config', timeline: 'Timeline' };
 
 const TONE_DOT = { stopped: 'bg-rose-500 ring-rose-100', waiting: 'bg-amber-500 ring-amber-100', working: 'bg-blue-500 ring-blue-50' } as const;
 

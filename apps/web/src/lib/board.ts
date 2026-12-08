@@ -1,4 +1,4 @@
-import { awaitsOperatorCheck, type JobState, type Template } from '@runner-next/core';
+import { awaitsOperatorCheck, unsentPrComments, type JobState, type Template } from '@runner-next/core';
 import type { JobCard } from './api';
 
 export interface Column { id: string; title: string; kind: 'phase' | 'gate' | 'needs_you' | 'done'; jobs: JobState[] }
@@ -55,6 +55,8 @@ const human = (s: string) => s.replace(/_/g, ' ');
 /** One line saying where a job stands: what the operator must do, what the agent is doing, or why it stopped. */
 export function stateLine(job: JobState, card: JobCard): { text: string; tone: Tone } {
   if (job.status === 'waiting' && job.gate === 'pr_gate') {
+    const unsent = job.prState === 'open' ? unsentPrComments(job).length : 0;
+    if (unsent > 0) return { text: `${unsent} review comment${unsent === 1 ? '' : 's'} not sent to Fix`, tone: 'wait' };
     return { text: !job.prUrl || job.prUrl.startsWith('local://') ? 'Branch ready' : job.prState === 'merged' ? 'Pull request merged · mark complete' : `Pull request ${job.prState ?? 'open'}`, tone: 'wait' };
   }
   if (job.status === 'waiting') return { text: job.gate === 'push_gate' ? 'Ready to push' : job.gate === 'plan' ? 'Plan ready for approval' : `Waiting at ${human(job.gate ?? 'a gate')}`, tone: 'wait' };

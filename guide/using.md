@@ -111,6 +111,13 @@ the terminal and Check UI with Claude work as at the push approval.
   section, and the job comes back to PR approval. It needs an open pull request: once it is merged or abandoned
   the button is gone (`pr_closed`), and a round whose pull request closed just before it started ends with
   `pr_closed`. Start a new job for the change then.
+- **Review comments**: with a GitHub or Azure DevOps pull request, the runner reads its review comments with the
+  same check, and **Read now** reads them at once. Open comments are listed with their author, file and line; tick
+  the ones to change, add a note if you like, and press **Send to Fix**: a follow-up round as above, where the agent
+  answers each comment (addressed, or not changed with the reason). With **Reply on the pull request when pushed**
+  on, the runner then replies in each thread ("Fixed in abc1234: ..." or "Not changed: ...") and, on Azure DevOps,
+  sets an addressed thread to Fixed. A reply that fails is shown on the job and does not stop the push. Open
+  comments not sent yet show on the board card and count in the bell.
 - **Mark complete** ends the job as Done. A merged pull request does not complete the job by itself.
 - **Cancel job**, under the ⋯ menu, ends it as cancelled; the pull request stays as it is.
 

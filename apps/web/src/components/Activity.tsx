@@ -13,10 +13,11 @@ function short(v: unknown, max = 300): string {
 }
 
 /** `round`: the request that continued a pushed job in that round; it reaches the agent as the new session's brief. */
+/** `prComments`: how many review comments from the pull request were sent with that round. */
 /** `comments`: the operator's comments on the change sent to Fix with this message. */
 /** `attachments`: the files sent with it, served from the job `jobId`. */
 export interface OperatorMessage {
-  id: string; at: string; body: string; by: string; delivered: boolean; sentBack: boolean; round?: number; comments?: FixComment[];
+  id: string; at: string; body: string; by: string; delivered: boolean; sentBack: boolean; round?: number; prComments?: number; comments?: FixComment[];
   jobId?: string; attachments?: MessageAttachment[];
 }
 
@@ -38,7 +39,7 @@ export function operatorMessages(events: StoredEvent[]): OperatorMessage[] {
     : e.event.type === 'job.sent_back' && (e.event.comments || e.event.attachments?.length) && events[i + 1]?.event.type !== 'message.queued'
     ? [{ id: e.event.batchId ?? `sent-${e.seq}`, at: e.event.at, body: '', by: e.event.actor.id, delivered: true, sentBack: true, ...(e.event.comments ? { comments: e.event.comments } : {}), ...files(e.event.attachments) }]
     : e.event.type === 'job.continued'
-    ? [{ id: `round-${e.event.round}`, at: e.event.at, body: e.event.body, by: e.event.actor.id, delivered: true, sentBack: false, round: e.event.round, ...files(e.event.attachments) }]
+    ? [{ id: `round-${e.event.round}`, at: e.event.at, body: e.event.body, by: e.event.actor.id, delivered: true, sentBack: false, round: e.event.round, ...(e.event.prComments ? { prComments: e.event.prComments.length } : {}), ...files(e.event.attachments) }]
     : [];
   });
 }
@@ -213,7 +214,7 @@ function BlockView({ block, loadUpload, loadArtifact, loadFile }: { block: Block
               </li>
             ))}
           </ul>}
-          {m.round && <span className="mb-1 inline-block rounded-full bg-brand px-2 text-[11px] font-semibold leading-5 text-on-brand">Round {m.round} · Changes sent to Fix</span>}
+          {m.round && <span className="mb-1 inline-block rounded-full bg-brand px-2 text-[11px] font-semibold leading-5 text-on-brand">Round {m.round} · {m.prComments ? `${m.prComments} review comment${m.prComments === 1 ? '' : 's'} from the pull request sent to Fix` : 'Changes sent to Fix'}</span>}
           {m.jobId && m.attachments && <MessageFiles jobId={m.jobId} files={m.attachments} load={loadUpload} />}
           {m.body && <p className="whitespace-pre-wrap break-words text-sm leading-[22px] text-ink-900">{m.body}</p>}
           <p className={`mt-1 text-xs ${m.delivered ? 'text-ink-500' : 'text-amber-700'}`}>
@@ -317,7 +318,19 @@ function describe(e: StoredEvent['event']): string {
     return `Browser check failed ${failed} ${failed === 1 ? 'criterion' : 'criteria'}: sent to Fix (round ${round} of ${maxRounds})`;
   }
   if (e.type === 'job.sent_back') return `to Fix with the work kept${e.comments ? `, with ${e.comments.length} comment${e.comments.length === 1 ? '' : 's'}` : ''}; the push approval of this commit is withdrawn${e.body ? `: "${short(e.body, 100)}"` : ''}`;
-  if (e.type === 'job.continued') return `Round ${e.round}, asked by ${e.actor.id}: "${short(e.body, 100)}"`;
+  if (e.type === 'job.continued') {
+    const sent = e.prComments ? `${e.prComments.length} review comment${e.prComments.length === 1 ? '' : 's'}${e.replyOnPr === false ? ', no replies on the pull request' : ''}` : '';
+    return `Round ${e.round}, asked by ${e.actor.id}: ${[sent, e.body ? `"${short(e.body, 100)}"` : ''].filter(Boolean).join('; ')}`;
+  }
+  if (e.type === 'pull_request.comments_read') {
+    const open = e.comments.filter(c => !c.resolved).length;
+    return `read ${e.comments.length} review comment${e.comments.length === 1 ? '' : 's'} on the pull request, ${open} open`;
+  }
+  if (e.type === 'pull_request.comments_requested') return 'Read now';
+  if (e.type === 'pull_request.replied') {
+    const failed = e.replies.filter(r => !r.ok).length;
+    return `replied in ${e.replies.length - failed} thread${e.replies.length - failed === 1 ? '' : 's'} on the pull request${failed ? `; ${failed} failed` : ''}`;
+  }
   if (e.type === 'pull_request.checked') {
     return e.state === 'open' ? 'the pull request is open' : `the pull request was ${e.state}`;
   }

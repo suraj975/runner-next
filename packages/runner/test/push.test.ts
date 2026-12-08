@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { RepoProfileSchema, replay, type JobState } from '@runner-next/core';
-import { runPush, LocalCodeHost, pullRequestBody, pullRequestTitle, type CodeHost } from '../src/push.js';
+import { runPush, replyToPrComments, LocalCodeHost, pullRequestBody, pullRequestTitle, type CodeHost } from '../src/push.js';
 import { createWorktree, commitAll } from '../src/git.js';
 import { sh, tempRepo, tempDir } from './gitutil.js';
 import { upTo } from '../../core/test/fixtures.js';
@@ -18,6 +18,7 @@ async function setup() {
   const host = {
     type: 'spy', verify: vi.fn(async () => {}), push: vi.fn(async () => {}), openPullRequest: vi.fn(async (a: { branch: string }) => ({ url: `local://${a.branch}` })),
     pullRequestState: vi.fn(async () => 'open' as const), updatePullRequest: vi.fn(async () => {}),
+    pullRequestComments: vi.fn(async () => []), replyToPrComment: vi.fn(async () => {}),
     remoteHead: vi.fn(async (): Promise<string | null> => null),
   } satisfies CodeHost;
   return { repo, path, job, profile, host };
@@ -256,5 +257,39 @@ describe('runPush', () => {
     expect(body.length).toBeLessThanOrEqual(3800);
     expect(body).toContain('## Checks');
     expect(body.endsWith('Runner Next job 59b62a4d-bca2')).toBe(true);
+  });
+});
+
+describe('replyToPrComments', () => {
+  const comment = (id: string) => ({ id, author: 'Rania', body: `Comment ${id}`, replies: [], resolved: false, createdAt: '2026-01-01T00:00:00Z' });
+  const job = (o: Partial<JobState['prCommentRounds'][number]> = {}): JobState => ({
+    ...replay(upTo(14)), prUrl: 'https://github.com/acme/api/pull/7', headCommit: 'abcdef1234',
+    followUps: [{ round: 2, body: '', by: 'op' }],
+    prCommentRounds: [{ round: 2, comments: [comment('r1'), comment('i2')], reply: true, replies: null,
+      answers: [{ id: 'r1', outcome: 'addressed', note: 'done' }, { id: 'i2', outcome: 'not_changed', note: 'already there' }], ...o }],
+  });
+  const host = () => ({ replyToPrComment: vi.fn(async () => {}) }) as unknown as CodeHost & { replyToPrComment: ReturnType<typeof vi.fn> };
+
+  it('replies in each thread with the answer and the pushed commit; addressed ones are resolved', async () => {
+    const h = host();
+    expect(await replyToPrComments(h, job())).toEqual({ round: 2, replies: [{ id: 'r1', ok: true }, { id: 'i2', ok: true }] });
+    expect(h.replyToPrComment.mock.calls.map(c => c[0])).toEqual([
+      { url: 'https://github.com/acme/api/pull/7', id: 'r1', body: 'Fixed in abcdef1: done', resolve: true, quote: 'Comment r1' },
+      { url: 'https://github.com/acme/api/pull/7', id: 'i2', body: 'Not changed: already there', resolve: false, quote: 'Comment i2' },
+    ]);
+  });
+
+  it('nothing with replies off, once replied, or for a round that sent no comments', async () => {
+    const h = host();
+    expect(await replyToPrComments(h, job({ reply: false }))).toBeNull();
+    expect(await replyToPrComments(h, job({ replies: [] }))).toBeNull();
+    expect(await replyToPrComments(h, { ...job(), followUps: [...job().followUps, { round: 3, body: 'more', by: 'op' }] })).toBeNull();
+    expect(h.replyToPrComment).not.toHaveBeenCalled();
+  });
+
+  it('a failed reply is recorded with the reason and the others still go', async () => {
+    const h = host();
+    h.replyToPrComment.mockRejectedValueOnce(new Error('api_error: GitHub reply failed (500)'));
+    expect((await replyToPrComments(h, job()))!.replies).toEqual([{ id: 'r1', ok: false, detail: 'api_error: GitHub reply failed (500)' }, { id: 'i2', ok: true }]);
   });
 });

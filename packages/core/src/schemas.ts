@@ -119,5 +119,12 @@ export interface JobState {
   prGate: boolean;
   /** The pull request as the runner last saw it; `open` from the push, null before it. */
   prState: 'open' | 'merged' | 'abandoned' | null;
+  /** The pull request's review comments as the runner last read them at the PR approval. */
+  prComments: import('./comments.js').PrComment[];
+  prCommentsReadAt: string | null;
+  /** The operator pressed Read now; the runner reads at once. */
+  prCommentsReadPending: boolean;
+  /** Review comments sent to Fix, one entry per round that sent any. */
+  prCommentRounds: import('./comments.js').PrCommentRound[];
   eventSeq: number;
 }

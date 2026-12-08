@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { JobId, PhaseRunId } from './ids.js';
 import { StoredJobConfigSchema, PROVIDERS, type JobConfig, type ProviderName } from './schemas.js';
-import { CommentAnswerSchema, FixCommentSchema, type CommentAnswer, type FixComment } from './comments.js';
+import { CommentAnswerSchema, FixCommentSchema, PrCommentSchema, PrReplyResultSchema, PR_COMMENTS_MAX, type CommentAnswer, type FixComment, type PrComment, type PrReplyResult } from './comments.js';
 import { MessageAttachmentsSchema, type MessageAttachment } from './attachments.js';
 
 export type Actor = { kind: 'user'; id: string } | { kind: 'runner'; id: string } | { kind: 'system'; id: string };
@@ -53,8 +53,12 @@ export type JobEventBody =
   | { type: 'job.sent_back'; body: string; browserCheck?: { failed: number; round: number; maxRounds: number }; comments?: FixComment[]; batchId?: string; attachments?: MessageAttachment[] }
   | { type: 'job.blocked'; reason: string; detail: string }
   /** A pushed job goes back to Implementation for round `round`, on the same branch and pull request. */
-  | { type: 'job.continued'; body: string; round: number; attachments?: MessageAttachment[] }
+  /** `prComments`: review comments from the pull request sent with it; `replyOnPr`: the runner replies in each thread once pushed. */
+  | { type: 'job.continued'; body: string; round: number; attachments?: MessageAttachment[]; prComments?: PrComment[]; replyOnPr?: boolean }
   | { type: 'pull_request.checked'; state: 'open' | 'merged' | 'closed' }
+  | { type: 'pull_request.comments_read'; comments: PrComment[] }
+  | { type: 'pull_request.comments_requested' }
+  | { type: 'pull_request.replied'; round: number; replies: PrReplyResult[] }
   | { type: 'cost.recorded'; provider: string; model: string; usd: number; source: 'reported' | 'estimated'; inputTokens: number; outputTokens: number; cachedTokens: number }
   | { type: 'lease.released'; reason: 'released' | 'expired' | 'handover' }
   | { type: 'job.cancelled' }
@@ -139,8 +143,11 @@ export const JobEventSchema: z.ZodType<JobEvent> = z.discriminatedUnion('type', 
   e('job.retried', {}),
   e('job.sent_back', { body: z.string(), browserCheck: z.object({ failed: z.number().int().positive(), round: z.number().int().positive(), maxRounds: z.number().int().positive() }).strict().optional(), comments: z.array(FixCommentSchema).min(1).optional(), batchId: str.min(1).optional(), attachments: MessageAttachmentsSchema.optional() }),
   e('job.blocked', { reason: str, detail: str }),
-  e('job.continued', { body: str.min(1), round: z.number().int().min(2), attachments: MessageAttachmentsSchema.optional() }),
+  e('job.continued', { body: str, round: z.number().int().min(2), attachments: MessageAttachmentsSchema.optional(), prComments: z.array(PrCommentSchema).min(1).max(PR_COMMENTS_MAX).optional(), replyOnPr: z.boolean().optional() }),
   e('pull_request.checked', { state: z.enum(['open', 'merged', 'closed']) }),
+  e('pull_request.comments_read', { comments: z.array(PrCommentSchema).max(PR_COMMENTS_MAX) }),
+  e('pull_request.comments_requested', {}),
+  e('pull_request.replied', { round: z.number().int().min(2), replies: z.array(PrReplyResultSchema).max(PR_COMMENTS_MAX) }),
   e('cost.recorded', { provider: str, model: str, usd: nonneg, source: z.enum(['reported', 'estimated']), inputTokens: nonneg, outputTokens: nonneg, cachedTokens: nonneg }),
   e('lease.released', { reason: z.enum(['released', 'expired', 'handover']) }),
   e('job.cancelled', {}),

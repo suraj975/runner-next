@@ -13,7 +13,7 @@ import { acquireLock, LockHeldError } from './lock.js';
 import { answerFromRecord, answerWithoutAgent, runAgentPhase, runDiscussionTurn, type LiveSession, type AgentPhaseDeps } from './agent-phase.js';
 import type { PhaseContext } from './prompts.js';
 import { fingerprint, runVerification, verifiedCommitDrift } from './verify.js';
-import { pullRequestBody, pullRequestTitle, runPush, type CodeHost } from './push.js';
+import { pullRequestBody, pullRequestTitle, replyToPrComments, runPush, type CodeHost } from './push.js';
 import type { Skill } from './skills.js';
 import { ensureAttachments, fetchMessageFiles, type DownloadOutcome } from './attachments.js';
 import { buildHandoff } from './handoff.js';
@@ -25,7 +25,7 @@ import { withoutMcpEnv } from './mcp-servers.js';
 import { applyPendingSecrets, withSavedSecrets, type SecretStore } from './secrets.js';
 import { readInstructions, readRepoSkills, RepoSkillError, skillsForJob } from './job-skills.js';
 import { agentTerminal, claudeTerminal, runTerminal, uiCheckBrief, type TerminalRequest, type TerminalSpec } from './terminal.js';
-import { ATTACHABLE, modelFor } from '@runner-next/core';
+import { ATTACHABLE, modelFor, prCommentsKey } from '@runner-next/core';
 import { deniedReadPaths, sessionEnv } from './agent-phase.js';
 import { PreviewManager } from './preview.js';
 
@@ -53,6 +53,8 @@ export interface RunnerDeps {
 
 const RENEW_MS = 15_000;
 const PR_CHECK_EVERY_MS = 5 * 60_000;
+/** Read now waits at least this long after the last read, so a code host that keeps failing is not asked in a loop. */
+const READ_NOW_RETRY_MS = 10_000;
 const DIFF_CAP = 100 * 1024;
 /** The control plane takes a failed phase's detail up to this length. */
 const PHASE_DETAIL_MAX = 2000;
@@ -416,14 +418,24 @@ export async function driveJob(deps: RunnerDeps, claim: Claim, signal?: AbortSig
         continue;
       }
 
-      if (job.status === 'waiting' && job.gate === 'pr_gate' && job.prUrl && Date.now() - prCheckedAt >= (deps.prCheckEveryMs ?? PR_CHECK_EVERY_MS)) {
+      const sinceCheck = Date.now() - prCheckedAt;
+      const readNow = job.prCommentsReadPending && sinceCheck >= READ_NOW_RETRY_MS;
+      if (job.status === 'waiting' && job.gate === 'pr_gate' && job.prUrl && (readNow || sinceCheck >= (deps.prCheckEveryMs ?? PR_CHECK_EVERY_MS))) {
         // Only this runner holds the code host's token; the operator sees the state and marks the job complete.
         prCheckedAt = Date.now();
         try {
-          const pr = await (await deps.host(profile)).pullRequestState(job.prUrl);
+          const host = await deps.host(profile);
+          const pr = await host.pullRequestState(job.prUrl);
           if ((pr === 'closed' ? 'abandoned' : pr) !== job.prState) {
             await report(null, [{ type: 'pull_request.checked', state: pr }]);
             continue;
+          }
+          if (pr === 'open' && !job.prUrl.startsWith('local://')) {
+            const comments = await host.pullRequestComments(job.prUrl);
+            if (job.prCommentsReadPending || prCommentsKey(comments) !== prCommentsKey(job.prComments)) {
+              await report(null, [{ type: 'pull_request.comments_read', comments }]);
+              continue;
+            }
           }
         } catch (e) {
           if (e instanceof StaleLeaseError) throw e;
@@ -742,7 +754,9 @@ export async function driveJob(deps: RunnerDeps, claim: Claim, signal?: AbortSig
         return;
       }
       const outcome = await runPush({ host }, { worktree, job, profile, title, body });
-      await report(phaseRunId, [outcome.ok
+      const replied = outcome.ok ? await replyToPrComments(host, job) : null;
+      for (const r of replied?.replies ?? []) if (!r.ok) log(`job ${jobId}: reply to review comment ${r.id} failed: ${r.detail}`);
+      await report(phaseRunId, [...(replied ? [{ type: 'pull_request.replied' as const, ...replied }] : []), outcome.ok
         ? { type: 'phase.succeeded', phaseId, prUrl: outcome.prUrl }
         : { type: 'phase.failed', phaseId, reason: outcome.reason, ...(outcome.reason === 'branch_moved' ? { detail: outcome.detail } : {}) }]);
       if (!outcome.ok) log(`job ${jobId}: push failed: ${outcome.reason}: ${outcome.detail}`);

@@ -71,7 +71,7 @@ export type CommentDraft = Pick<OperatorComment, 'file' | 'startLine' | 'endLine
 /** `attachmentIds`: files uploaded with api.upload; the server attaches them. */
 export type Command = Exclude<OperatorCommand, { type: 'createJob' | 'message' | 'sendBackToFix' | 'continueJob' | 'answer' }>
   | { type: 'message'; body: string; attachmentIds?: string[] } | { type: 'sendBackToFix'; body: string; commentIds?: string[]; attachmentIds?: string[] }
-  | { type: 'continueJob'; body: string; attachmentIds?: string[] } | { type: 'answer'; questionId: string; answer: string; attachmentIds?: string[] };
+  | { type: 'continueJob'; body: string; attachmentIds?: string[]; prCommentIds?: string[]; replyOnPr?: boolean } | { type: 'answer'; questionId: string; answer: string; attachmentIds?: string[] };
 
 const KEY = 'runner-next.settings';
 

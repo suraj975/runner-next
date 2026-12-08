@@ -15,7 +15,7 @@ afterEach(async () => { await s?.app.close(); });
 const MIN = 60_000;
 const SLACK = 'https://hooks.slack.com/services/T000/B000/never-in-the-database';
 const TEAMS = 'https://prod-12.westeurope.logic.azure.com/workflows/abc/triggers/manual/paths/invoke?sig=never-in-the-database';
-const DEFAULTS = { browser: false, chat: false, chatKind: 'slack', kinds: ['plan_approval', 'push_approval', 'question', 'browser_check', 'stopped', 'pr_merged'], scope: 'mine', remindAfterMinutes: 30, quiet: null, linkBase: null };
+const DEFAULTS = { browser: false, chat: false, chatKind: 'slack', kinds: ['plan_approval', 'push_approval', 'question', 'browser_check', 'stopped', 'pr_merged', 'pr_comments'], scope: 'mine', remindAfterMinutes: 30, quiet: null, linkBase: null };
 
 /** A server whose clock moves a millisecond per reading and by `advance`. */
 function clocked(opts: Parameters<typeof testServer>[0] = {}) {

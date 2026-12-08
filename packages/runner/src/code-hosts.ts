@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { redact, type RepoProfile } from '@runner-next/core';
+import { redact, PR_COMMENTS_MAX, PR_COMMENT_BODY_MAX, type PrComment, type RepoProfile } from '@runner-next/core';
 import { LocalCodeHost, type CodeHost } from './push.js';
 
 export type CodeHostErrorCode =
@@ -93,6 +93,14 @@ export async function gitRemoteHead(worktree: string, a: { pushUrl: string; bran
   if (!present) await remoteGit(worktree, [...authArgs(a), 'fetch', '--no-tags', '--quiet', a.pushUrl, ref], a.auth);
   return sha;
 }
+
+const cutBody = (body: string): string => body.length > PR_COMMENT_BODY_MAX ? `${body.slice(0, PR_COMMENT_BODY_MAX)}\n… (cut)` : body;
+
+const newestFirst = (comments: PrComment[]): PrComment[] =>
+  [...comments].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, PR_COMMENTS_MAX);
+
+const failed = (host: string, what: string, r: { status: number; json: unknown }): CodeHostError =>
+  new CodeHostError(r.status === 403 || r.status === 404 ? 'no_access' : 'api_error', `${host} ${what} failed (${r.status}): ${redact(JSON.stringify(r.json)).slice(0, 500)}`);
 
 interface HostOptions { target: CodeHostTarget; token: string | null; pushUrl: string; fetchImpl?: typeof fetch; apiBase?: string }
 
@@ -207,6 +215,51 @@ export class GitHubCodeHost extends HttpCodeHost {
     return pr.merged ? 'merged' : pr.state === 'open' ? 'open' : 'closed';
   }
 
+  private me: Promise<string | null> | null = null;
+
+  /** The login of the token; null for a token that cannot say (an app's installation token). */
+  private login(): Promise<string | null> {
+    this.me ??= this.call('GET', `${this.o.apiBase ?? 'https://api.github.com'}/user`)
+      .then(r => r.status === 200 ? (r.json as { login?: string } | null)?.login ?? null : null);
+    return this.me;
+  }
+
+  async pullRequestComments(url: string): Promise<PrComment[]> {
+    const n = this.requirePull(url);
+    const [lines, talk, me] = await Promise.all([
+      this.call('GET', `${this.base}/pulls/${n}/comments?per_page=100`),
+      this.call('GET', `${this.base}/issues/${n}/comments?per_page=100`),
+      this.login(),
+    ]);
+    if (lines.status !== 200) throw failed('GitHub', 'review comments read', lines);
+    if (talk.status !== 200) throw failed('GitHub', 'comments read', talk);
+    type Line = { id: number; in_reply_to_id?: number; path?: string; line?: number | null; original_line?: number | null; user?: { login?: string }; body?: string; created_at: string; html_url?: string };
+    type Talk = { id: number; user?: { login?: string }; body?: string; created_at: string; html_url?: string };
+    const author = (u?: { login?: string }) => u?.login ?? 'unknown';
+    const all = lines.json as Line[];
+    const roots: PrComment[] = all.filter(c => !c.in_reply_to_id && author(c.user) !== me && c.body).map(c => {
+      const line = c.line ?? c.original_line ?? undefined;
+      return {
+        id: `r${c.id}`, ...(c.html_url ? { url: c.html_url } : {}), ...(c.path ? { file: c.path } : {}), ...(line ? { line } : {}),
+        author: author(c.user), body: cutBody(c.body!), resolved: false, createdAt: c.created_at,
+        replies: all.filter(r => r.in_reply_to_id === c.id).map(r => ({ author: author(r.user), body: cutBody(r.body ?? '') })).slice(0, 50),
+      };
+    });
+    const conversation: PrComment[] = (talk.json as Talk[]).filter(c => author(c.user) !== me && c.body).map(c => ({
+      id: `i${c.id}`, ...(c.html_url ? { url: c.html_url } : {}), author: author(c.user), body: cutBody(c.body!), replies: [], resolved: false, createdAt: c.created_at,
+    }));
+    return newestFirst([...roots, ...conversation]);
+  }
+
+  async replyToPrComment(a: { url: string; id: string; body: string; resolve: boolean; quote?: string }): Promise<void> {
+    const n = this.requirePull(a.url);
+    // Conversation comments have no threads on GitHub, so the reply quotes the comment it answers.
+    const r = a.id.startsWith('r')
+      ? await this.call('POST', `${this.base}/pulls/${n}/comments/${a.id.slice(1)}/replies`, { body: a.body })
+      : await this.call('POST', `${this.base}/issues/${n}/comments`, { body: `${(a.quote ?? '').slice(0, 300).split('\n').map(l => `> ${l}`).join('\n')}\n\n${a.body}` });
+    if (r.status !== 201) throw failed('GitHub', 'reply', r);
+  }
+
   async updatePullRequest(a: { url: string; body: string }): Promise<void> {
     const r = await this.call('PATCH', `${this.base}/pulls/${this.requirePull(a.url)}`, { body: a.body });
     if (r.status !== 200) throw new CodeHostError(r.status === 403 || r.status === 404 ? 'no_access' : 'api_error', `GitHub pull request update failed (${r.status}): ${redact(JSON.stringify(r.json)).slice(0, 500)}`);
@@ -268,6 +321,47 @@ export class AzureDevOpsCodeHost extends HttpCodeHost {
     const status = (r.json as { status?: string } | null)?.status;
     if (r.status !== 200 || !status) throw new CodeHostError(r.status === 403 || r.status === 404 ? 'no_access' : 'api_error', `Azure DevOps pull request read failed (${r.status})`);
     return status === 'completed' ? 'merged' : status === 'abandoned' ? 'closed' : 'open';
+  }
+
+  private me: Promise<string | null> | null = null;
+
+  private userId(): Promise<string | null> {
+    this.me ??= this.call('GET', `${this.api}/${encodeURIComponent(this.o.target.org)}/_apis/ConnectionData?api-version=7.1-preview.1`)
+      .then(r => r.status === 200 ? (r.json as { authenticatedUser?: { id?: string } } | null)?.authenticatedUser?.id ?? null : null);
+    return this.me;
+  }
+
+  async pullRequestComments(url: string): Promise<PrComment[]> {
+    const n = this.requirePull(url);
+    const [r, me] = await Promise.all([this.call('GET', `${this.repoBase}/pullRequests/${n}/threads?api-version=7.1`), this.userId()]);
+    if (r.status !== 200) throw failed('Azure DevOps', 'threads read', r);
+    type Comment = { author?: { displayName?: string; id?: string }; content?: string; commentType?: string; publishedDate?: string; isDeleted?: boolean };
+    type Thread = { id: number; status?: string; isDeleted?: boolean; threadContext?: { filePath?: string; rightFileStart?: { line?: number }; leftFileStart?: { line?: number } } | null; comments?: Comment[] };
+    const out: PrComment[] = [];
+    for (const t of (r.json as { value?: Thread[] } | null)?.value ?? []) {
+      // Votes, pushes and reviewer changes are threads of `system` comments.
+      const said = (t.comments ?? []).filter(c => c.commentType === 'text' && !c.isDeleted && c.content);
+      const first = said[0];
+      if (t.isDeleted || !first || (me && first.author?.id === me)) continue;
+      const file = t.threadContext?.filePath?.replace(/^\//, '');
+      const line = t.threadContext?.rightFileStart?.line ?? t.threadContext?.leftFileStart?.line;
+      out.push({
+        id: String(t.id), url: `${url}?discussionId=${t.id}`, ...(file ? { file } : {}), ...(line ? { line } : {}),
+        author: first.author?.displayName ?? 'unknown', body: cutBody(first.content!),
+        replies: said.slice(1, 51).map(c => ({ author: c.author?.displayName ?? 'unknown', body: cutBody(c.content!) })),
+        resolved: ['fixed', 'closed', 'wontFix', 'byDesign'].includes(t.status ?? ''), createdAt: first.publishedDate ?? '',
+      });
+    }
+    return newestFirst(out);
+  }
+
+  async replyToPrComment(a: { url: string; id: string; body: string; resolve: boolean }): Promise<void> {
+    const thread = `${this.repoBase}/pullRequests/${this.requirePull(a.url)}/threads/${encodeURIComponent(a.id)}`;
+    const r = await this.call('POST', `${thread}/comments?api-version=7.1`, { content: a.body, parentCommentId: 1, commentType: 1 });
+    if (r.status !== 200 && r.status !== 201) throw failed('Azure DevOps', 'reply', r);
+    if (!a.resolve) return;
+    const fixed = await this.call('PATCH', `${thread}?api-version=7.1`, { status: 'fixed' });
+    if (fixed.status !== 200) throw failed('Azure DevOps', 'thread status change', fixed);
   }
 
   async updatePullRequest(a: { url: string; body: string }): Promise<void> {

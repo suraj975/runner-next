@@ -16,7 +16,10 @@ export type OperatorCommand =
   | { type: 'rewind'; toPhase: string; worktree: 'keep' | 'reset' }
   /** `comments`: the operator's comments on the change, snapshotted by the control plane from the drafts the operator sends. */
   | { type: 'sendBackToFix'; messageId: string; body: string; comments?: FixComment[]; attachments?: MessageAttachment[] }
-  | { type: 'continueJob'; body: string; attachments?: MessageAttachment[] }
+  /** `prCommentIds`: review comments read from the pull request to send to Fix; `replyOnPr` (default true): reply in each once pushed. */
+  | { type: 'continueJob'; body: string; attachments?: MessageAttachment[]; prCommentIds?: string[]; replyOnPr?: boolean }
+  /** Read the pull request's review comments now rather than at the runner's next check. */
+  | { type: 'readPrComments' }
   | { type: 'decideGate'; gate: string; decision: 'approve' | 'reject'; subject: string; note: string }
   | { type: 'answer'; questionId: string; answer: string; attachments?: MessageAttachment[] }
   | { type: 'retry' }
@@ -45,7 +48,8 @@ export const OperatorCommandSchema: z.ZodType<OperatorCommand> = z.discriminated
   c('revisePlan', { artifactId: z.string().min(1) }),
   c('rewind', { toPhase: z.string().min(1), worktree: z.enum(['keep', 'reset']) }),
   c('sendBackToFix', { messageId: z.string().min(1), body: z.string().default(''), comments: z.array(FixCommentSchema).max(100).optional(), attachments: MessageAttachmentsSchema.optional() }),
-  c('continueJob', { body: z.string(), attachments: MessageAttachmentsSchema.optional() }),
+  c('continueJob', { body: z.string(), attachments: MessageAttachmentsSchema.optional(), prCommentIds: z.array(z.string().min(1)).max(100).optional(), replyOnPr: z.boolean().optional() }),
+  c('readPrComments', {}),
   c('decideGate', { gate: z.string().min(1), decision: z.enum(['approve', 'reject']), subject: z.string().min(1), note: z.string().default('') }),
   c('answer', { questionId: z.string().min(1), answer: z.string(), attachments: MessageAttachmentsSchema.optional() }),
   c('retry', {}),
@@ -66,7 +70,7 @@ export const RUNNER_REPORT_EVENTS = [
   'preflight.passed', 'preflight.failed', 'phase.session_bound', 'phase.output_submitted', 'phase.succeeded',
   'phase.failed', 'turn.started', 'turn.ended', 'message.delivered', 'question.asked', 'cost.recorded',
   'verification.invalidated', 'terminal.detached', 'phase.context', 'preview.ready', 'preview.failed', 'preview.stopped',
-  'pull_request.checked', 'attachments.downloaded', 'ui_check.blocked',
+  'pull_request.checked', 'pull_request.comments_read', 'pull_request.replied', 'attachments.downloaded', 'ui_check.blocked',
 ] as const;
 
 export type RunnerReportEvent = (typeof RUNNER_REPORT_EVENTS)[number];

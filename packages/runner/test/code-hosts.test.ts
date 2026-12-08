@@ -186,3 +186,92 @@ describe('AzureDevOpsCodeHost', () => {
     await expect(new AzureDevOpsCodeHost({ target, token: 'pat', pushUrl: '', fetchImpl: api.fetchImpl, apiBase: ADO }).verify()).resolves.toBeUndefined();
   });
 });
+
+describe('review comments on the pull request', () => {
+  const azTarget = { provider: 'azure-devops' as const, org: 'acme', project: 'Big Project', repo: 'web' };
+  const repoBase = `${ADO}/acme/Big%20Project/_apis/git/repositories/web`;
+  const azUrl = 'https://dev.azure.com/acme/Big%20Project/_git/web/pullrequest/42';
+  const me = { [`GET ${ADO}/acme/_apis/ConnectionData`]: () => ({ status: 200, body: { authenticatedUser: { id: 'runner-id' } } }) };
+  const text = (id: number, author: string, content: string, o: Record<string, unknown> = {}) =>
+    ({ id, author: { displayName: author, id: author === 'Runner' ? 'runner-id' : `${author}-id` }, content, commentType: 'text', publishedDate: `2026-01-0${id}T00:00:00Z`, ...o });
+
+  it('Azure DevOps: threads become comments with file, line and replies; system threads, deleted ones and the runner\'s own are left out', async () => {
+    const api = fakeApi({ ...me, [`GET ${repoBase}/pullRequests/42/threads`]: () => ({ status: 200, body: { value: [
+      { id: 1, status: 'active', threadContext: { filePath: '/src/a.ts', rightFileStart: { line: 12 } }, comments: [text(1, 'Rania', 'Sign first'), text(2, 'Omar', '+1')] },
+      { id: 2, status: 'fixed', threadContext: null, comments: [text(3, 'Omar', 'Add a test')] },
+      { id: 3, status: 'active', comments: [{ id: 1, author: { displayName: 'Azure', id: 'sys' }, content: 'Omar voted 10', commentType: 'system' }] },
+      { id: 4, status: 'active', isDeleted: true, comments: [text(4, 'Rania', 'gone')] },
+      { id: 5, status: 'active', comments: [text(5, 'Runner', 'Fixed in abc')] },
+      { id: 6, status: 'byDesign', comments: [text(6, 'Rania', 'x'.repeat(5000))] },
+    ] } }) });
+    const host = new AzureDevOpsCodeHost({ target: azTarget, token: 'pat', pushUrl: '', fetchImpl: api.fetchImpl, apiBase: ADO });
+    const comments = await host.pullRequestComments(azUrl);
+    expect(comments.map(c => c.id)).toEqual(['6', '2', '1']);
+    expect(comments[2]).toEqual({ id: '1', url: `${azUrl}?discussionId=1`, file: 'src/a.ts', line: 12, author: 'Rania', body: 'Sign first', replies: [{ author: 'Omar', body: '+1' }], resolved: false, createdAt: '2026-01-01T00:00:00Z' });
+    expect(comments[1]).toMatchObject({ resolved: true, body: 'Add a test' });
+    expect(comments[1]!.file).toBeUndefined();
+    expect(comments[0]!.resolved).toBe(true);
+    expect(comments[0]!.body).toHaveLength(4000 + '\n… (cut)'.length);
+    expect(api.calls.find(c => c.url.includes('/threads'))!.url).toBe(`${repoBase}/pullRequests/42/threads?api-version=7.1`);
+  });
+
+  it('Azure DevOps: a reply goes into the thread, and an addressed one is set to fixed', async () => {
+    const api = fakeApi({
+      [`POST ${repoBase}/pullRequests/42/threads/1/comments`]: () => ({ status: 200, body: { id: 3 } }),
+      [`PATCH ${repoBase}/pullRequests/42/threads/1`]: () => ({ status: 200, body: {} }),
+    });
+    const host = new AzureDevOpsCodeHost({ target: azTarget, token: 'pat', pushUrl: '', fetchImpl: api.fetchImpl, apiBase: ADO });
+    await host.replyToPrComment({ url: azUrl, id: '1', body: 'Fixed in abc1234: done', resolve: true });
+    expect(api.calls.map(c => `${c.method} ${c.url}`)).toEqual([
+      `POST ${repoBase}/pullRequests/42/threads/1/comments?api-version=7.1`,
+      `PATCH ${repoBase}/pullRequests/42/threads/1?api-version=7.1`,
+    ]);
+    expect(api.calls[0]!.body).toEqual({ content: 'Fixed in abc1234: done', parentCommentId: 1, commentType: 1 });
+    expect(api.calls[1]!.body).toEqual({ status: 'fixed' });
+    await host.replyToPrComment({ url: azUrl, id: '1', body: 'Not changed: why', resolve: false });
+    expect(api.calls).toHaveLength(3);
+    const denied = fakeApi({ [`POST ${repoBase}/pullRequests/42/threads/1/comments`]: () => ({ status: 403, body: {} }) });
+    await expect(new AzureDevOpsCodeHost({ target: azTarget, token: 'pat', pushUrl: '', fetchImpl: denied.fetchImpl, apiBase: ADO })
+      .replyToPrComment({ url: azUrl, id: '1', body: 'x', resolve: false })).rejects.toMatchObject({ code: 'no_access' });
+  });
+
+  const ghTarget = { provider: 'github' as const, org: 'acme', project: '', repo: 'api' };
+  const ghUrl = 'https://github.com/acme/api/pull/7';
+  const base = `${GH}/repos/acme/api`;
+  const user = (login: string) => ({ login });
+
+  it('GitHub: line comments grouped by reply, conversation comments, the runner\'s own left out; all open', async () => {
+    const api = fakeApi({
+      [`GET ${GH}/user`]: () => ({ status: 200, body: { login: 'runner-bot' } }),
+      [`GET ${base}/pulls/7/comments`]: () => ({ status: 200, body: [
+        { id: 11, path: 'src/a.ts', line: 4, user: user('rania'), body: 'Sign first', created_at: '2026-01-01T00:00:00Z', html_url: 'https://github.com/acme/api/pull/7#discussion_r11' },
+        { id: 12, in_reply_to_id: 11, path: 'src/a.ts', line: 4, user: user('omar'), body: '+1', created_at: '2026-01-02T00:00:00Z' },
+        { id: 13, path: 'src/b.ts', line: null, original_line: 9, user: user('runner-bot'), body: 'mine', created_at: '2026-01-03T00:00:00Z' },
+      ] }),
+      [`GET ${base}/issues/7/comments`]: () => ({ status: 200, body: [
+        { id: 21, user: user('omar'), body: 'Add a test', created_at: '2026-01-04T00:00:00Z', html_url: 'https://github.com/acme/api/pull/7#issuecomment-21' },
+      ] }),
+    });
+    const host = new GitHubCodeHost({ target: ghTarget, token: 't', pushUrl: '', fetchImpl: api.fetchImpl, apiBase: GH });
+    const comments = await host.pullRequestComments(ghUrl);
+    expect(comments).toEqual([
+      { id: 'i21', url: 'https://github.com/acme/api/pull/7#issuecomment-21', author: 'omar', body: 'Add a test', replies: [], resolved: false, createdAt: '2026-01-04T00:00:00Z' },
+      { id: 'r11', url: 'https://github.com/acme/api/pull/7#discussion_r11', file: 'src/a.ts', line: 4, author: 'rania', body: 'Sign first', replies: [{ author: 'omar', body: '+1' }], resolved: false, createdAt: '2026-01-01T00:00:00Z' },
+    ]);
+    expect(api.calls.filter(c => c.url.includes('/comments')).every(c => c.url.endsWith('?per_page=100'))).toBe(true);
+  });
+
+  it('GitHub: a line comment gets a threaded reply, a conversation comment a new comment that quotes it', async () => {
+    const api = fakeApi({
+      [`POST ${base}/pulls/7/comments/11/replies`]: () => ({ status: 201, body: {} }),
+      [`POST ${base}/issues/7/comments`]: () => ({ status: 201, body: {} }),
+    });
+    const host = new GitHubCodeHost({ target: ghTarget, token: 't', pushUrl: '', fetchImpl: api.fetchImpl, apiBase: GH });
+    await host.replyToPrComment({ url: ghUrl, id: 'r11', body: 'Fixed in abc1234: done', resolve: true });
+    await host.replyToPrComment({ url: ghUrl, id: 'i21', body: 'Not changed: exists', resolve: false, quote: 'Add a test' });
+    expect(api.calls.map(c => [c.method, c.url, c.body])).toEqual([
+      ['POST', `${base}/pulls/7/comments/11/replies`, { body: 'Fixed in abc1234: done' }],
+      ['POST', `${base}/issues/7/comments`, { body: '> Add a test\n\nNot changed: exists' }],
+    ]);
+  });
+});

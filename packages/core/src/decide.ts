@@ -5,14 +5,15 @@ import { getTemplate, nextStep, phaseIndex, templateFor, type Template } from '.
 import { awaitsOperatorCheck, gateSubject, reduce } from './reducer.js';
 import type { JobId, PhaseRunId } from './ids.js';
 import type { BrowserCheckPolicy } from './repo-profile.js';
-import { unansweredComments } from './comments.js';
+import { openPrCommentRound, unansweredComments, type PrComment } from './comments.js';
 import type { MessageAttachment } from './attachments.js';
 
 export type ErrorCode =
   | 'job_exists' | 'job_not_found' | 'job_terminal' | 'not_allowed_in_status'
   | 'stale_subject' | 'wrong_gate' | 'unknown_phase' | 'unknown_question' | 'agent_replying'
   | 'invalid_config' | 'stale_lease' | 'stale_phase_run' | 'not_startable' | 'invalid_event'
-  | 'terminal_busy' | 'terminal_attached' | 'pr_closed' | 'pr_gate_reject' | 'message_required' | 'comment_unanswered';
+  | 'terminal_busy' | 'terminal_attached' | 'pr_closed' | 'pr_gate_reject' | 'message_required' | 'comment_unanswered'
+  | 'pr_comment_not_found' | 'pr_comment_resolved';
 
 export class CommandError extends Error {
   constructor(public code: ErrorCode, message: string) {
@@ -63,7 +64,11 @@ export function decide(state: JobState | null, command: OperatorCommand, ctx: De
   if ((command.type === 'message' && !command.body.trim() || command.type === 'answer' && !command.answer.trim()) && !files.attachments) {
     throw new CommandError('message_required', 'write a message or attach a file');
   }
-  if (command.type === 'continueJob') return continueJob(state, command.body, ctx, files);
+  if (command.type === 'continueJob') return continueJob(state, command, ctx, files);
+  if (command.type === 'readPrComments') {
+    if (!canReadPrComments(state)) throw new CommandError('not_allowed_in_status', 'review comments are read while the job waits at the PR approval with its pull request open');
+    return [makeEvent(state.id, ctx, { type: 'pull_request.comments_requested' })];
+  }
   if (command.type === 'message' && canAsk(state)) {
     return [makeEvent(state.id, ctx, { type: 'message.queued', messageId: command.messageId, body: command.body, ...files })];
   }
@@ -186,7 +191,7 @@ export function decide(state: JobState | null, command: OperatorCommand, ctx: De
 }
 
 /** More changes after the push, on the same branch and pull request, while the job waits at the PR approval and that pull request is open. */
-function continueJob(state: JobState, body: string, ctx: DecideContext, files: { attachments?: MessageAttachment[] }): JobEvent[] {
+function continueJob(state: JobState, command: Extract<OperatorCommand, { type: 'continueJob' }>, ctx: DecideContext, files: { attachments?: MessageAttachment[] }): JobEvent[] {
   if (!atPrGate(state)) {
     throw new CommandError('not_allowed_in_status', `changes are sent to Fix while the job waits at the PR approval; it is ${state.status}${state.gate ? ` at ${state.gate}` : ''}`);
   }
@@ -194,8 +199,16 @@ function continueJob(state: JobState, body: string, ctx: DecideContext, files: {
   if (state.prState !== 'open') {
     throw new CommandError('pr_closed', `the pull request was ${state.prState}; start a new job for more changes`);
   }
-  if (!body.trim()) throw new CommandError('message_required', 'say what to change');
-  return [makeEvent(state.id, ctx, { type: 'job.continued', body: body.trim(), round: jobRound(state) + 1, ...files })];
+  const prComments = [...new Set(command.prCommentIds ?? [])].map(id => {
+    const c = state.prComments.find(x => x.id === id);
+    if (!c) throw new CommandError('pr_comment_not_found', `no review comment ${id} on the pull request as last read`);
+    if (c.resolved) throw new CommandError('pr_comment_resolved', `review comment ${id} is resolved on the pull request`);
+    return c;
+  });
+  const body = command.body.trim();
+  if (!body && prComments.length === 0) throw new CommandError('message_required', 'say what to change, or pick review comments');
+  const withComments: { prComments?: PrComment[]; replyOnPr?: boolean } = prComments.length ? { prComments, replyOnPr: command.replyOnPr ?? true } : {};
+  return [makeEvent(state.id, ctx, { type: 'job.continued', body, round: jobRound(state) + 1, ...files, ...withComments })];
 }
 
 const atPrGate = (state: JobState): boolean => state.status === 'waiting' && state.gate === 'pr_gate';
@@ -207,6 +220,11 @@ export function canAsk(state: JobState): boolean {
 
 export function canContinue(state: JobState): boolean {
   return atPrGate(state) && state.prState === 'open' && !state.terminal;
+}
+
+/** A local code host's "pull request" is the branch itself, with nothing to read. */
+export function canReadPrComments(state: JobState): boolean {
+  return atPrGate(state) && state.prState === 'open' && !!state.prUrl && !state.prUrl.startsWith('local://');
 }
 
 /** Round 1 is the job as created; each follow-up after the push is the next round. */
@@ -228,7 +246,7 @@ const WAIT_FOR_DETACH = new Set(['resume', 'decideGate', 'retry', 'rewind', 'sen
 
 const anyAppReady = (state: JobState): boolean => Object.values(state.previews).some(p => p.status === 'ready');
 
-const PHASE_RUN_FREE = new Set(['ui_check.blocked', 'pull_request.checked', 'preflight.passed', 'preflight.failed', 'cost.recorded', 'turn.started', 'turn.ended', 'verification.invalidated', 'terminal.detached', 'preview.ready', 'preview.failed', 'preview.stopped']);
+const PHASE_RUN_FREE = new Set(['ui_check.blocked', 'pull_request.checked', 'pull_request.comments_read', 'preflight.passed', 'preflight.failed', 'cost.recorded', 'turn.started', 'turn.ended', 'verification.invalidated', 'terminal.detached', 'preview.ready', 'preview.failed', 'preview.stopped']);
 
 export function decideRunner(state: JobState, lease: LeaseView | null, command: RunnerCommand, ctx: DecideRunnerContext): JobEvent[] {
   if (lease === null || lease.generation !== command.generation) {
@@ -273,6 +291,15 @@ export function decideRunner(state: JobState, lease: LeaseView | null, command: 
     if (event.type === 'pull_request.checked' && !(s.prCheckPending && s.status === 'queued') && !atPrGate(s)) {
       throw new CommandError('invalid_event', 'no pull request check is pending');
     }
+    if (event.type === 'pull_request.comments_read' && !atPrGate(s)) {
+      throw new CommandError('invalid_event', 'review comments are read only while the job waits at the PR approval');
+    }
+    if (event.type === 'pull_request.replied') {
+      const round = s.prCommentRounds.find(r => r.round === event.round);
+      if (s.status !== 'running' || s.phase !== 'push' || !round || round.replies !== null) {
+        throw new CommandError('invalid_event', `no replies to post for round ${event.round} while the job is ${s.status} at ${s.phase}`);
+      }
+    }
     if (event.type === 'ui_check.blocked' && !awaitsOperatorCheck(s)) {
       throw new CommandError('invalid_event', 'the job does not wait for the operator\'s browser check');
     }
@@ -285,8 +312,10 @@ export function decideRunner(state: JobState, lease: LeaseView | null, command: 
     if ((event.type === 'phase.succeeded' || event.type === 'phase.failed') && event.phaseId !== s.phase) {
       throw new CommandError('invalid_event', `${event.type} for ${event.phaseId} while the job is at ${s.phase}`);
     }
-    if (event.type === 'phase.output_submitted' && event.output === 'implementation_report' && s.fixRequest && s.fixComments) {
-      const missing = unansweredComments(s.fixComments.comments, event.commentAnswers ?? []);
+    const answering = event.type === 'phase.output_submitted' && event.output === 'implementation_report'
+      ? (s.fixRequest && s.fixComments ? s.fixComments.comments : openPrCommentRound(s)?.comments) : undefined;
+    if (event.type === 'phase.output_submitted' && answering) {
+      const missing = unansweredComments(answering, event.commentAnswers ?? []);
       if (missing.length > 0) {
         throw new CommandError('comment_unanswered', `operatorComments has no answer for comment ${missing.join(', ')}; give one entry per comment: addressed, or not_changed with the reason`);
       }

@@ -1,14 +1,15 @@
 import type { JobState } from './schemas.js';
 import { awaitsOperatorCheck } from './reducer.js';
+import { unsentPrComments } from './comments.js';
 
-export const ATTENTION_KINDS = ['plan_approval', 'push_approval', 'question', 'browser_check', 'stopped', 'pr_merged', 'finished'] as const;
+export const ATTENTION_KINDS = ['plan_approval', 'push_approval', 'question', 'browser_check', 'stopped', 'pr_merged', 'pr_comments', 'finished'] as const;
 export type AttentionKind = typeof ATTENTION_KINDS[number];
 export interface Attention { kind: AttentionKind; line: string }
 
 /** What waits, in the words the bell and a chat message use. */
 export const ATTENTION_LABELS: Record<AttentionKind, string> = {
   plan_approval: 'Plan approval', push_approval: 'Push approval', question: 'A question', browser_check: 'Browser check', stopped: 'Stopped',
-  pr_merged: 'Pull request merged', finished: 'Finished',
+  pr_merged: 'Pull request merged', pr_comments: 'Review comments', finished: 'Finished',
 };
 
 const LINE_MAX = 500;
@@ -23,6 +24,8 @@ export function attentionOf(job: JobState, pendingQuestion: string | null = null
     if (job.gate === 'plan') return { kind: 'plan_approval', line: 'The plan is ready for your approval' };
     if (job.gate === 'push_gate') return { kind: 'push_approval', line: 'The verified change is ready to push' };
     if (job.gate === 'pr_gate' && job.prState === 'merged') return { kind: 'pr_merged', line: 'The pull request was merged; mark the job complete' };
+    const unsent = job.gate === 'pr_gate' && job.prState === 'open' ? unsentPrComments(job).length : 0;
+    if (unsent > 0) return { kind: 'pr_comments', line: `${unsent} review comment${unsent === 1 ? '' : 's'} on the pull request not sent to Fix` };
     return null;
   }
   if (job.status === 'needs_input') {
@@ -41,5 +44,6 @@ export function attentionKey(job: JobState): string | null {
   const a = attentionOf(job);
   if (!a) return null;
   if (a.kind === 'browser_check' && job.uiCheckBlocked) return `browser_check:blocked:${job.uiCheckBlocked.reason}`;
+  if (a.kind === 'pr_comments') return `pr_comments:${unsentPrComments(job).map(c => c.id).sort().join(',')}`;
   return a.kind === 'question' ? `question:${job.pendingQuestionId}` : a.kind;
 }

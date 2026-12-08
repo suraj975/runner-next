@@ -1,9 +1,10 @@
 import { LEGACY_PREVIEW_APP, type JobEvent } from './events.js';
+import { openPrCommentRound } from './comments.js';
 import { StoredJobConfigSchema, type JobState } from './schemas.js';
 import { getPhase, nextStep, phaseIndex, previousAgentPhase, templateFor, type Template } from './templates.js';
 
 /** Bump when the shape or meaning of JobState changes; stored projections are then rebuilt from the events. */
-export const REDUCER_VERSION = 14;
+export const REDUCER_VERSION = 15;
 
 /**
  * Failures another attempt cannot change: the job stops for the operator on the first one, whatever attempts are left.
@@ -56,7 +57,7 @@ export function reduce(state: JobState | null, event: JobEvent): JobState {
       spentUsd: 0, currentPhaseRunId: null,
       attempts: {}, lastFailureFingerprint: {},
       planRevision: 0, approvedPlanRevision: null, planReadiness: null,
-      pendingQuestionId: null, pausedFrom: null, worktreeResetPending: false, fixRequest: null, fixComments: null, replying: false, uiCheckFailed: 0, uiCheckSkippedBy: null, uiCheckAutoStart: null, uiCheckBlocked: null, uiCheckSubmitted: null, browserFixRounds: 0, followUps: [], followUpOpen: false, prCheckPending: false, prClosed: null, prGate, prState: null, trustedInputsChanged: [], terminal: null, previews: {},
+      pendingQuestionId: null, pausedFrom: null, worktreeResetPending: false, fixRequest: null, fixComments: null, replying: false, uiCheckFailed: 0, uiCheckSkippedBy: null, uiCheckAutoStart: null, uiCheckBlocked: null, uiCheckSubmitted: null, browserFixRounds: 0, followUps: [], followUpOpen: false, prCheckPending: false, prClosed: null, prGate, prState: null, prComments: [], prCommentsReadAt: null, prCommentsReadPending: false, prCommentRounds: [], trustedInputsChanged: [], terminal: null, previews: {},
       eventSeq: 1,
     };
   }
@@ -109,6 +110,10 @@ export function reduce(state: JobState | null, event: JobEvent): JobState {
       if (event.output === 'verification') s.trustedInputsChanged = event.trustedInputs ?? [];
       if (event.output === 'ui_check') s.uiCheckFailed = event.failedCriteria ?? 0;
       if (event.output === 'implementation_report' && s.fixComments && s.fixRequest) s.fixComments.answers = event.commentAnswers ?? [];
+      if (event.output === 'implementation_report') {
+        const round = openPrCommentRound(s);
+        if (round) round.answers = event.commentAnswers ?? [];
+      }
       break;
     case 'verification.invalidated':
       s.headCommit = null;
@@ -215,6 +220,7 @@ export function reduce(state: JobState | null, event: JobEvent): JobState {
     case 'job.continued':
       rewind(s, t, 'implementation', 'keep');
       s.followUps.push({ round: event.round, body: event.body, by: event.actor.id, ...(event.attachments?.length ? { attachments: event.attachments } : {}) });
+      if (event.prComments) s.prCommentRounds.push({ round: event.round, comments: event.prComments, reply: event.replyOnPr ?? true, answers: [], replies: null });
       s.followUpOpen = true;
       s.prCheckPending = true;
       s.fixRequest = null;
@@ -223,6 +229,19 @@ export function reduce(state: JobState | null, event: JobEvent): JobState {
       s.uiCheckFailed = 0;
       s.trustedInputsChanged = [];
       break;
+    case 'pull_request.comments_read':
+      s.prComments = event.comments;
+      s.prCommentsReadAt = event.at;
+      s.prCommentsReadPending = false;
+      break;
+    case 'pull_request.comments_requested':
+      s.prCommentsReadPending = true;
+      break;
+    case 'pull_request.replied': {
+      const round = s.prCommentRounds.find(r => r.round === event.round);
+      if (round) round.replies = event.replies;
+      break;
+    }
     case 'pull_request.checked':
       s.prState = event.state === 'closed' ? 'abandoned' : event.state;
       // At the PR approval the state is only recorded; the operator marks the job complete.

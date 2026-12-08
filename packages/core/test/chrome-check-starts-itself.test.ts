@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  attentionKey, attentionOf, awaitsOperatorCheck, decide, decideRunner, reduce, replay, CommandError, OperatorCommandSchema, REDUCER_VERSION,
+  attentionKey, attentionOf, awaitsOperatorCheck, decide, decideRunner, reduce, replay, CommandError, OperatorCommandSchema,
   type JobEvent, type JobState, type LeaseView, type OperatorCommand, type RunnerReport,
 } from '../src/index.js';
 import { runner, ev, created, user } from './fixtures.js';
@@ -46,10 +46,6 @@ const ready = (app: string, port: number): RunnerReport => ({ type: 'preview.rea
 const checking = () => reported(waiting(), [ready('admin', 5055)]).state;
 
 describe('the Chrome check starts by itself', () => {
-  it('the reducer version is 14', () => {
-    expect(REDUCER_VERSION).toBe(14);
-  });
-
   it('a job that reaches the operator\'s check has its check due and no session yet', () => {
     const s = waiting();
     expect(s).toMatchObject({ status: 'needs_input', reason: 'ui_check_by_operator', uiCheckAutoStart: 'due', uiCheckBlocked: null, terminal: null });
