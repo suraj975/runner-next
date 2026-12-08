@@ -1,15 +1,17 @@
 // `npm start` (plan 32): builds what is out of date, starts the control plane, the runner and the web UI, and opens
 // the board already signed in. Ctrl-C stops all three. `--no-open` (the login service, plan 38) opens nothing and
-// makes no sign-in code; `--config` with `--runner-config` uses those files instead of ~/.runner-next.
+// makes no sign-in code (`npm run open` makes one, plan 41); `--config` with `--runner-config` uses those files instead
+// of ~/.runner-next.
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { createConnection } from 'node:net';
 import { homedir, hostname, userInfo } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { CONTROL_PLANE_URL, WEB_PORT, ensureSetup, homeFor, nodeTooOld, subjectName } from './start-setup.mjs';
 import { startArgs } from './lib/service-files.mjs';
+import { signInLink, writeRunning } from './lib/sign-in.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const node = process.execPath;
@@ -95,17 +97,19 @@ process.on('SIGTERM', () => void stop());
 const envFile = name => existsSync(join(root, name)) ? [`--env-file=${join(root, name)}`] : [];
 run('control plane', [...envFile('control-plane.env'), cpMain, '--config', setup.controlPlaneConfig]);
 await waitFor(`${CONTROL_PLANE_URL}/healthz`, 'the control plane');
+mkdirSync(home, { recursive: true, mode: 0o700 });
+writeRunning(home, resolve(setup.controlPlaneConfig));
 run('runner', [...envFile('runner.env'), runnerMain, '--config', setup.runnerConfig]);
 run('web', [vite, 'preview', 'apps/web', '--host', '127.0.0.1', '--port', String(WEB_PORT), '--strictPort']);
 await waitFor(webUrl, 'the web UI');
 
 if (args.open) {
   const code = execFileSync(node, [cpMain, '--config', setup.controlPlaneConfig, 'sign-in-code', subjectName(userInfo().username)], { encoding: 'utf8' }).trim();
-  const link = `${webUrl}/#/sign-in?code=${encodeURIComponent(code)}`;
+  const link = signInLink(webUrl, code);
   const opener = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'explorer' : 'xdg-open';
   spawn(opener, [link], { stdio: 'ignore', detached: true }).on('error', () => say(`open this link to sign in: ${link}`)).unref();
   say(`Runner Next is running at ${webUrl}. Ctrl-C stops it.`);
-} else say(`Runner Next is running at ${webUrl}.`);
+} else say(`Runner Next is running at ${webUrl}. To sign a browser in: npm run open`);
 if (JSON.parse(readFileSync(setup.runnerConfig, 'utf8')).repoIds?.length === 0) {
   say(`no repository yet: add one on the Repos page, put its id in "repoIds" in ${setup.runnerConfig}, and start again.`);
 }

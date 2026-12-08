@@ -44,6 +44,16 @@ The first start builds, writes its settings to `~/.runner-next/` (or `$RUNNER_NE
 token and opens the board in the browser, already signed in. **Ctrl-C** stops everything; `npm start` again after
 a restart carries on where it left off. If the browser did not open, the start message prints the sign-in link.
 
+Whenever the board shows **Sign in to Runner Next** (a new browser, the login service, or a link more than ten
+minutes old), run this yourself in the clone while Runner Next is running; it opens the board signed in:
+
+```bash
+npm run open
+```
+
+It is safe to run as often as needed: each code works once, for ten minutes, and only from this computer. Never ask
+the person for a token to sign the board in.
+
 ## 3. Add a project
 
 **Ask** which repository jobs should work on. It must be checked out on this machine. Read its README, build

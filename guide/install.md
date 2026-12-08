@@ -29,6 +29,9 @@ npm start
 - **Every start:** it starts the control plane (port 4100), the runner and the web UI (port 5173), and opens a
   one-time link that signs this browser in. A browser already signed in keeps its sign-in and the link goes
   unused. A link works once, for ten minutes.
+- **Sign in again:** a browser stays signed in. A new browser, profile or private window signs in with
+  `npm run open`, on this computer, while Runner Next runs: it opens the board signed in. The board always moves
+  itself to `http://127.0.0.1:5173`, so `localhost:5173` shares the same sign-in.
 - **Secrets** (Jira, GitHub, Azure DevOps, the test login) go in `control-plane.env` and `runner.env` at the repo
   root, from the examples in `examples/`; `npm start` passes them on when the files exist.
 - **Another device:** Settings, then Sign in another device, makes a link for it.
@@ -46,7 +49,7 @@ npm run service -- install
 
 - **What it does:** Runner Next starts now and at every login, with no terminal, and restarts if it stops with an
   error. Its output goes to `~/.runner-next/logs/service.log`. It opens no browser: a browser already signed in stays
-  signed in, and another one signs in with Settings, Sign in another device.
+  signed in, and `npm run open` signs in another one on this computer.
 - **Already running in a terminal?** Stop that first. The service retries every 30 seconds until ports 4100 and 5173
   are free.
 - **Set up the manual way?** Pass your files: `npm run service -- install --config <control plane config>

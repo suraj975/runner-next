@@ -212,7 +212,7 @@ function SignIn({ onSignedIn, error: linkError = null }: { onSignedIn: (s: Setti
         }}>
           <label className="block text-xs font-medium text-ink-600">Control plane URL<input className={`${inputClass} mt-1`} value={url} onChange={e => setUrl(e.target.value)} /></label>
           <label className="block text-xs font-medium text-ink-600">User token<input className={`${inputClass} mt-1`} type="password" value={token} onChange={e => setToken(e.target.value)} placeholder="rn_u_…" /></label>
-          <p className="text-xs text-ink-500"><code>npm start</code> opens a link that signs you in without a token; another device gets one from Settings. A token is kept in this browser's local storage.</p>
+          <p className="text-xs text-ink-500">On the computer running Runner Next, run <code>npm run open</code> to sign this browser in without a token; another device gets a link from Settings. The sign-in is kept in this browser.</p>
           <ErrorText error={error} />
           <Button tone="primary" type="submit" className="w-full">Sign in</Button>
         </form>

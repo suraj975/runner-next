@@ -11,6 +11,7 @@
   ],
   "scripts": {
     "start": "node scripts/start.mjs",
+    "open": "node scripts/open.mjs",
     "service": "node scripts/service.mjs",
     "test": "vitest run",
     "build": "tsc -b",

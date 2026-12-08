@@ -74,8 +74,9 @@ npm start
 
 `npm start` builds, starts the control plane, the runner and the web UI, and opens the board in your browser,
 already signed in. Settings and data go in `~/.runner-next/`. Ctrl-C stops everything; run `npm start` again
-after a restart and everything is as you left it. [guide/install.md](guide/install.md) has the details, and the
-manual steps if you want to run the parts yourself.
+after a restart and everything is as you left it. A browser stays signed in; to sign in another one on this
+computer, run `npm run open`. [guide/install.md](guide/install.md) has the details, and the manual steps if you want
+to run the parts yourself.
 
 **Or let your agent do it.** Open Claude Code or Codex in the cloned folder and ask it to set up Runner Next. Both
 find the `set-up-runner-next` skill in this repository, which follows
@@ -109,6 +110,7 @@ Then sign the phone in with **Settings → Sign in another device**. Nothing is 
 | You see | Do this |
 |---|---|
 | `port 4100 is already in use` (or 5173) | Another Runner Next or another app holds the port; stop it and start again. |
+| The board asks you to sign in | Run `npm run open` on the computer running Runner Next; it opens the board signed in. |
 | A new job never starts | Its repository id is not in `repoIds` in `~/.runner-next/runner.json`. |
 | The runner says the agent is not signed in | Runners page, **Sign in**, or run `claude` once in a terminal. |
 | A job is refused because `ANTHROPIC_API_KEY` is set | Unset it, or set `allowApiKey` in the runner config to bill the API. |
