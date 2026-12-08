@@ -212,6 +212,10 @@ export function buildPhasePrompt(ctx: PhaseContext): string {
         handoff,
         '## Task\n\nInvestigate the code read-only at the checked-out commit and plan the change. Do not modify files. ' +
         'Finish by calling `submit_plan` with a summary, concrete steps with the files each touches, risks, and readiness. ' +
+        'Write each risk as a tag in brackets, a short headline saying what to do or watch, a colon, then the detail, ' +
+        'for example "[Backend gap] Add the attachments API setting: the ticket assumes it exists but the backend has none." ' +
+        'Tags: Release, Bug risk, Security, Shared code, Check, Scope, Backend gap (an API, setting or data the backend lacks), ' +
+        'Frontend gap (a screen, component or call the frontend lacks), Business gap (a rule or decision the ticket leaves out). ' +
         'Use `ask_operator` only for a decision you cannot make from the code.',
       ].join('\n');
     case 'implementation': {

@@ -23,6 +23,26 @@ function parse(content: string): Plan | null {
 
 const firstSentence = (text: string) => /^(.+?[.!?])(\s|$)/s.exec(text.trim())?.[1] ?? text;
 
+const RISK_TONE: Record<string, string> = {
+  'release': 'bg-rose-50 text-rose-700', 'bug risk': 'bg-rose-50 text-rose-700', 'security': 'bg-rose-50 text-rose-700',
+  'backend gap': 'bg-violet-50 text-violet-700', 'frontend gap': 'bg-violet-50 text-violet-700', 'business gap': 'bg-violet-50 text-violet-700',
+  'shared code': 'bg-sky-50 text-sky-700', 'check': 'bg-sky-50 text-sky-700',
+};
+
+/** A risk reads as an optional [Tag], a headline and its detail: split at a colon in the first sentence, else after that sentence. */
+function riskParts(risk: string): { tag: string | null; head: string; detail: string } {
+  const tagged = /^\[([^\]]{1,30})\]\s*/.exec(risk.trim());
+  const tag = tagged ? tagged[1]!.trim() : null;
+  const text = risk.trim().slice(tagged?.[0].length ?? 0);
+  const sentence = /^(.+?(?<!\b(?:Ref|No|vs|etc|e\.g|i\.e))[.!?])(\s|$)/is.exec(text)?.[1] ?? text;
+  const colon = text.indexOf(': ');
+  if (colon > 0 && colon < sentence.length) {
+    const detail = text.slice(colon + 2);
+    return { tag, head: text.slice(0, colon), detail: detail.charAt(0).toUpperCase() + detail.slice(1) };
+  }
+  return { tag, head: sentence, detail: text.slice(sentence.length).trim() };
+}
+
 /** Plan text with `code` shown as code; inline, so a line clamp still applies. */
 function Inline({ text }: { text: string }) {
   return <>{text.split(/(`[^`]+`)/).map((part, i) => part.startsWith('`') && part.endsWith('`') && part.length > 2
@@ -214,7 +234,6 @@ function Changes({ changes, revision, plan }: { changes: PlanChange[]; revision:
 function WholePlan({ plan, review, onOpenFile }: { plan: Plan; review?: string | null; onOpenFile?: (path: string) => void }) {
   const [summaryOpen, setSummaryOpen] = useState(false);
   const [allCriteria, setAllCriteria] = useState(false);
-  const [allRisks, setAllRisks] = useState(false);
   const [allScope, setAllScope] = useState(false);
   const [open, setOpen] = useState<Set<number>>(new Set());
   const criteria = plan.acceptanceCriteria ?? [];
@@ -377,8 +396,21 @@ function WholePlan({ plan, review, onOpenFile }: { plan: Plan; review?: string |
           {plan.risks.length > 0 && (
             <section id="plan-risks" aria-label="Risks" className="scroll-mt-32 lg:scroll-mt-16 @xl:scroll-mt-4 flex flex-col gap-1.5 rounded-lg border border-amber-200 bg-amber-50 p-3">
               <p className="text-[11px] font-semibold uppercase tracking-[0.06em] text-amber-700">Risks · {plan.risks.length}</p>
-              {(allRisks ? plan.risks : plan.risks.slice(0, 3)).map((r, i) => <p key={i} className="text-ink-900 [overflow-wrap:anywhere]"><Inline text={r} /></p>)}
-              {plan.risks.length > 3 && <More onClick={() => setAllRisks(a => !a)}>{allRisks ? 'Show fewer' : `Show all ${plan.risks.length} risks`}</More>}
+              <ol className="flex flex-col divide-y divide-amber-200">
+                {plan.risks.map((r, i) => {
+                  const { tag, head, detail } = riskParts(r);
+                  return (
+                    <li key={i} className="flex gap-2.5 py-2 first:pt-0 last:pb-0">
+                      <span className="mt-px flex size-5 flex-none items-center justify-center rounded-full bg-amber-400 text-[11px] font-bold text-amber-950">{i + 1}</span>
+                      <div className="min-w-0 [overflow-wrap:anywhere]">
+                        <strong className="font-semibold text-ink-900"><Inline text={head} /></strong>
+                        {tag && <span className={`ml-2 rounded px-1.5 py-px align-[1px] text-[11px] font-semibold ${RISK_TONE[tag.toLowerCase()] ?? 'bg-ink-100 text-ink-700'}`}>{tag}</span>}
+                        {detail && <p className="text-ink-700"><Inline text={detail} /></p>}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ol>
             </section>
           )}
 

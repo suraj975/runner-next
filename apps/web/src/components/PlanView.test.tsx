@@ -116,12 +116,20 @@ describe('PlanView leads with the answer', () => {
     expect(onOpenFile).toHaveBeenCalledWith('apps/portal/src/views/list/page.tsx');
   });
 
-  it('shows the first three risks and the rest on request', () => {
-    render(<PlanView content={full} revision={1} approved canRevise={false} onRevise={async () => {}} />);
+  it('lists every risk, numbered, with its headline apart from the detail', () => {
+    const plan = JSON.stringify({ ...JSON.parse(full), risks: ['[Release] Breaking release: ship portal and backend together.', '[Backend gap] Bodyless 403. The client shows a blank page.', 'Called with a plain Application Ref. No. from refunds. Change only types 3 and 4.', 'Wording differs'] });
+    render(<PlanView content={plan} revision={1} approved canRevise={false} onRevise={async () => {}} />);
     const risks = screen.getByRole('region', { name: 'Risks' });
-    expect(within(risks).queryByText('Wording differs')).toBeNull();
-    fireEvent.click(within(risks).getByRole('button', { name: 'Show all 4 risks' }));
-    expect(within(risks).getByText('Wording differs')).toBeTruthy();
+    const items = within(risks).getAllByRole('listitem');
+    expect(items.map(i => i.textContent)).toEqual([
+      '1Breaking releaseReleaseShip portal and backend together.',
+      '2Bodyless 403.Backend gapThe client shows a blank page.',
+      '3Called with a plain Application Ref. No. from refunds.Change only types 3 and 4.',
+      '4Wording differs',
+    ]);
+    expect(within(items[0]!).getByText('Breaking release').tagName).toBe('STRONG');
+    expect(within(items[1]!).getByText('Backend gap').className).toContain('violet');
+    expect(within(risks).queryByRole('button')).toBeNull();
   });
 
   it('a new revision opens on what changed, and the whole plan is one switch away', () => {
