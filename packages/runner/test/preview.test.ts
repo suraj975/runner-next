@@ -99,6 +99,22 @@ describe('PreviewManager', () => {
     expect(m.apps('job-1')).toEqual([]);
   });
 
+  it('waits while the stopped app\'s server still holds the port after its shell has exited', async () => {
+    const port = await freePort();
+    // The shell dies on SIGTERM at once; the server it started keeps the port for 800 ms more.
+    const lingering = `node -e "process.on('SIGTERM', () => setTimeout(() => process.exit(0), 800)); require('http').createServer((q, s) => s.end('ok')).listen(${port}, '127.0.0.1')"; true`;
+    const m = new PreviewManager(() => {}, 8000);
+    managers.push(m);
+    await m.start('job-1', tempDir('rn-wt-'), app({ command: lingering, port, path: '/', startTimeoutSeconds: 10 }), process.env, events().on);
+    const { got, on } = events();
+    const second = m.start('job-2', tempDir('rn-wt-'), app({ command: serverCommand(port), port, path: '/', startTimeoutSeconds: 10 }), process.env, on);
+    await new Promise(r => setTimeout(r, 300));
+    await m.stop('job-1', 'admin');
+    await second;
+    expect(got.failed).toEqual([]);
+    expect(got.ready).toEqual([`http://localhost:${port}/`]);
+  });
+
   it('runs two apps of one job side by side; each stops by itself, and stopping the job stops both', async () => {
     const [a, b] = [await freePort(), await freePort()];
     const m = new PreviewManager();

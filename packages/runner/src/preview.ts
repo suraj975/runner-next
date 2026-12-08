@@ -122,8 +122,10 @@ export class PreviewManager {
     child.stdout?.on('data', keep);
     child.stderr?.on('data', keep);
     child.once('exit', code => {
-      if (this.previews.get(k) === r) this.previews.delete(k);
+      // A stopping app keeps its record until stop() sees the port free: its server can outlive the shell, and a start
+      // waiting for the port must still know the port is ours.
       if (r.stopping) return;
+      if (this.previews.get(k) === r) this.previews.delete(k);
       const detail = `exit ${code ?? 'signal'}\n${r.tail}`.trim();
       if (r.ready) on.exited(detail);
       else on.failed('exited', detail);
