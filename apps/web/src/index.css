@@ -71,8 +71,20 @@ html { -webkit-tap-highlight-color: transparent; }
 html, body { overflow-x: clip; }
 html { touch-action: manipulation; }
 
-/* Scroll areas stay visibly scrollable (dembrandt scroll-areas): a thin, always-present scrollbar. */
-* { scrollbar-width: thin; scrollbar-color: var(--color-ink-300) transparent; }
+/*
+ * Scroll areas stay visibly scrollable (dembrandt scroll-areas) with a very thin scrollbar. In the base layer, so a
+ * utility such as `[scrollbar-width:none]` still wins. Chrome ignores the ::-webkit-scrollbar rules on any element
+ * that sets scrollbar-width, so the standard properties are given only to browsers without them (Firefox).
+ */
+@layer base {
+  ::-webkit-scrollbar { width: 6px; height: 6px; }
+  ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: var(--color-ink-300); border-radius: 999px; }
+  ::-webkit-scrollbar-thumb:hover { background: var(--color-ink-400); }
+  @supports not selector(::-webkit-scrollbar) {
+    * { scrollbar-width: thin; scrollbar-color: var(--color-ink-300) transparent; }
+  }
+}
 
 /* A sideways list fades at an edge only where more is hidden; set by useScrollFade. */
 .fade-x { -webkit-mask-image: linear-gradient(to right, transparent 0, #000 var(--fade-l, 0px), #000 calc(100% - var(--fade-r, 0px)), transparent 100%);
