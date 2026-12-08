@@ -1,22 +1,37 @@
 # Runner Next
 
-Runner Next turns a ticket into a reviewed pull request with an AI coding agent, on your own machine, with
-a person approving the plan and the push.
+**Turn a ticket into a reviewed pull request with an AI coding agent, on your own machine, with you approving
+the plan and the push.**
 
-- **A control plane** keeps every job as an append-only event log with one reducer, serves the web UI's API,
-  an MCP server for other agents, and alerts.
-- **A runner** on your machine takes jobs for the repositories you register, works in a git worktree per job,
-  and runs the agent (Claude Code or Codex) phase by phase inside a sandbox, with your own toolchain.
-- **A web UI** shows the board, each job's plan, changes, evidence and live transcript, and the buttons for the
-  two decisions that stay with you: approve the plan, approve the push.
+<p align="center">
+  <img src="guide/images/pipeline.svg" width="100%"
+       alt="One job: analysis, plan approval, implementation, verification, an optional browser check, review, push approval and the pull request. Changes go back to implementation.">
+</p>
 
-```
-ticket ─▶ Analysis ─▶ Plan approval ─▶ Implementation ─▶ Verification ─▶ (Browser check) ─▶ Review ─▶ Push approval ─▶ Push
-            agent        you              agent             your checks        agent            agent          you            PR
-```
+- **You keep the two decisions that matter.** The agent writes a plan and you approve it; the change is checked and
+  reviewed, and you approve the exact commit that is pushed.
+- **Your machine, your toolchain, your subscription.** The agent works in a git worktree per job, inside an OS
+  sandbox, with the build tools and the Claude Code or Codex login you already have. No containers, no API bill.
+- **You can step in at any moment.** Message the running agent, change the plan or the model, send the change back
+  to fix, or take over its session in a terminal.
 
-The agent never commits or pushes. The runner commits after your checks pass and pushes the exact commit you
-approved.
+The agent never commits or pushes. The runner commits after your checks pass and pushes the commit you approved.
+
+## How it fits together
+
+<p align="center">
+  <img src="guide/images/architecture.svg" width="100%"
+       alt="The web UI, MCP clients and a terminal send commands to the control plane, which keeps every job as an append-only event log and computes its state with one reducer. A runner on your machine claims jobs, runs the agent in a sandbox, verifies, commits and pushes, and reports what happened. Jira feeds tickets in; pull requests go to GitHub or Azure DevOps and their review comments come back.">
+</p>
+
+- **The control plane decides.** Every job is an append-only list of events, and one function, `reduce`, computes
+  where it stands. Every change, from the web UI, MCP or a terminal, is one checked command; a command that does not
+  fit the job's state is refused with a named error.
+- **The runner reports.** It runs on a machine that already builds your projects, connects out to the control
+  plane, does the work and reports what happened. It decides nothing about a job's lifecycle.
+- **Clients are thin.** The web UI, the MCP server and the terminal send the same commands and read the same state.
+
+[guide/architecture.md](guide/architecture.md) explains how it is built and where to change what.
 
 ## What it does
 
@@ -34,6 +49,8 @@ approved.
   review findings attached, then through the checks again.
 - **Pull requests on GitHub or Azure DevOps**, with a short description: the ticket link, the summary, the
   checks that passed and the browser check.
+- **Review comments come back.** While the pull request is open, its review comments show on the job. Pick the ones
+  to fix and send them to the agent; it answers each one, and after the push the runner replies in each thread.
 - **Drive it from another agent** through MCP (`/mcp`): create jobs, read plans and diffs, approve.
 - **Skills** (working rules for each phase) can be shared in a library and grouped into templates per team.
 - **Take over the session**: attach a terminal to the job's agent conversation, from the web page or a shell.

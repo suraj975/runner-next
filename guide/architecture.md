@@ -4,16 +4,10 @@ This is for someone fixing or extending Runner Next. For using it, start with [i
 
 ## The shape
 
-```
- Web UI      MCP clients      Terminal
-    \            |               /
-     +---- Control plane -------+        one Node process, SQLite
-            |  commands in, events out
-          Runner                         one per machine that builds the projects
-            |-- preflight
-            |-- agent sessions  (Claude Code or Codex, in a sandbox, in a git worktree)
-            |-- verify, commit, push
-```
+<p align="center">
+  <img src="images/architecture.svg" width="100%"
+       alt="Clients send commands to the control plane, which keeps every job as an event log and computes its state with one reducer; a runner on your machine does the work and reports back.">
+</p>
 
 - **The control plane decides.** It keeps every job as an append-only list of events and computes where a job
   stands from them. It never runs an agent or a build.
