@@ -4,7 +4,43 @@ This is the `windows` branch (plan 42). It is not merged into `main` until it ha
 Nothing on this branch changes how Runner Next runs on macOS or Linux: the Windows code lives in
 `packages/runner/src/windows/` and `scripts/lib/windows/` and is loaded only on Windows.
 
-## How a job runs on Windows
+## Windows test status
+
+**Blocked on native Windows at `72e53b9`.** TypeScript, all 61 Windows tests and 43 Claude and Codex provider
+tests passed on Node 22.23.5. The model-free integration check found two blockers. No Claude credits were used.
+
+### What failed
+
+1. **Git Bash failed to start under MXC.** Git Bash worked on the host. Inside MXC, its MSYS runtime reported
+   `NtCreateDirectoryObject` access denied (`0xC0000022`, process exit `-1073741502`). Preflight and both phase
+   probes stopped before the file and network assertions ran.
+2. **The missing-CLI check crashed Node.** When the diagnostic intentionally cleared PATH, the child process
+   emitted an unhandled `spawn codex.exe ENOENT` error. Preflight should have returned `windows_sandbox`.
+
+The original `npm run windows:check` stopped before printing JSON. A temporary rerun skipped the crashing case.
+Counting that crash once alongside the rerun gives **19 passed and 4 failed**. The four failures were the
+missing CLI, MXC preflight, and the read and write phase probes.
+
+### PowerShell control
+
+A temporary diagnostic supplied native Windows PowerShell to the same MXC launcher for preflight and both phases.
+**All 34 control checks passed** with the missing-CLI case omitted. MXC blocked protected reads, sibling writes,
+writes through an external junction and loopback connections. The worktree was writable only in the write phase.
+This test covered loopback only. External network enforcement and a real Claude job still need verification.
+
+### Proposed fixes for Claude
+
+1. Use native PowerShell for the runner-owned MXC shell and its preflight in `packages/runner/src/windows/`.
+   Keep Git Bash for host-side runner commands. Update the shell description, session prompt and command checks
+   for PowerShell syntax. Keep Claude's direct shell tools disabled and retain the phase-specific MXC permissions.
+2. Handle child-process startup errors in `defaultSpawn` in `packages/providers/src/codex.ts`. Reject pending
+   requests once, propagate the error to preflight and block the job with `windows_sandbox`. Add a regression
+   test for a missing executable. Never retry a failed sandbox command outside MXC.
+3. Run the Windows tests below and the original `npm run windows:check` including the missing-CLI case.
+   Require a complete JSON report with zero failures. Check outbound access against a reachable host control,
+   then run a real Claude job once model use is approved.
+
+## Intended Windows job flow
 
 - **Claude:** Claude's own `Bash` and `PowerShell` tools are switched off, since they have no sandbox on Windows. Claude
   gets the runner's `shell` tool instead. The runner runs each command in Git Bash, inside Codex's Windows sandbox
