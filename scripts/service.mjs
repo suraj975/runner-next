@@ -6,6 +6,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { homeFor } from './start-setup.mjs';
 import { LABEL, launchAgentPlist, logFile, restartLaunchd, serviceFor, startArgs, systemdUnit } from './lib/service-files.mjs';
+import { win } from './lib/windows/load.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const say = line => process.stdout.write(`[service] ${line}\n`);
@@ -16,7 +17,7 @@ if (!['install', 'uninstall', 'status'].includes(action)) fail('usage: npm run s
 
 let service, args;
 try {
-  service = serviceFor(process.platform, homedir());
+  service = win?.taskService(homedir(), homeFor(process.env, homedir())) ?? serviceFor(process.platform, homedir());
   args = startArgs(rest);
 } catch (e) { fail(e.message); }
 
@@ -33,7 +34,8 @@ if (action === 'install') {
   for (const f of [options.controlPlaneConfig, options.runnerConfig]) if (f && !existsSync(f)) fail(`${f} does not exist`);
   mkdirSync(dirname(logFile(home)), { recursive: true });
   mkdirSync(dirname(service.file), { recursive: true });
-  if (service.kind === 'launchd') {
+  if (service.kind === 'schtasks') { writeFileSync(service.file, win.taskScript(options)); run('schtasks', win.TASK_ARGS.create(service.file)); run('schtasks', win.TASK_ARGS.run); }
+  else if (service.kind === 'launchd') {
     restartLaunchd({
       launchctl: argv => run('launchctl', argv, true), sleep: ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms),
       domain, file: service.file, write: () => writeFileSync(service.file, launchAgentPlist(options)),
@@ -46,14 +48,16 @@ if (action === 'install') {
   say(`installed: Runner Next starts now and at every login. Its output goes to ${logFile(home)}.`);
   say('if Runner Next is already running in a terminal, stop it there; the service retries every 30 seconds until the ports are free.');
 } else if (action === 'uninstall') {
-  if (service.kind === 'launchd') attempt('launchctl', ['bootout', `${domain}/${LABEL}`]);
+  if (service.kind === 'schtasks') { attempt('schtasks', win.TASK_ARGS.end); attempt('schtasks', win.TASK_ARGS.remove); }
+  else if (service.kind === 'launchd') attempt('launchctl', ['bootout', `${domain}/${LABEL}`]);
   else attempt('systemctl', ['--user', 'disable', '--now', 'runner-next.service']);
   if (existsSync(service.file)) unlinkSync(service.file);
   if (service.kind === 'systemd') attempt('systemctl', ['--user', 'daemon-reload']);
   say('removed: Runner Next no longer starts at login, and the running one was stopped.');
 } else {
   if (!existsSync(service.file)) { say('not installed.'); process.exit(0); }
-  if (service.kind === 'launchd') {
+  if (service.kind === 'schtasks') say(`installed, ${/^Status:\s*(.+)$/m.exec(attempt('schtasks', win.TASK_ARGS.query) ?? '')?.[1]?.trim() ?? 'not found by Task Scheduler'}.`);
+  else if (service.kind === 'launchd') {
     const info = attempt('launchctl', ['print', `${domain}/${LABEL}`]);
     const state = info && /^\s*state = (.+)$/m.exec(info)?.[1];
     const pid = info && /^\s*pid = (\d+)$/m.exec(info)?.[1];

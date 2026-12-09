@@ -17,6 +17,7 @@
     "build": "tsc -b",
     "typecheck": "tsc -b && tsc -p apps/web",
     "check:public": "node scripts/check-public.mjs",
+    "windows:check": "node scripts/lib/windows/check-claude.mjs",
     "postinstall": "node scripts/fix-node-pty.mjs"
   },
   "devDependencies": {

@@ -8,6 +8,7 @@ import { StaleLeaseError, type Claim, type ControlPlaneClient, type Inbox } from
 import { codexHome, type RunnerConfig } from './config.js';
 import type { run as runFn } from './exec.js';
 import { runPreflight } from './preflight.js';
+import { initWindows } from './windows/load.js';
 import { branchName, changedFiles, createWorktree, diffText, ensureBranch, fileAt, fileDiffs, resolveBase } from './git.js';
 import { acquireLock, LockHeldError } from './lock.js';
 import { answerFromRecord, answerWithoutAgent, runAgentPhase, runDiscussionTurn, type LiveSession, type AgentPhaseDeps } from './agent-phase.js';
@@ -323,7 +324,7 @@ export async function driveJob(deps: RunnerDeps, claim: Claim, signal?: AbortSig
         }
         const providers = requiredProviders(job).map(n => deps.adapters[n]!);
         const pf = await runPreflight({
-          run: deps.run, env: deps.env, platform: process.platform, providers,
+          run: deps.run, env: deps.env, platform: process.platform, providers, dataDir: deps.cfg.dataDir,
           skills: {
             all: await knownSkills(job), requested: job.config.skills,
             ...(inbox.skillTemplate !== undefined ? { template: { asked: job.config.skillTemplate ?? profile.skillTemplate, resolved: inbox.skillTemplate } } : {}),
@@ -804,6 +805,7 @@ async function listModels(adapters: Record<string, ProviderAdapter>, log: (line:
 }
 
 export async function runLoop(deps: RunnerDeps, signal: AbortSignal): Promise<void> {
+  await initWindows();
   const { client, cfg } = deps;
   const log = deps.log ?? (() => {});
   const state: DriveState = { sessions: new Map(), phaseRunning: new Set(), previews: new PreviewManager(log, deps.portClashWaitMs), chromeChecks: [], network: networkChecks(deps.adapters, log) };

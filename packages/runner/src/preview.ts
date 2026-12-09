@@ -1,4 +1,5 @@
 import { spawn, execFile, type ChildProcess } from 'node:child_process';
+import { win } from './windows/load.js';
 import { connect } from 'node:net';
 import type { EnvironmentApp, PortHolder } from '@runner-next/core';
 
@@ -111,7 +112,7 @@ export class PreviewManager {
     }
     let child: ChildProcess;
     try {
-      child = spawn('/bin/sh', ['-c', preview.command], { cwd: worktree, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+      child = win()?.spawnShell(preview.command, { cwd: worktree, env }) ?? spawn('/bin/sh', ['-c', preview.command], { cwd: worktree, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
     } catch (e) {
       on.failed('spawn_failed', e instanceof Error ? e.message : String(e));
       return;
@@ -165,7 +166,7 @@ export class PreviewManager {
     if (!r) return;
     r.stopping = true;
     const exited = new Promise<void>(res => r.child.once('exit', () => res()));
-    const kill = (signal: NodeJS.Signals) => { try { process.kill(-r.child.pid!, signal); } catch { /* already gone */ } };
+    const kill = (signal: NodeJS.Signals) => { if (win()) return win()!.killTree(r.child.pid!); try { process.kill(-r.child.pid!, signal); } catch { /* already gone */ } };
     kill('SIGTERM');
     const until = Date.now() + 5000;
     const done = await Promise.race([exited.then(() => true), new Promise<boolean>(res => setTimeout(() => res(false), 5000))]);

@@ -1,0 +1,113 @@
+import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
+import { codexPermissionArgs, type CodexProcess, type SessionOptions } from '@runner-next/providers';
+import { mxcSandbox, MXC_CONFIG, type SandboxRun } from '../../src/windows/sandbox.js';
+import { shellTool } from '../../src/windows/shell-tool.js';
+import { windowsSession } from '../../src/windows/session.js';
+import { findGitBash } from '../../src/windows/git-bash.js';
+
+const worktree = 'C:\\data\\jobs\\j1\\worktree';
+const tmp = 'C:\\data\\jobs\\j1\\tmp';
+
+function recorder(result = { exitCode: 0, stdout: 'out', stderr: '', durationMs: 1, timedOut: false }) {
+  const runs: SandboxRun[] = [];
+  return { runs, sandbox: { run: async (r: SandboxRun) => { runs.push(r); return result; } } };
+}
+
+describe('the shell tool', () => {
+  const base = { cwd: worktree, deniedRead: ['C:\\Users\\user\\.ssh'], env: { PATH: 'x' }, check: () => ({ allow: true as const }) };
+
+  it('runs a read phase with nothing writable and a write phase with the worktree and temp folder', async () => {
+    for (const [access, writable] of [['read', []], ['write', [worktree, tmp]]] as const) {
+      const { runs, sandbox } = recorder();
+      await shellTool({ ...base, sandbox, access, writable: [worktree, tmp] }).handler({ command: 'npm test' });
+      expect(runs[0]).toMatchObject({ command: 'npm test', cwd: worktree, writable, deniedRead: base.deniedRead, env: base.env });
+    }
+  });
+
+  it('asks the policy first and runs nothing it refuses', async () => {
+    const { runs, sandbox } = recorder();
+    const calls: unknown[] = [];
+    const tool = shellTool({ ...base, sandbox, access: 'read', writable: [], check: call => { calls.push(call); return { allow: false, reason: 'read_only_phase' }; } });
+    expect(await tool.handler({ command: 'rm -rf src' })).toEqual({ ok: false, text: 'refused: read_only_phase' });
+    expect(calls).toEqual([{ name: 'mcp__runner__shell', input: { command: 'rm -rf src' } }]);
+    expect(runs).toEqual([]);
+  });
+
+  it('reports the exit code and output, and a timeout', async () => {
+    const { sandbox } = recorder({ exitCode: 124, stdout: 'partial', stderr: 'slow', durationMs: 5, timedOut: true });
+    const r = await shellTool({ ...base, sandbox, access: 'write', writable: [] }).handler({ command: 'sleep 999', timeout_seconds: 5 });
+    expect(r).toEqual({ ok: false, text: 'exit 124 (timed out)\npartial\nslow' });
+  });
+
+  it('caps the timeout an agent may ask for', async () => {
+    const { runs, sandbox } = recorder();
+    const tool = shellTool({ ...base, sandbox, access: 'write', writable: [] });
+    await tool.handler({ command: 'x' });
+    await tool.handler({ command: 'x', timeout_seconds: 99999 });
+    expect(runs.map(r => r.timeoutMs)).toEqual([600_000, 1_200_000]);
+    expect((tool.schema as z.ZodObject<z.ZodRawShape>).shape.command).toBeDefined();
+  });
+});
+
+describe('the MXC sandbox', () => {
+  function fake() {
+    const srv = { args: [] as string[], sent: [] as Array<Record<string, any>>, line: (_: string) => {}, killed: false };
+    const proc: CodexProcess = {
+      write: l => { const m = JSON.parse(l); srv.sent.push(m); if (m.id !== undefined) srv.line(JSON.stringify({ id: m.id, result: m.method === 'command/exec' ? { exitCode: 0, stdout: 'ok', stderr: '' } : {} })); },
+      onLine: cb => { srv.line = cb; }, onExit: () => {}, kill: () => { srv.killed = true; },
+    };
+    return { srv, spawn: (_env: Record<string, string>, args: string[]) => { srv.args = args; return proc; } };
+  }
+
+  it('runs Git Bash under MXC with the phase\'s files and no network', async () => {
+    const { srv, spawn } = fake();
+    const sandbox = mxcSandbox({ codexHome: 'C:\\data\\codex-home', shell: 'C:\\Git\\bin\\sh.exe', spawn });
+    const r = await sandbox.run({ command: 'echo ok', cwd: worktree, writable: [worktree], deniedRead: ['C:\\s'], env: {}, timeoutMs: 1000, maxOutputBytes: 64 });
+    expect(r).toMatchObject({ exitCode: 0, stdout: 'ok', timedOut: false });
+    expect(srv.args).toEqual([...MXC_CONFIG, ...codexPermissionArgs({ access: 'write', writablePaths: [worktree], deniedReadPaths: ['C:\\s', 'C:\\data\\codex-home'], allowedDomains: [] }, 'win32')]);
+    expect(MXC_CONFIG).toEqual(expect.arrayContaining(['windows.sandbox="mxc"', 'permissions.runner-next.network.enabled=false']));
+    expect(srv.sent.find(m => m.method === 'command/exec')!.params.command).toEqual(['C:\\Git\\bin\\sh.exe', '-c', 'echo ok']);
+    expect(srv.killed).toBe(true);
+  });
+
+  it('gives a read phase no writable folder', async () => {
+    const { srv, spawn } = fake();
+    await mxcSandbox({ codexHome: 'C:\\h', shell: 'sh.exe', spawn }).run({ command: 'ls', cwd: worktree, writable: [], deniedRead: [], env: {}, timeoutMs: 1000, maxOutputBytes: 64 });
+    expect(srv.args.join(' ')).not.toContain('"write"');
+  });
+});
+
+describe('a Windows session', () => {
+  const opts = (over: Partial<SessionOptions> = {}): SessionOptions => ({
+    cwd: worktree, access: 'write', writablePaths: [worktree, tmp], deniedReadPaths: [], allowedDomains: [], excludedCommands: [],
+    model: '', systemPrompt: 'phase', skills: [], resumeSessionId: null, env: {}, beforeTool: () => ({ allow: true }),
+    tools: [{ name: 'submit', description: '', schema: z.object({}), handler: async () => ({ ok: true, text: '' }) }], ...over,
+  });
+  const deps = { dataDir: 'C:\\data', check: () => ({ allow: true as const }), sandbox: recorder().sandbox };
+
+  it('gives Claude the shell tool in place of its own shell, and says so', () => {
+    const o = windowsSession(opts(), { ...deps, provider: 'claude' });
+    expect(o.runnerShell).toBe(true);
+    expect(o.tools.map(t => t.name)).toEqual(['submit', 'shell']);
+    expect(o.systemPrompt).toMatch(/^phase\n\n.*shell tool/s);
+  });
+
+  it('leaves a Codex session alone, since Codex runs its commands under MXC itself', () => {
+    const o = opts();
+    expect(windowsSession(o, { ...deps, provider: 'codex' })).toBe(o);
+  });
+});
+
+describe('finding Git Bash', () => {
+  it('takes sh.exe from the Git for Windows install that git itself is in', () => {
+    const exists = (p: string) => p === 'C:\\Program Files\\Git\\bin\\sh.exe';
+    expect(findGitBash(() => 'C:/Program Files/Git/mingw64/libexec/git-core\n', exists)).toBe('C:\\Program Files\\Git\\bin\\sh.exe');
+  });
+
+  it('falls back to usr\\bin, and says what to install when there is none', () => {
+    expect(findGitBash(() => 'D:\\Git\\mingw64\\libexec\\git-core', p => p === 'D:\\Git\\usr\\bin\\sh.exe')).toBe('D:\\Git\\usr\\bin\\sh.exe');
+    expect(() => findGitBash(() => 'D:\\Git\\mingw64\\libexec\\git-core', () => false)).toThrow(/windows_git_bash/);
+    expect(() => findGitBash(() => { throw new Error('not found'); }, () => false)).toThrow(/windows_git_bash/);
+  });
+});

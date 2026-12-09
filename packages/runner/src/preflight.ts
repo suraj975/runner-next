@@ -4,6 +4,7 @@ import type { run as runFn } from './exec.js';
 import type { RunnerConfig } from './config.js';
 import { unknownSkills, type Skill } from './skills.js';
 import type { CodeHost } from './push.js';
+import { win } from './windows/load.js';
 
 export type PreflightResult = { ok: true; toolchain: Record<string, string> } | { ok: false; check: string; output: string };
 
@@ -15,6 +16,8 @@ export interface PreflightDeps {
   /** template.resolved is null when the control plane does not know the asked name. */
   skills?: { all: Map<string, Skill>; requested: string[]; template?: { asked: string; resolved: { name: string; skills: string[] } | null } };
   codeHost?: () => Promise<CodeHost>;
+  /** The runner's data folder; the Windows sandbox check uses its Codex home. */
+  dataDir?: string;
 }
 
 export const shellQuote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
@@ -29,7 +32,9 @@ export async function runPreflight(deps: PreflightDeps, profile: RepoProfile, cf
   const repo = await exec(`test -d ${shellQuote(profile.path)} && git -C ${shellQuote(profile.path)} rev-parse --git-dir`);
   if (repo.exitCode !== 0) return { ok: false, check: 'repo_path', output: `${profile.path}: ${output(repo)}` };
 
-  const sandboxCheck = deps.platform === 'darwin' ? 'command -v sandbox-exec'
+  const windowsSandbox = await win()?.checkSandbox({ dataDir: deps.dataDir ?? '', repoPath: profile.path });
+  if (windowsSandbox && !windowsSandbox.ok) return windowsSandbox;
+  const sandboxCheck = windowsSandbox ? 'true' : deps.platform === 'darwin' ? 'command -v sandbox-exec'
     : deps.platform === 'linux' ? 'command -v bwrap && command -v socat' : null;
   if (!sandboxCheck) return { ok: false, check: 'sandbox_available', output: `no supported sandbox on ${deps.platform}` };
   const sandbox = await exec(sandboxCheck);

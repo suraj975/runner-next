@@ -30,6 +30,8 @@ export interface CodexOptions {
   spawn?: SpawnCodex;
   /** The machine's platform; the allowed domains reach Codex on macOS only. */
   platform?: NodeJS.Platform;
+  /** `-c` overrides given to every app-server this adapter starts, before the session's own. */
+  configArgs?: string[];
 }
 
 const EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
@@ -299,7 +301,9 @@ export class CodexAdapter implements ProviderAdapter {
     mkdirSync(options.codexHome, { recursive: true, mode: 0o700 });
     this.command = options.command ?? 'codex';
     this.platform = options.platform ?? process.platform;
-    this.spawnCodex = options.spawn ?? defaultSpawn(this.command);
+    const spawnCodex = options.spawn ?? defaultSpawn(this.command);
+    const extra = options.configArgs ?? [];
+    this.spawnCodex = extra.length ? (env, args) => spawnCodex(env, [...extra, ...args]) : spawnCodex;
   }
 
   capabilities() {
@@ -384,6 +388,37 @@ export class CodexAdapter implements ProviderAdapter {
     } finally {
       rpc.close();
     }
+  }
+}
+
+/**
+ * One command run by a short-lived app-server with `command/exec`, under the permission profile the arguments give.
+ * The app-server reports its own timeout as exit 124; `graceMs` past the timeout, a server that has not answered is
+ * stopped.
+ */
+export async function codexCommandExec(o: {
+  codexHome: string; command?: string; spawn?: SpawnCodex; configArgs: string[]; profileArgs: string[];
+  argv: string[]; cwd: string; env?: Record<string, string>; timeoutMs: number; maxOutputBytes: number; graceMs?: number;
+}): Promise<{ exitCode: number; stdout: string; stderr: string; timedOut: boolean }> {
+  const spawnCodex = o.spawn ?? defaultSpawn(o.command ?? 'codex');
+  const rpc = new CodexRpc(spawnCodex({ ...process.env as Record<string, string>, CODEX_HOME: o.codexHome }, [...o.configArgs, ...o.profileArgs]));
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    const result = await Promise.race([
+      (async () => {
+        await rpc.request('initialize', { clientInfo: { name: 'runner-next', title: 'Runner Next', version: '1' }, capabilities: { experimentalApi: true, requestAttestation: false } });
+        rpc.notify('initialized');
+        return rpc.request('command/exec', {
+          permissionProfile: PROFILE, command: o.argv, cwd: o.cwd, ...(o.env ? { env: o.env } : {}),
+          timeoutMs: o.timeoutMs, outputBytesCap: o.maxOutputBytes,
+        });
+      })(),
+      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('codex did not answer in time')), o.timeoutMs + (o.graceMs ?? 10_000)); }),
+    ]);
+    return { exitCode: result.exitCode, stdout: result.stdout ?? '', stderr: result.stderr ?? '', timedOut: result.exitCode === 124 };
+  } finally {
+    clearTimeout(timer);
+    rpc.close();
   }
 }
 

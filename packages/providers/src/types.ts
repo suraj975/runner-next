@@ -46,6 +46,11 @@ export interface SessionOptions {
   mcpServers?: McpServerSpec[];
   /** Allows the agent to start subagents; they share the session's sandbox, hooks and tool rules. */
   subagents?: boolean;
+  /**
+   * The session has no built-in shell: commands go through a runner tool, which runs them in a sandbox the runner
+   * chooses. Set by the runner where the agent's own shell has no sandbox (native Windows, plan 42).
+   */
+  runnerShell?: boolean;
   beforeTool(call: { name: string; input: unknown }): ToolDecision;
 }
 

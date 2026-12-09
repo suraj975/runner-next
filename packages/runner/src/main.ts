@@ -8,6 +8,7 @@ import { codexHome, loadRunnerConfig, type RunnerConfig } from './config.js';
 import { ControlPlaneClient } from './client.js';
 import { run } from './exec.js';
 import { runLoop } from './loop.js';
+import { initWindows, win } from './windows/load.js';
 import { createCodeHost } from './code-hosts.js';
 import { withSavedSecrets } from './secrets.js';
 import { BUNDLED_SKILLS_DIR, loadSkills } from './skills.js';
@@ -19,7 +20,7 @@ export { codexHome };
 export function createAdapters(cfg: RunnerConfig): Record<string, ProviderAdapter> {
   return {
     ...(cfg.providers.claude ? { claude: new ClaudeAdapter() } : {}),
-    ...(cfg.providers.codex ? { codex: new CodexAdapter({ codexHome: codexHome(cfg) }) } : {}),
+    ...(cfg.providers.codex ? { codex: new CodexAdapter({ codexHome: codexHome(cfg), ...win()?.codexOptions }) } : {}),
   };
 }
 
@@ -29,6 +30,7 @@ async function cli(argv: string[]): Promise<void> {
   const configPath = i >= 0 ? argv[i + 1] : undefined;
   if (!configPath) throw new Error('usage: runner-next-runner --config <path>');
   const cfg = loadRunnerConfig(configPath);
+  await initWindows();
   const ctrl = new AbortController();
   process.on('SIGINT', () => ctrl.abort());
   process.on('SIGTERM', () => ctrl.abort());

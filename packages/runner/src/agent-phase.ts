@@ -10,6 +10,7 @@ import {
 import type { AgentEvent, AgentSession, PhaseTool, ProviderAdapter, SessionOptions, ToolDecision } from '@runner-next/providers';
 import { ControlPlaneError, StaleLeaseError, type ActivityItem, type ControlPlaneClient } from './client.js';
 import { createPolicy } from './policy.js';
+import { win } from './windows/load.js';
 import { codexHome } from './config.js';
 import { buildPhaseTools, OUTPUT_TOOLS, SubmitRejected, type FindingValidation, type PhaseToolSink } from './phase-tools.js';
 import { buildPhasePrompt, buildSystemPrompt, gateContext, reminderFor, type PhaseContext } from './prompts.js';
@@ -228,7 +229,8 @@ async function openSession(deps: AgentPhaseDeps, a: OpenArgs): Promise<{ live: L
   const mcpServers = a.mcpServers ?? (a.skillPhase && deps.mcp ? await sessionMcpServers(deps.mcp.servers, a.skillPhase, deps.adapter.name, deps.mcp) : []);
   const mcpHash = createHash('sha256').update(JSON.stringify(mcpServers)).digest('hex').slice(0, 12);
   const key = `${a.access}|${a.tools.map(t => t.name).join(',')}|${skills.map(s => s.name).join(',')}|${skillHash}|${a.job.config.subagents ? 'agents' : ''}|${a.systemPromptKey ?? ''}|${mcpHash}|${a.allowedDomains.join(',')}`;
-  const beforeTool = createPolicy({ access: a.access, worktree: a.worktree, forbiddenPaths: a.profile.forbiddenPaths });
+  const runnerPolicy = createPolicy({ access: a.access, worktree: a.worktree, forbiddenPaths: a.profile.forbiddenPaths });
+  const beforeTool = win()?.windowsPolicy(runnerPolicy, { access: a.access, worktree: a.worktree, forbiddenPaths: a.profile.forbiddenPaths }) ?? runnerPolicy;
   const toolMap = new Map(a.tools.map(t => [t.name, t]));
   let resume = a.kind === 'builder' ? a.builderSessionId : null;
 
@@ -273,7 +275,7 @@ async function openSession(deps: AgentPhaseDeps, a: OpenArgs): Promise<{ live: L
     ...(a.job.config.subagents ? { subagents: true } : {}),
     beforeTool: call => binding.beforeTool(call),
   };
-  const session = await deps.adapter.start(opts);
+  const session = await deps.adapter.start(win()?.windowsSession(opts, { provider: deps.adapter.name, dataDir: deps.dataDir, check: call => binding.beforeTool(call) }) ?? opts);
   const live: LiveSession = { session, iter: session.events()[Symbol.asyncIterator](), key, model: a.model, provider: deps.adapter.name, binding };
   if (a.kind === 'builder') deps.sessions.set(a.job.id, live);
   return { live, reused: false, skills };

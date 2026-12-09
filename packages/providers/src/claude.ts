@@ -32,6 +32,15 @@ export function toolLists(opts: PolicyFields, extra: string[] = []): { allowedTo
   };
 }
 
+const BUILTIN_SHELLS = ['Bash', 'PowerShell'];
+
+/** Without a built-in shell, `tools` leaves the shells out of the session altogether, not only out of the allow list. */
+function withRunnerShell(opts: Pick<SessionOptions, 'runnerShell'>, lists: ReturnType<typeof toolLists>) {
+  if (!opts.runnerShell) return lists;
+  const allowedTools = lists.allowedTools.filter(t => !BUILTIN_SHELLS.includes(t));
+  return { tools: allowedTools.filter(t => !t.startsWith('mcp__')), allowedTools, disallowedTools: [...lists.disallowedTools, ...BUILTIN_SHELLS] };
+}
+
 export function sandboxSettings(opts: PolicyFields) {
   return {
     enabled: true,
@@ -85,7 +94,7 @@ export function toClaudeOptions(opts: SessionOptions): Options & Record<string, 
       ? { type: 'http' as const, url: m.url, ...(m.headers ? { headers: m.headers } : {}) }
       : { type: 'stdio' as const, command: m.command, args: m.args, ...(m.env ? { env: m.env } : {}) }])) },
     permissionMode: 'dontAsk',
-    ...toolLists(opts, [...runnerTools, ...extra.map(m => `mcp__${m.name}`)]),
+    ...withRunnerShell(opts, toolLists(opts, [...runnerTools, ...extra.map(m => `mcp__${m.name}`)])),
     hooks: {
       PreToolUse: [{
         hooks: [async (input: unknown) => {
@@ -95,7 +104,7 @@ export function toClaudeOptions(opts: SessionOptions): Options & Record<string, 
         }],
       }],
     },
-    sandbox: sandboxSettings(opts),
+    ...(opts.runnerShell ? {} : { sandbox: sandboxSettings(opts) }),
     ...(opts.readDirs?.length ? { additionalDirectories: opts.readDirs } : {}),
     systemPrompt: { type: 'preset', preset: 'claude_code', append: withSkills(opts) },
   };
