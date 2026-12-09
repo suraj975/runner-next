@@ -6,6 +6,8 @@ import { promisify } from 'node:util';
 import type { RepoProfile } from '@runner-next/core';
 import type { run as runFn } from './exec.js';
 import { dependenciesOutsideWorktree } from './dependency-dirs.js';
+import { underForbidden } from './policy.js';
+export { underForbidden } from './policy.js';
 import { changedFiles, commitAll, headSha, porcelainStatus, restoreTracked } from './git.js';
 
 export interface VerificationCheck { name: string; exitCode: number; durationMs: number; timedOut: boolean; outputTail: string }
@@ -23,10 +25,6 @@ export interface VerificationResult {
 const OUTPUT_CAP = 200 * 1024;
 const SETUP_TIMEOUT = 10 * 60_000;
 const VERIFY_TIMEOUT = 20 * 60_000;
-
-export function underForbidden(file: string, forbiddenPaths: string[]): boolean {
-  return forbiddenPaths.some(f => file === f.replace(/\/$/, '') || file.startsWith(f.endsWith('/') ? f : `${f}/`));
-}
 
 function tail(stdout: string, stderr: string): string {
   const all = stderr ? `${stdout}${stdout.endsWith('\n') || !stdout ? '' : '\n'}${stderr}` : stdout;

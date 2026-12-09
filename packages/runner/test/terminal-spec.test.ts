@@ -1,7 +1,7 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { RepoProfileSchema, type JobState } from '@runner-next/core';
 import { codexPermissionArgs } from '@runner-next/providers';
-import { agentTerminal, claudeTerminal, codexTerminal, type TerminalRequest } from '../src/terminal.js';
+import { agentTerminal, claudeTerminal, codexTerminal, runTerminal, type TerminalDeps, type TerminalRequest } from '../src/terminal.js';
 
 const request = (over: Partial<TerminalRequest> = {}): TerminalRequest => ({
   job: { id: 'j1', ticketKey: 'ABC-1', config: { subagents: false } } as unknown as JobState, worktree: '/w',
@@ -11,6 +11,13 @@ const request = (over: Partial<TerminalRequest> = {}): TerminalRequest => ({
 });
 
 describe('the attach terminal', () => {
+  it.runIf(process.platform === 'win32')('refuses a resumed terminal before preparing its process', async () => {
+    const spec = vi.fn(() => { throw new Error('unexpected launch'); });
+    await expect(runTerminal({ spec } as unknown as TerminalDeps, { ...request(), generation: 1 }))
+      .rejects.toMatchObject({ code: 'sandbox_available' });
+    expect(spec).not.toHaveBeenCalled();
+  });
+
   it('opens the Codex thread with codex resume, in the worktree, under the same permission profile as the phase', () => {
     const spec = codexTerminal(request());
     expect(spec.file).toBe('codex');

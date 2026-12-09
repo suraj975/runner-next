@@ -6,6 +6,7 @@ import type { JobState, ProviderName, RepoProfile } from '@runner-next/core';
 import type { ControlPlaneClient } from './client.js';
 import type { RunnerConfig } from './config.js';
 import { encodeHookConfig } from './policy-hook.js';
+import { requireSandboxHost } from './sandbox-host.js';
 
 export interface TerminalSpec { file: string; args: string[]; env: Record<string, string> }
 
@@ -153,6 +154,7 @@ export function redraw(term: { cols: number; rows: number; resize(cols: number, 
  * With `idleMs`, a terminal that writes nothing for that long is ended as `stalled`.
  */
 export async function runTerminal(d: TerminalDeps, r: TerminalRequest & { generation: number; idleMs?: number }): Promise<'detached' | 'exited' | 'stalled'> {
+  requireSandboxHost([r.provider]);
   const spec = d.spec(r);
   const term = pty.spawn(spec.file, spec.args, { name: 'xterm-256color', cols: 120, rows: 32, cwd: r.cwd ?? r.worktree, env: spec.env });
   let exited: number | null = null;

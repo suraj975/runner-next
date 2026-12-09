@@ -1,6 +1,7 @@
 import { execFile, spawn } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { join } from 'node:path';
 import { z } from 'zod';
 import { AsyncQueue } from './queue.js';
 import { withSkills } from './claude.js';
@@ -62,6 +63,7 @@ export function codexPermissionArgs(opts: Pick<SessionOptions, 'access' | 'writa
   for (const p of opts.deniedReadPaths) entries.push([p, 'none']);
   const table = entries.map(([path, access]) => `${JSON.stringify(path)} = ${JSON.stringify(access)}`).join(', ');
   const args = ['-c', `default_permissions="${PROFILE}"`, '-c', `permissions.${PROFILE}.filesystem={${table}}`];
+  if (platform === 'win32') return [...args, '-c', `permissions.${PROFILE}.network.enabled=false`];
   if (opts.allowedDomains.length === 0 || platform !== 'darwin') return args;
   // Codex's own `*.` leaves the name itself out; `**.` is the name and everything under it.
   const domains = opts.allowedDomains.map(d => `${JSON.stringify(d.startsWith('*.') ? `*${d}` : d)} = "allow"`).join(', ');
@@ -87,6 +89,9 @@ export function codexMcpArgs(servers: NonNullable<SessionOptions['mcpServers']>)
 function defaultSpawn(command: string): SpawnCodex {
   return (env, args) => {
     const p = spawn(command, ['app-server', ...args], { env, stdio: ['pipe', 'pipe', 'pipe'] });
+    const exits: Array<(code: number | null) => void> = [];
+    p.once('error', () => { for (const cb of exits) cb(null); });
+    p.stdin.on('error', () => { /* the process exit rejects pending requests */ });
     let buf = '';
     const lines: Array<(l: string) => void> = [];
     p.stdout.setEncoding('utf8');
@@ -103,7 +108,7 @@ function defaultSpawn(command: string): SpawnCodex {
     return {
       write: line => { p.stdin.write(line + '\n'); },
       onLine: cb => { lines.push(cb); },
-      onExit: cb => { p.on('exit', code => cb(code)); },
+      onExit: cb => { exits.push(cb); p.once('exit', code => cb(code)); },
       kill: () => { p.kill(); },
     };
   };
@@ -387,7 +392,60 @@ export class CodexAdapter implements ProviderAdapter {
   }
 }
 
-/** A short-lived app-server for one question, such as the model list; it stops on close. */
+export class WindowsMxcAdapter extends CodexAdapter {
+  private readonly nativeSpawn: SpawnCodex;
+
+  constructor(private readonly home: string, private readonly protectedPaths: string[]) {
+    if (process.platform !== 'win32') throw new Error('Windows MXC requires native Windows');
+    const spawnServer = defaultSpawn('codex.exe');
+    const spawnMxc: SpawnCodex = (env, args) => spawnServer(env, [
+      '-c', 'windows.sandbox="mxc"', '-c', 'features.hooks=false', ...args,
+    ]);
+    super({ codexHome: home, command: 'codex.exe', spawn: spawnMxc });
+    this.nativeSpawn = spawnMxc;
+  }
+
+  override start(opts: SessionOptions): Promise<AgentSession> {
+    if (opts.allowedDomains.length || opts.mcpServers?.length) throw new Error('Native pilot requires offline commands and no extra MCP servers');
+    return super.start({ ...opts, deniedReadPaths: [...new Set([...opts.deniedReadPaths, this.home, ...this.protectedPaths])] });
+  }
+
+  readonly run = async (command: string, opts: { cwd: string; env?: Record<string, string>; timeoutMs: number; maxOutputBytes: number }) => {
+    const started = Date.now();
+    const args = codexPermissionArgs({
+      access: 'write', writablePaths: [opts.cwd],
+      deniedReadPaths: [...new Set([this.home, ...this.protectedPaths])], allowedDomains: [],
+    }, 'win32');
+    const rpc = new CodexRpc(this.nativeSpawn({ ...process.env as Record<string, string>, CODEX_HOME: this.home }, args));
+    const shell = join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    const script = "$ProgressPreference = 'SilentlyContinue'\n$ErrorActionPreference = 'Stop'\n" + command
+      + '\nif ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE }';
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const result = await Promise.race([
+        (async () => {
+          await rpc.request('initialize', {clientInfo: {name: 'runner-next-windows', title: 'Windows launcher', version: '1'}, capabilities: {experimentalApi: true, requestAttestation: false}});
+          rpc.notify('initialized');
+          return rpc.request('command/exec', {
+            permissionProfile: PROFILE,
+            command: [shell, '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
+            cwd: opts.cwd, env: opts.env, timeoutMs: opts.timeoutMs, outputBytesCap: opts.maxOutputBytes,
+          });
+        })(),
+        new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('MXC command timed out')), opts.timeoutMs + 10000); }),
+      ]);
+      return {
+        exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr,
+        durationMs: Date.now() - started, timedOut: result.exitCode === 124,
+      };
+    } finally {
+      clearTimeout(timer);
+      rpc.close();
+    }
+  };
+}
+
+/** A short-lived app-server for one operation. */
 class CodexRpc {
   private readonly pending = new Map<number, { resolve: (r: Json) => void; reject: (e: Error) => void }>();
   private nextId = 0;

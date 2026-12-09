@@ -8,6 +8,8 @@ import { StaleLeaseError, type Claim, type ControlPlaneClient, type Inbox } from
 import { codexHome, type RunnerConfig } from './config.js';
 import type { run as runFn } from './exec.js';
 import { runPreflight } from './preflight.js';
+import { requireSandboxHost } from './sandbox-host.js';
+import { WindowsMxcAdapter } from '@runner-next/providers';
 import { branchName, changedFiles, createWorktree, diffText, ensureBranch, fileAt, fileDiffs, resolveBase } from './git.js';
 import { acquireLock, LockHeldError } from './lock.js';
 import { answerFromRecord, answerWithoutAgent, runAgentPhase, runDiscussionTurn, type LiveSession, type AgentPhaseDeps } from './agent-phase.js';
@@ -165,6 +167,11 @@ export function uiCheckEnv(base: Record<string, string>, login: Record<string, s
 }
 
 export async function driveJob(deps: RunnerDeps, claim: Claim, signal?: AbortSignal, shared?: DriveState): Promise<void> {
+  const native = deps.adapters.codex;
+  if (process.platform === 'win32' && native instanceof WindowsMxcAdapter && deps.run === native.run) {
+    if (claim.job.templateId !== 'quick' || requiredProviders(claim.job).some(p => p !== 'codex') || claim.repo.profile.codeHost.type !== 'local')
+      throw new Error('Windows pilot accepts only local Codex quick jobs');
+  } else requireSandboxHost(Object.keys(deps.adapters));
   const { client, cfg } = deps;
   const log = deps.log ?? (() => {});
   const jobId = claim.job.id;
@@ -804,6 +811,7 @@ async function listModels(adapters: Record<string, ProviderAdapter>, log: (line:
 }
 
 export async function runLoop(deps: RunnerDeps, signal: AbortSignal): Promise<void> {
+  requireSandboxHost(Object.keys(deps.adapters));
   const { client, cfg } = deps;
   const log = deps.log ?? (() => {});
   const state: DriveState = { sessions: new Map(), phaseRunning: new Set(), previews: new PreviewManager(log, deps.portClashWaitMs), chromeChecks: [], network: networkChecks(deps.adapters, log) };

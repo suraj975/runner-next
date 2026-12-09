@@ -75,12 +75,20 @@ describe('policy', () => {
 });
 
 describe('policy on real paths', () => {
+  it.runIf(process.platform === 'win32')('matches forbidden paths across Windows case and separator differences', () => {
+    const policy = createPolicy({ access: 'write', worktree: wt, forbiddenPaths: ['Config\\Private/'] });
+    const edit = (path: string) => policy({ name: 'Edit', input: { file_path: path } });
+    expect(edit('config/PRIVATE/file')).toEqual({ allow: false, reason: 'forbidden_path' });
+    expect(edit('config/private')).toEqual({ allow: false, reason: 'forbidden_path' });
+    expect(edit('config/private-extra/file')).toEqual({ allow: true });
+  });
+
   it('a worktree reached through a symlink accepts the real path of a file inside it (macOS /var vs /private/var)', () => {
     const base = mkdtempSync(join(tmpdir(), 'rn-pol-'));
     const real = join(base, 'real-worktree');
     mkdirSync(join(real, 'src'), { recursive: true });
     const link = join(base, 'linked-worktree');
-    symlinkSync(real, link);
+    symlinkSync(real, link, process.platform === 'win32' ? 'junction' : 'dir');
     const p = createPolicy({ access: 'write', worktree: link, forbiddenPaths });
     expect(p({ name: 'Edit', input: { file_path: join(realpathSync(real), 'src/a.ts') } })).toEqual({ allow: true });
     expect(p({ name: 'Write', input: { file_path: join(link, 'src/new/b.ts') } })).toEqual({ allow: true });
@@ -92,7 +100,7 @@ describe('policy on real paths', () => {
     const wtree = join(base, 'wt');
     mkdirSync(wtree);
     mkdirSync(join(base, 'secrets'));
-    symlinkSync(join(base, 'secrets'), join(wtree, 'escape'));
+    symlinkSync(join(base, 'secrets'), join(wtree, 'escape'), process.platform === 'win32' ? 'junction' : 'dir');
     const p = createPolicy({ access: 'write', worktree: wtree, forbiddenPaths });
     expect(p({ name: 'Write', input: { file_path: join(wtree, 'escape/key.txt') } })).toEqual({ allow: false, reason: 'outside_worktree' });
   });

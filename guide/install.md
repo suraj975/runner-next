@@ -10,10 +10,13 @@ runner only needs to reach the control plane's URL.
   (`codex` on your PATH). The runner refuses to start a job when `ANTHROPIC_API_KEY` is set, unless you allow it
   (`allowApiKey`), so a subscription is not silently billed as API use.
 - **A sandbox tool.** macOS has `sandbox-exec`. On Linux install `bwrap` (bubblewrap) and `socat`.
+- **Windows hosts.** Run the runner, Node, Git and the agent CLI inside the same WSL2 distribution. Follow the Linux setup there. Native Windows startup returns `sandbox_available` before claiming jobs.
 - **The repositories you want to work on**, checked out on the runner machine, with their toolchains installed
   (the runner runs your own setup and test commands).
 
 ## The short way: `npm start`
+
+To check the installed native Codex sandbox independently, build the project and run `node scripts/check-windows-sandbox.mjs` in Windows. The diagnostic uses a disposable Codex home, temporary files and a loopback listener to check read-only and write phases. Pass `--codex-home <path>` to check an existing runner’s Codex configuration. Native jobs also require a Windows command backend.
 
 ```bash
 npm install

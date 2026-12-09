@@ -10,6 +10,8 @@
     "apps/*"
   ],
   "scripts": {
+    "windows:job": "node scripts/windows-live-job.mjs",
+    "windows:run-one": "node scripts/windows-run-one.mjs",
     "start": "node scripts/start.mjs",
     "open": "node scripts/open.mjs",
     "service": "node scripts/service.mjs",

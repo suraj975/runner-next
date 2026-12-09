@@ -1,15 +1,19 @@
-import { describe, it, expect, vi } from 'vitest';
+import { afterAll, beforeAll, describe, it, expect, vi } from 'vitest';
+import { rmSync } from 'node:fs';
 import { RepoProfileSchema } from '@runner-next/core';
 import { FakeAdapter } from '@runner-next/providers';
 import { runPreflight } from '../src/preflight.js';
 import type { ExecResult } from '../src/exec.js';
 import type { RunnerConfig } from '../src/config.js';
+import { driveJob, runLoop, type RunnerDeps } from '../src/loop.js';
+import type { Claim } from '../src/client.js';
+import { sh, tempDir } from './gitutil.js';
 
 const ok = (stdout = ''): ExecResult => ({ exitCode: 0, stdout, stderr: '', durationMs: 1, timedOut: false });
 const fail = (stderr = 'nope'): ExecResult => ({ exitCode: 1, stdout: '', stderr, durationMs: 1, timedOut: false });
 
 const profile = RepoProfileSchema.parse({
-  path: '/src/app',
+  path: tempDir("rn-test repo's path-"),
   preflight: [
     { name: 'node', command: 'node --version', expect: '^v22\\.' },
     { name: 'dotnet', command: 'dotnet --list-sdks', expect: '8\\.0' },
@@ -31,20 +35,42 @@ const deps = (run = fakeRun(), over: Partial<{ env: Record<string, string | unde
   ({ run, env: {}, platform: 'darwin' as NodeJS.Platform, providers: [new FakeAdapter(() => [])], ...over });
 
 describe('runPreflight', () => {
+  beforeAll(() => { sh(profile.path, 'init', '-q'); });
+  afterAll(() => { rmSync(profile.path, { recursive: true, force: true }); });
+
+  it.runIf(process.platform === 'win32')('refuses polling and previously claimed work before contacting the control plane', async () => {
+    const client = { hello: vi.fn(), inbox: vi.fn() };
+    const runner = { adapters: { codex: new FakeAdapter(() => [], { name: 'codex' }) }, client } as unknown as RunnerDeps;
+    const resumed = { job: { id: 'existing-job', status: 'running' } } as unknown as Claim;
+    await expect(runLoop(runner, AbortSignal.abort())).rejects.toMatchObject({ code: 'sandbox_available' });
+    await expect(driveJob(runner, resumed)).rejects.toMatchObject({ code: 'sandbox_available' });
+    expect(client.hello).not.toHaveBeenCalled();
+    expect(client.inbox).not.toHaveBeenCalled();
+  });
+
   it('passes and returns the toolchain map', async () => {
     expect(await runPreflight(deps(), profile, cfg)).toEqual({ ok: true, toolchain: { node: 'v22.23.2', dotnet: '8.0.404 [/usr/local/share/dotnet/sdk]' } });
   });
 
   it('fails repo_path for a directory that is not a git repo', async () => {
-    const r = await runPreflight(deps(fakeRun({ 'rev-parse': fail('fatal: not a git repository') })), profile, cfg);
+    const r = await runPreflight(deps(), { ...profile, path: process.execPath }, cfg);
     expect(r).toMatchObject({ ok: false, check: 'repo_path' });
-    expect((r as { output: string }).output).toContain('not a git repository');
+    expect((r as { output: string }).output).toContain(process.execPath);
   });
 
   it('fails sandbox_available on linux without bwrap', async () => {
     const r = await runPreflight(deps(fakeRun({ bwrap: fail('') }), { platform: 'linux' }), profile, cfg);
     expect(r).toMatchObject({ ok: false, check: 'sandbox_available' });
-    expect(await runPreflight(deps(fakeRun(), { platform: 'win32' }), profile, cfg)).toMatchObject({ ok: false, check: 'sandbox_available' });
+  });
+
+  it.each(['claude', 'codex'] as const)('refuses native Windows before running a command or signing in to %s', async name => {
+    const run = fakeRun();
+    const provider = new FakeAdapter(() => [], { name });
+    const available = vi.spyOn(provider, 'available');
+    const result = await runPreflight({ ...deps(run, { platform: 'win32' }), providers: [provider] }, profile, cfg);
+    expect(result).toMatchObject({ ok: false, check: 'sandbox_available', output: expect.stringContaining(name) });
+    expect(run).not.toHaveBeenCalled();
+    expect(available).not.toHaveBeenCalled();
   });
 
   it('fails api_key_shadow when ANTHROPIC_API_KEY is set and allowApiKey is false', async () => {

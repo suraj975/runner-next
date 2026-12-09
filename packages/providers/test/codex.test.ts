@@ -61,7 +61,7 @@ async function collect(iter: AsyncIterator<AgentEvent>, until: (e: AgentEvent) =
 
 describe('codexPermissionArgs', () => {
   it('reads the whole disk except the denied paths, writes only the writable paths of a write phase', () => {
-    expect(codexPermissionArgs({ access: 'write', writablePaths: ['/w', '/job/tmp'], deniedReadPaths: ['/home/me/.ssh', '/data/codex-home'], allowedDomains: [] })).toEqual([
+    expect(codexPermissionArgs({ access: 'write', writablePaths: ['/w', '/job/tmp'], deniedReadPaths: ['/home/me/.ssh', '/data/codex-home'], allowedDomains: [] }, 'linux')).toEqual([
       '-c', 'default_permissions="runner-next"',
       '-c', 'permissions.runner-next.filesystem={":root" = "read", "/w" = "write", "/job/tmp" = "write", "/home/me/.ssh" = "none", "/data/codex-home" = "none"}',
     ]);
@@ -90,10 +90,15 @@ describe('codexPermissionArgs', () => {
     expect(codexPermissionArgs({ ...base, allowedDomains: [] }, 'darwin').filter(a => NETWORK.test(a))).toEqual([]);
   });
 
-  it('adds no network argument off macOS, where the proxy is not checked', () => {
+  it('ignores requested domains off macOS, where the proxy is not checked', () => {
     for (const platform of ['linux', 'win32'] as const) {
       expect(codexPermissionArgs({ ...base, allowedDomains: ['nodejs.org'] }, platform)).toEqual(codexPermissionArgs({ ...base, allowedDomains: [] }, platform));
     }
+  });
+
+  it('explicitly disables Windows networking even when a job requests allowed domains', () => {
+    expect(codexPermissionArgs({ ...base, allowedDomains: ['nodejs.org'] }, 'win32').filter(a => NETWORK.test(a)))
+      .toEqual(['permissions.runner-next.network.enabled=false']);
   });
 
   it('never turns the network on without the proxy feature', () => {
@@ -102,7 +107,7 @@ describe('codexPermissionArgs', () => {
         for (const allowedDomains of [[], ['nodejs.org'], ['*.example.com', 'pypi.org']]) {
           const args = codexPermissionArgs({ access, writablePaths: ['/w'], deniedReadPaths: ['/home/me/.ssh'], allowedDomains }, platform);
           const has = (prefix: string) => args.some(a => a.startsWith(prefix));
-          expect(has('permissions.runner-next.network.enabled')).toBe(has('features.network_proxy=true'));
+          expect(has('permissions.runner-next.network.enabled=true')).toBe(has('features.network_proxy=true'));
           expect(has('permissions.runner-next.network.domains')).toBe(has('features.network_proxy=true'));
         }
       }

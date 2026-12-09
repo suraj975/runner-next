@@ -1,5 +1,7 @@
 # Runner Next
 
+[Native Windows pilot and handoff for Claude](WINDOWS.md#handoff-for-claude)
+
 **Turn a ticket into a reviewed pull request with an AI coding agent, on your own machine, with you approving
 the plan and the push.**
 

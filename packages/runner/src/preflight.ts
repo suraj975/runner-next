@@ -1,5 +1,9 @@
 import type { RepoProfile } from '@runner-next/core';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { sandboxHostError } from './sandbox-host.js';
 import type { ProviderAdapter } from '@runner-next/providers';
+import { WindowsMxcAdapter } from '@runner-next/providers';
 import type { run as runFn } from './exec.js';
 import type { RunnerConfig } from './config.js';
 import { unknownSkills, type Skill } from './skills.js';
@@ -18,6 +22,7 @@ export interface PreflightDeps {
 }
 
 export const shellQuote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+const execGit = promisify(execFile);
 const TIMEOUT = 60_000;
 const CAP = 64 * 1024;
 
@@ -26,15 +31,20 @@ export async function runPreflight(deps: PreflightDeps, profile: RepoProfile, cf
   const output = (r: { stdout: string; stderr: string; exitCode: number; timedOut: boolean }) =>
     [`exit ${r.exitCode}${r.timedOut ? ' (timed out)' : ''}`, r.stdout, r.stderr].filter(Boolean).join('\n').trim();
 
-  const repo = await exec(`test -d ${shellQuote(profile.path)} && git -C ${shellQuote(profile.path)} rev-parse --git-dir`);
-  if (repo.exitCode !== 0) return { ok: false, check: 'repo_path', output: `${profile.path}: ${output(repo)}` };
-
+  const native = deps.platform === 'win32' && deps.providers.length === 1 && deps.providers[0] instanceof WindowsMxcAdapter && deps.run === deps.providers[0].run;
+  const reason = native ? null : sandboxHostError(deps.platform, deps.providers.map(p => p.name));
+  if (reason) return { ok: false, check: 'sandbox_available', output: reason };
   const sandboxCheck = deps.platform === 'darwin' ? 'command -v sandbox-exec'
-    : deps.platform === 'linux' ? 'command -v bwrap && command -v socat' : null;
-  if (!sandboxCheck) return { ok: false, check: 'sandbox_available', output: `no supported sandbox on ${deps.platform}` };
-  const sandbox = await exec(sandboxCheck);
+    : 'command -v bwrap && command -v socat';
+  const sandbox = native ? await exec('Write-Output MXC_READY', profile.path) : await exec(sandboxCheck);
   if (sandbox.exitCode !== 0) {
-    return { ok: false, check: 'sandbox_available', output: deps.platform === 'linux' ? 'bwrap and socat must be on PATH' : 'sandbox-exec must be on PATH' };
+    return { ok: false, check: 'sandbox_available', output: native ? output(sandbox) : deps.platform === 'linux' ? 'bwrap and socat must be on PATH' : 'sandbox-exec must be on PATH' };
+  }
+
+  try {
+    await execGit('git', ['-C', profile.path, 'rev-parse', '--git-dir'], { timeout: TIMEOUT, maxBuffer: CAP });
+  } catch (err) {
+    return { ok: false, check: 'repo_path', output: `${profile.path}: ${err instanceof Error ? err.message : String(err)}` };
   }
 
   if (!cfg.allowApiKey) {

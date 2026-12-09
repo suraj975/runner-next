@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -24,4 +24,8 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+        if: runner.os != 'Windows'
+      - name: Windows sandbox guards
+        if: runner.os == 'Windows'
+        run: npm test -- packages/runner/test/preflight.test.ts packages/runner/test/policy.test.ts packages/runner/test/terminal-spec.test.ts packages/providers/test/codex.test.ts packages/providers/test/claude-options.test.ts
       - run: npm run check:public

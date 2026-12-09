@@ -16,3 +16,8 @@ runner.env
 
 # Words the public leak check refuses (npm run check:public); private by nature
 .public-deny
+
+# Disposable native pilot worktrees and private control-plane data
+/runs/
+/.claude-mxc-test-*/
+/.runner-next-sandbox-*/

@@ -47,6 +47,7 @@ async function waitFor(url, what) {
 
 let args;
 try { args = startArgs(process.argv.slice(2)); } catch (e) { fail(e.message); }
+if (process.platform === 'win32') fail('sandbox_available: Start Runner Next inside WSL2 with Linux Node, git, bwrap and socat.');
 if (nodeTooOld(process.version)) fail(`Runner Next needs Node 22 or newer; this is ${process.version}.`);
 try { execFileSync('git', ['--version'], { stdio: 'ignore' }); } catch { fail('git is not installed or not on the PATH.'); }
 for (const port of [4100, WEB_PORT]) {

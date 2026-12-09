@@ -14,6 +14,16 @@ const redirectsToFile = (command: string) => command.replace(QUOTED, ' ').replac
 const deny = (reason: string): ToolDecision => ({ allow: false, reason });
 const ALLOW: ToolDecision = { allow: true };
 
+const policyPath = (path: string) => process.platform === 'win32' ? path.replaceAll('\\', '/').toLowerCase() : path;
+
+export function underForbidden(file: string, forbiddenPaths: string[]): boolean {
+  const target = policyPath(file);
+  return forbiddenPaths.some(path => {
+    const prefix = policyPath(path).replace(/\/$/, '');
+    return target === prefix || target.startsWith(`${prefix}/`);
+  });
+}
+
 /** Resolves symlinks in the longest existing prefix, so `/var/x` and `/private/var/x` compare equal. */
 function realish(path: string): string {
   const rest: string[] = [];
@@ -42,7 +52,7 @@ export function createPolicy(a: { access: 'read' | 'write'; worktree: string; fo
       const rel = relative(root, target);
       if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) return deny('outside_worktree');
       const posix = rel.split(sep).join('/');
-      if (a.forbiddenPaths.some(f => posix === f.replace(/\/$/, '') || posix.startsWith(f.endsWith('/') ? f : `${f}/`))) return deny('forbidden_path');
+      if (underForbidden(posix, a.forbiddenPaths)) return deny('forbidden_path');
       return ALLOW;
     }
     if (call.name === 'Bash') {
