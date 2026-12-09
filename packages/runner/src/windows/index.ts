@@ -6,6 +6,7 @@ export { createWindowsPathGuard, guardConfigFor, windowsDeniedPaths } from './pa
 export { windowsSession } from './session.js';
 export { mxcSandbox, MXC_CONFIG } from './sandbox.js';
 export { findGitBash, gitBash } from './git-bash.js';
+export { findPowerShell, powerShellArgs } from './powershell.js';
 export { killTree, spawnShell } from './shell.js';
 
 /** Codex on Windows: the native CLI, with every app-server under MXC and command network off. */

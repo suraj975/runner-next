@@ -30,6 +30,13 @@ describe('the Windows tool policy', () => {
     expect(policy('write')({ name: 'mcp__runner__shell', input: { command: 'npm test' } })).toEqual(ALLOW);
   });
 
+  it('reads PowerShell commands too: parameters, $env: folders and ; chains', () => {
+    const shell = (command: string) => policy('write')({ name: 'mcp__runner__shell', input: { command } });
+    expect(shell('Set-Content -Path C:\\runner\\jobs\\j1\\sibling\\x.txt -Value x')).toEqual({ allow: false, reason: 'outside_worktree' });
+    expect(shell('Get-ChildItem src; Get-Content $env:USERPROFILE\\.ssh\\id_rsa')).toEqual({ allow: false, reason: 'denied_path' });
+    expect(shell('Set-Content -Path src\\a.ts -Value x; npm test')).toEqual(ALLOW);
+  });
+
   it('runs plan 24\'s guard on Read, Glob and Grep', () => {
     expect(policy('read')({ name: 'Read', input: { file_path: 'c:/users/USER/.aws/credentials' } })).toEqual({ allow: false, reason: 'denied_path' });
     expect(policy('read')({ name: 'Read', input: { file_path: `${worktree}\\src\\a.ts` } })).toEqual(ALLOW);

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { codexPermissionArgs, type CodexProcess, type SessionOptions } from '@runner-next/providers';
 import { mxcSandbox, MXC_CONFIG, type SandboxRun } from '../../src/windows/sandbox.js';
+import { findPowerShell, powerShellArgs } from '../../src/windows/powershell.js';
 import { shellTool } from '../../src/windows/shell-tool.js';
 import { windowsSession } from '../../src/windows/session.js';
 import { findGitBash } from '../../src/windows/git-bash.js';
@@ -60,14 +61,15 @@ describe('the MXC sandbox', () => {
     return { srv, spawn: (_env: Record<string, string>, args: string[]) => { srv.args = args; return proc; } };
   }
 
-  it('runs Git Bash under MXC with the phase\'s files and no network', async () => {
+  it('runs Windows PowerShell under MXC with the phase\'s files and no network', async () => {
     const { srv, spawn } = fake();
-    const sandbox = mxcSandbox({ codexHome: 'C:\\data\\codex-home', shell: 'C:\\Git\\bin\\sh.exe', spawn });
+    const ps = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
+    const sandbox = mxcSandbox({ codexHome: 'C:\\data\\codex-home', shell: ps, spawn });
     const r = await sandbox.run({ command: 'echo ok', cwd: worktree, writable: [worktree], deniedRead: ['C:\\s'], env: {}, timeoutMs: 1000, maxOutputBytes: 64 });
     expect(r).toMatchObject({ exitCode: 0, stdout: 'ok', timedOut: false });
     expect(srv.args).toEqual([...MXC_CONFIG, ...codexPermissionArgs({ access: 'write', writablePaths: [worktree], deniedReadPaths: ['C:\\s', 'C:\\data\\codex-home'], allowedDomains: [] }, 'win32')]);
     expect(MXC_CONFIG).toEqual(expect.arrayContaining(['windows.sandbox="mxc"', 'permissions.runner-next.network.enabled=false']));
-    expect(srv.sent.find(m => m.method === 'command/exec')!.params.command).toEqual(['C:\\Git\\bin\\sh.exe', '-c', 'echo ok']);
+    expect(srv.sent.find(m => m.method === 'command/exec')!.params.command).toEqual([ps, ...powerShellArgs('echo ok')]);
     expect(srv.killed).toBe(true);
   });
 
@@ -91,11 +93,30 @@ describe('a Windows session', () => {
     expect(o.runnerShell).toBe(true);
     expect(o.tools.map(t => t.name)).toEqual(['submit', 'shell']);
     expect(o.systemPrompt).toMatch(/^phase\n\n.*shell tool/s);
+    expect(o.systemPrompt).toMatch(/Windows PowerShell/);
+    expect(o.systemPrompt).toMatch(/not bash/);
+    expect(o.tools.find(t => t.name === 'shell')!.description).toMatch(/Windows PowerShell/);
   });
 
   it('leaves a Codex session alone, since Codex runs its commands under MXC itself', () => {
     const o = opts();
     expect(windowsSession(o, { ...deps, provider: 'codex' })).toBe(o);
+  });
+});
+
+describe('Windows PowerShell for the agent\'s commands', () => {
+  it('is the one that ships with Windows', () => {
+    expect(findPowerShell({ SystemRoot: 'D:\\WIN' })).toBe('D:\\WIN\\System32\\WindowsPowerShell\\v1.0\\powershell.exe');
+    expect(findPowerShell({})).toBe('C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe');
+  });
+
+  it('runs the command without profile or prompts, in UTF-8, and exits with the command\'s failure', () => {
+    const args = powerShellArgs('npm test');
+    expect(args.slice(0, -1)).toEqual(['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command']);
+    const script = args.at(-1)!;
+    expect(script).toMatch(/OutputEncoding = \[System\.Text\.Encoding\]::UTF8/);
+    expect(script).toContain('\nnpm test\n');
+    expect(script).toMatch(/if \(-not \$\?\) \{ if \(\$LASTEXITCODE\) \{ exit \$LASTEXITCODE \}; exit 1 \}$/);
   });
 });
 

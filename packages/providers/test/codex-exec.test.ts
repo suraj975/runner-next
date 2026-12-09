@@ -63,4 +63,9 @@ describe('extra Codex configuration for every app-server', () => {
     await adapter.models();
     expect(srv.args).toEqual(['-c', 'windows.sandbox="mxc"']);
   });
+  it('rejects once, without crashing, when codex cannot be started', async () => {
+    await expect(codexCommandExec({
+      codexHome: tmpdir(), command: 'runner-next-no-such-codex', configArgs: [], profileArgs: [], argv: ['x'], cwd: tmpdir(), timeoutMs: 5000, maxOutputBytes: 64,
+    })).rejects.toThrow(/codex could not start: .*ENOENT/);
+  });
 });

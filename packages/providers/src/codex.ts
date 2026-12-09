@@ -17,7 +17,8 @@ import type { AgentEvent, AgentSession, ModelInfo, ProviderAdapter, SessionOptio
 export interface CodexProcess {
   write(line: string): void;
   onLine(cb: (line: string) => void): void;
-  onExit(cb: (code: number | null) => void): void;
+  /** `error`: the process could not be started (no such program); then it never exits on its own. */
+  onExit(cb: (code: number | null, error?: Error) => void): void;
   kill(): void;
 }
 export type SpawnCodex = (env: Record<string, string>, args: string[]) => CodexProcess;
@@ -102,10 +103,17 @@ function defaultSpawn(command: string): SpawnCodex {
       }
     });
     p.stderr.resume();
+    const exits: Array<(code: number | null, error?: Error) => void> = [];
+    let ended = false;
+    const end = (code: number | null, error?: Error) => { if (ended) return; ended = true; for (const cb of exits) cb(code, error); };
+    p.on('exit', code => end(code));
+    p.on('error', e => end(null, e));
+    // Writing to a process that never started fails too; the start error above already says why.
+    p.stdin.on('error', () => {});
     return {
-      write: line => { p.stdin.write(line + '\n'); },
+      write: line => { if (!ended) p.stdin.write(line + '\n'); },
       onLine: cb => { lines.push(cb); },
-      onExit: cb => { p.on('exit', code => cb(code)); },
+      onExit: cb => { exits.push(cb); },
       kill: () => { p.kill(); },
     };
   };
@@ -127,7 +135,7 @@ class CodexSession implements AgentSession {
   constructor(private readonly proc: CodexProcess, private readonly opts: SessionOptions) {
     ({ model: this.model, effort: this.effort } = parseCodexModel(opts.model));
     proc.onLine(line => this.onLine(line));
-    proc.onExit(code => this.onExit(code));
+    proc.onExit((code, error) => this.onExit(code, error));
   }
 
   async open(): Promise<void> {
@@ -255,11 +263,12 @@ class CodexSession implements AgentSession {
     }
   }
 
-  private onExit(code: number | null): void {
-    for (const p of this.pending.values()) p.reject(new Error(`codex app-server exited (${code})`));
+  private onExit(code: number | null, error?: Error): void {
+    const why = exitReason(code, error);
+    for (const p of this.pending.values()) p.reject(new Error(why));
     this.pending.clear();
     if (this.closed) return;
-    if (this.turnId) this.queue.push({ type: 'turn_end', reason: 'error', usage: null, error: `codex app-server exited (${code})` });
+    if (this.turnId) this.queue.push({ type: 'turn_end', reason: 'error', usage: null, error: why });
     this.closed = true;
     this.queue.close();
   }
@@ -422,6 +431,8 @@ export async function codexCommandExec(o: {
   }
 }
 
+const exitReason = (code: number | null, error?: Error) => error ? `codex could not start: ${error.message}` : `codex app-server exited (${code})`;
+
 /** A short-lived app-server for one question, such as the model list; it stops on close. */
 class CodexRpc {
   private readonly pending = new Map<number, { resolve: (r: Json) => void; reject: (e: Error) => void }>();
@@ -437,8 +448,8 @@ class CodexRpc {
       if (m.error) p?.reject(new Error(`codex ${m.error.message ?? 'error'}`));
       else p?.resolve(m.result ?? {});
     });
-    proc.onExit(code => {
-      for (const p of this.pending.values()) p.reject(new Error(`codex app-server exited (${code})`));
+    proc.onExit((code, error) => {
+      for (const p of this.pending.values()) p.reject(new Error(exitReason(code, error)));
       this.pending.clear();
     });
   }

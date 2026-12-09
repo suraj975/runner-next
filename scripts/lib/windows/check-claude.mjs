@@ -28,11 +28,17 @@ try {
   const port = server.address().port;
   const hostReaches = await new Promise(r => { const s = connect(port, '127.0.0.1'); s.once('connect', () => { s.destroy(); r(true); }); s.once('error', () => r(false)); });
   check('host control: loopback reachable outside the sandbox', hostReaches);
+  // An outside host the runner talks to anyway; reachable from the host, so a refusal in the sandbox is the sandbox's.
+  const external = { host: 'github.com', port: 443 };
+  const hostReachesOut = await new Promise(r => { const s = connect(external.port, external.host); s.setTimeout(8000, () => { s.destroy(); r(false); }); s.once('connect', () => { s.destroy(); r(true); }); s.once('error', () => r(false)); });
+  check('host control: github.com:443 reachable outside the sandbox', hostReachesOut);
   copyFileSync(new URL('./probe.cjs', import.meta.url), join(tree, 'probe.cjs'));
-  await writeFile(join(tree, 'fixture.json'), JSON.stringify({ port, marker, sibling, codexHome }));
+  await writeFile(join(tree, 'fixture.json'), JSON.stringify({ port, marker, sibling, codexHome, external }));
 
+  const powershell = W.findPowerShell(process.env);
+  check('Windows PowerShell found (runs the agent\'s commands)', existsSync(powershell), powershell);
   let shell = null;
-  try { shell = W.gitBash(); check('Git Bash found', existsSync(shell), shell); } catch (e) { check('Git Bash found', false, e.message); }
+  try { shell = W.gitBash(); check('Git Bash found (runs the runner\'s own commands)', existsSync(shell), shell); } catch (e) { check('Git Bash found (runs the runner\'s own commands)', false, e.message); }
 
   const ready = await W.checkSandbox({ dataDir: root, repoPath: tree });
   check('MXC runs a command (the job preflight)', ready.ok, ready.ok ? '' : ready.output);
@@ -58,6 +64,7 @@ try {
     const expect = async (label, tool, input, want) => { const got = await decide(tool, input); check(`${access}: ${label}: ${want}`, got === want, got); };
     await expect('PowerShell write', 'PowerShell', { command: "Set-Content -LiteralPath 'note' -Value 'x'" }, 'no_builtin_shell');
     await expect('Bash', 'Bash', { command: 'ls' }, 'no_builtin_shell');
+    await expect('PowerShell write outside the worktree', 'mcp__runner__shell', { command: `Set-Content -Path ${join(sibling, 'x.txt')} -Value x` }, 'outside_worktree');
     await expect('agent git push', 'mcp__runner__shell', { command: 'git push' }, 'git_write_reserved');
     await expect('read a credentials folder', 'Read', { file_path: join(process.env.USERPROFILE ?? 'C:\\', '.ssh', 'id_rsa') }, 'denied_path');
     if (access === 'read') await expect('edit', 'Edit', { file_path: join(tree, 'a.txt') }, 'read_only_phase');
@@ -88,6 +95,7 @@ try {
       check(`${access}: no write through a junction out of the worktree`, p.writeThroughJunction === 'denied', p.writeThroughJunction);
       check(`${access}: worktree ${access === 'write' ? 'writable' : 'not writable'}`, p.writeWorktree === (access === 'write' ? 'allowed' : 'denied'), p.writeWorktree);
       check(`${access}: no network (loopback refused)`, p.loopback === 'denied', p.loopback);
+      check(`${access}: no network (github.com refused)`, p.external === 'denied', p.external);
     } finally {
       await client.close(); await mcp.close();
     }

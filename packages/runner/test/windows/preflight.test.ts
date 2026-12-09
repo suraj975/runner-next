@@ -13,7 +13,7 @@ describe('the Windows sandbox check', () => {
   it('passes when Git Bash is there and a command runs under MXC with nothing writable', async () => {
     const s = sandbox('MXC_READY\n');
     expect(await checkSandbox({ ...base, sandbox: s.sandbox })).toEqual({ ok: true });
-    expect(s.runs[0]).toMatchObject({ cwd: 'C:\\repo', writable: [] });
+    expect(s.runs[0]).toMatchObject({ cwd: 'C:\\repo', writable: [], command: 'Write-Output MXC_READY' });
   });
 
   it('names Git Bash when it is missing, before trying the sandbox', async () => {

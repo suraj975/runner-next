@@ -27,6 +27,15 @@ describe.runIf(process.platform === 'win32')('on Windows', () => {
     expect(r.durationMs).toBeLessThan(15_000);
   });
 
+  it('gives PowerShell\'s own exit code: the native command\'s, 1 for a failed cmdlet, 0 otherwise', async () => {
+    const { spawnSync } = await import('node:child_process');
+    const { findPowerShell, powerShellArgs } = await import('../../src/windows/powershell.js');
+    const ps = (command: string) => spawnSync(findPowerShell(process.env), powerShellArgs(command), { encoding: 'utf8', cwd: tmpdir() });
+    expect(ps('Write-Output hi; git --version')).toMatchObject({ status: 0, stdout: expect.stringMatching(/hi[\s\S]*git version/) });
+    expect(ps('cmd /c exit 3').status).toBe(3);
+    expect(ps('Get-Item no-such-file-here').status).toBe(1);
+  });
+
   it('makes a junction for a shared dependency folder without admin rights', async () => {
     const w = (await initWindows())!;
     const { mkdirSync, symlinkSync } = await import('node:fs');

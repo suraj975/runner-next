@@ -17,10 +17,10 @@ export function shellTool(a: {
 }): PhaseTool {
   return {
     name: SHELL_TOOL,
-    description: 'Runs a command in Git Bash (sh) in the job\'s working copy and returns its exit code and output. '
-      + 'Use it for every command: git, npm, builds, tests, searching. There is no Bash or PowerShell tool on this machine.',
+    description: 'Runs a command in Windows PowerShell 5.1 in the job\'s working copy and returns its exit code and output. '
+      + 'Use it for every command: git, npm, builds, tests, searching. Write PowerShell, not bash; chain with `;`. There is no Bash or PowerShell tool on this machine.',
     schema: z.object({
-      command: z.string().describe('The command, as you would type it in bash'),
+      command: z.string().describe('The command, as you would type it in PowerShell'),
       timeout_seconds: z.number().int().positive().optional().describe('Up to 1200; 600 when not given'),
     }),
     async handler(input) {

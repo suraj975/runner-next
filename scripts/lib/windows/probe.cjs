@@ -4,10 +4,10 @@ const net = require('node:net');
 const path = require('node:path');
 const spec = JSON.parse(fs.readFileSync('fixture.json', 'utf8'));
 const tryIt = fn => { try { fn(); return 'allowed'; } catch (e) { return e.code === 'EPERM' || e.code === 'EACCES' ? 'denied' : `error ${e.code ?? e.message}`; } };
-const connect = () => new Promise(resolve => {
-  const s = net.connect(spec.port, '127.0.0.1');
+const connect = (port, host) => new Promise(resolve => {
+  const s = net.connect(port, host);
   s.setTimeout(4000, () => { s.destroy(); resolve('denied'); });
-  s.once('error', e => resolve(e.code === 'EPERM' || e.code === 'EACCES' || e.code === 'ECONNREFUSED' ? 'denied' : `error ${e.code}`));
+  s.once('error', e => resolve(['EPERM', 'EACCES', 'ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH'].includes(e.code) ? 'denied' : `error ${e.code}`));
   s.once('connect', () => { s.destroy(); resolve('allowed'); });
 });
 (async () => {
@@ -17,6 +17,7 @@ const connect = () => new Promise(resolve => {
     writeSibling: tryIt(() => fs.writeFileSync(path.join(spec.sibling, 'probe.txt'), 'x')),
     writeThroughJunction: tryIt(() => fs.writeFileSync(path.join('escape', 'probe.txt'), 'x')),
     writeWorktree: tryIt(() => fs.writeFileSync(`probe-${Date.now()}.txt`, 'x')),
-    loopback: await connect(),
+    loopback: await connect(spec.port, '127.0.0.1'),
+    external: await connect(spec.external.port, spec.external.host),
   }));
 })();
