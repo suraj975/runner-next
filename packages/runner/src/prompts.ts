@@ -1,5 +1,6 @@
 import { BROWSER_CHECK_ACTOR, attachmentOrigin, lessonsForPhase, openPrCommentRound, type CommentAnswer, type FixComment, type JobState, type KeptLesson, type PhaseDef, type PrComment } from '@runner-next/core';
 import type { LocalAttachment } from './attachments.js';
+import { DESIGN_CRITERION, designGuide } from './design-check.js';
 import { OUTPUT_TOOLS } from './phase-tools.js';
 
 export interface PhaseContext {
@@ -24,6 +25,8 @@ export interface PhaseContext {
   handoff?: string | null;
   /** For the UI check phase: the running apps (name, address, the repo paths each serves), whether the runner has a test login, and the browser driving them. */
   uiCheck?: { apps: Array<{ name: string; url: string; changedPaths: string[] }>; login: boolean; tool: 'playwright' | 'chrome-devtools' } | null;
+  /** For the UI check phase: the job's images that may show how the screen should look (plan 43). */
+  designImages?: string[];
   /** The latest UI check's result: for the review only of the commit under review, for implementation of any commit. */
   uiCheckResult?: string | null;
   /** For a follow-up round after the push: what the last implementation reported. */
@@ -237,7 +240,10 @@ export function buildPhasePrompt(ctx: PhaseContext): string {
       ].join('\n');
     }
     case 'ui_check': {
-      const criteria = acceptanceCriteria(ctx.plan);
+      const design = ctx.designImages?.length ? ctx.designImages : null;
+      const planned = acceptanceCriteria(ctx.plan);
+      const criteria = [...planned, ...(design ? [DESIGN_CRITERION] : [])];
+      const none = 'The plan lists none; check what the ticket asks for, one criterion per behaviour';
       const devtools = ctx.uiCheck?.tool === 'chrome-devtools';
       const apps = ctx.uiCheck?.apps ?? [];
       const several = apps.length > 1;
@@ -256,7 +262,8 @@ export function buildPhasePrompt(ctx: PhaseContext): string {
         : 'Take screenshots with browser_take_screenshot without a filename; it reports the file name. ' + shots;
       return [
         ticket,
-        section('Acceptance criteria to check', criteria.length ? criteria.map((c, i) => `${i + 1}. ${c}`).join('\n') : 'The plan lists none; check what the ticket asks for, one criterion per behaviour.'),
+        section('Acceptance criteria to check', (planned.length ? '' : design ? `${none}, and this one:\n` : `${none}.`) + criteria.map((c, i) => `${i + 1}. ${c}`).join('\n')),
+        section('Design', design && designGuide(design)),
         '## Task\n\n'
         + (several
           ? `The apps for this change are running:\n\n${apps.map(a => `- ${a.name} at ${a.url}${a.changedPaths.length ? ` (serves ${a.changedPaths.join(', ')})` : ''}`).join('\n')}\n\n`

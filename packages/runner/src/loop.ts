@@ -15,7 +15,8 @@ import type { PhaseContext } from './prompts.js';
 import { fingerprint, runVerification, verifiedCommitDrift } from './verify.js';
 import { pullRequestBody, pullRequestTitle, replyToPrComments, runPush, type CodeHost } from './push.js';
 import type { Skill } from './skills.js';
-import { ensureAttachments, fetchMessageFiles, type DownloadOutcome } from './attachments.js';
+import { attachmentsDir, ensureAttachments, fetchMessageFiles, savedAttachments, type DownloadOutcome } from './attachments.js';
+import { designImages } from './design-check.js';
 import { buildHandoff } from './handoff.js';
 import { CLEANUP_EVERY_MS, cleanupWorktrees, everyInterval } from './cleanup.js';
 import { browserMcpServer } from './browser-mcp.js';
@@ -137,6 +138,7 @@ async function buildContext(deps: RunnerDeps, job: JobState, phaseId: string, re
   const sentFiles = phaseId !== 'implementation' ? undefined : job.fixRequest ? job.fixRequest.attachments : followUp ? job.followUps.at(-1)?.attachments : undefined;
   return {
     attachments,
+    ...(phaseId === 'ui_check' ? { designImages: designImages(jobDir, attachments) } : {}),
     requestFiles: await fetchMessageFiles(deps.client, job.id, jobDir, sentFiles, deps.log ?? (() => {})),
     implementationReport: followUp ? (await deps.client.latestArtifact(job.id, 'implementation_report'))?.content ?? null : null,
     job, phase, attemptNo: job.attempts[phaseId] ?? 1, repoName,
@@ -586,7 +588,7 @@ export async function driveJob(deps: RunnerDeps, claim: Claim, signal?: AbortSig
         provider: 'claude', job, generation, worktree, profile, allowedDomains: [], access: 'read', model: first.provider === 'claude' ? first.model : '',
         sessionId: null, writablePaths: [], deniedReadPaths: deniedReadPaths(cfg.dataDir),
         env: { ...uiCheckEnv(withoutMcpEnv(sessionEnv(cfg.allowApiKey), await client.mcpServers()), login), TMPDIR: shotsDir }, purpose: 'ui_check', cwd: workspace,
-        uiCheck: { mcpConfigPath, brief: uiCheckBrief({ ticketKey: job.ticketKey, jobId, criteria, testLogin: Boolean(login.PREVIEW_LOGIN_EMAIL && login.PREVIEW_LOGIN_PASSWORD), apps: Object.entries(job.previews).flatMap(([name, p]) => p.status === 'ready' && p.url ? [{ name, url: p.url }] : []) }) },
+        uiCheck: { mcpConfigPath, readDir: attachmentsDir(jobDir), brief: uiCheckBrief({ ticketKey: job.ticketKey, jobId, criteria, designImages: designImages(jobDir, savedAttachments(jobDir)), testLogin: Boolean(login.PREVIEW_LOGIN_EMAIL && login.PREVIEW_LOGIN_PASSWORD), apps: Object.entries(job.previews).flatMap(([name, p]) => p.status === 'ready' && p.url ? [{ name, url: p.url }] : []) }) },
         ...(cfg.stallMinutes > 0 ? { idleMs: cfg.stallMinutes * 60_000 } : {}),
       });
     } finally {
