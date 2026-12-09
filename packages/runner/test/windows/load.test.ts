@@ -1,9 +1,11 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { join, relative, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { initWindows, win } from '../../src/windows/load.js';
 
-const root = new URL('../../../../', import.meta.url).pathname;
+const root = fileURLToPath(new URL('../../../../', import.meta.url));
+const rel = (from: string, to: string) => relative(from, to).split(sep).join('/');
 
 function files(dir: string, ext: RegExp): string[] {
   return readdirSync(dir).flatMap(name => {
@@ -26,15 +28,15 @@ describe('the Windows code is kept apart', () => {
 
   it('is reached from the rest of the runner only through windows/load', () => {
     const src = join(root, 'packages/runner/src');
-    const outside = files(src, /\.ts$/).filter(f => !relative(src, f).startsWith('windows/'));
-    const bad = outside.flatMap(f => imports(f).filter(i => /(^|\/)windows\//.test(i) && !/windows\/load\.js$/.test(i)).map(i => `${relative(root, f)}: ${i}`));
+    const outside = files(src, /\.ts$/).filter(f => !rel(src, f).startsWith('windows/'));
+    const bad = outside.flatMap(f => imports(f).filter(i => /(^|\/)windows\//.test(i) && !/windows\/load\.js$/.test(i)).map(i => `${rel(root, f)}: ${i}`));
     expect(bad).toEqual([]);
   });
 
   it('is reached from the scripts only through scripts/lib/windows/load.mjs', () => {
     const scripts = join(root, 'scripts');
-    const outside = files(scripts, /\.(mjs|js|ts)$/).filter(f => !/^(lib\/windows|test)\//.test(relative(scripts, f)));
-    const bad = outside.flatMap(f => imports(f).filter(i => /(^|\/)windows\//.test(i) && !/windows\/load\.mjs$/.test(i)).map(i => `${relative(root, f)}: ${i}`));
+    const outside = files(scripts, /\.(mjs|js|ts)$/).filter(f => !/^(lib\/windows|test)\//.test(rel(scripts, f)));
+    const bad = outside.flatMap(f => imports(f).filter(i => /(^|\/)windows\//.test(i) && !/windows\/load\.mjs$/.test(i)).map(i => `${rel(root, f)}: ${i}`));
     expect(bad).toEqual([]);
   });
 
