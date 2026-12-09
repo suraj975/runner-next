@@ -29,4 +29,7 @@ export const DomainSchema = z.string().trim().toLowerCase().superRefine((value, 
   if (problem) ctx.addIssue({ code: 'custom', message: problem });
 });
 
+/** The operator's choices when an agent asks for a site (plan 44); the job page and the runner read the same words. */
+export const DOMAIN_CHOICES = { all: 'Allow for all repos', repo: 'Allow for this repo', no: 'Not allowed' } as const;
+
 export const isWildcardDomain = (host: string) => host.startsWith('*.');

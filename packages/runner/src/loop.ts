@@ -17,6 +17,7 @@ import { pullRequestBody, pullRequestTitle, replyToPrComments, runPush, type Cod
 import type { Skill } from './skills.js';
 import { attachmentsDir, ensureAttachments, fetchMessageFiles, savedAttachments, type DownloadOutcome } from './attachments.js';
 import { designImages } from './design-check.js';
+import { runInstall } from './install-packages.js';
 import { buildHandoff } from './handoff.js';
 import { CLEANUP_EVERY_MS, cleanupWorktrees, everyInterval } from './cleanup.js';
 import { browserMcpServer } from './browser-mcp.js';
@@ -706,7 +707,11 @@ export async function driveJob(deps: RunnerDeps, claim: Claim, signal?: AbortSig
       }
       let outcome: Awaited<ReturnType<typeof runAgentPhase>>;
       try {
-        outcome = await runAgentPhase(await phaseDeps(adapter, skills), { job, generation, phaseRunId, phase, profile, allowedDomains: await domainsFor(adapter.name, inbox), worktree, ctx, builderSessionId, ...(uiCheck ? { uiCheck } : {}) });
+        outcome = await runAgentPhase(await phaseDeps(adapter, skills), {
+          job, generation, phaseRunId, phase, profile, allowedDomains: await domainsFor(adapter.name, inbox), worktree, ctx, builderSessionId, ...(uiCheck ? { uiCheck } : {}),
+          currentDomains: async () => domainsFor(adapter.name, await client.inbox(jobId, generation)),
+          install: input => runInstall(deps.run, worktree, input),
+        });
       } finally {
         if (phaseId === 'ui_check') {
           await state.previews.stop(jobId);
@@ -719,12 +724,13 @@ export async function driveJob(deps: RunnerDeps, claim: Claim, signal?: AbortSig
       return;
     }
     if (phaseId === 'verification') {
-      const { result, setupRan } = await runVerification({ run: deps.run }, {
-        worktree, jobDir, baseCommit: job.baseCommit!, profile, ticketKey: job.ticketKey, setupDone: existsSync(setupMarker),
+      const { result, setupRan, setupHash } = await runVerification({ run: deps.run }, {
+        worktree, jobDir, baseCommit: job.baseCommit!, profile, ticketKey: job.ticketKey,
+        lastSetup: existsSync(setupMarker) ? readFileSync(setupMarker, 'utf8').trim() : null,
       });
       if (setupRan && result.checks.every(c => c.name !== 'setup' || c.exitCode === 0)) {
         mkdirSync(jobDir, { recursive: true });
-        writeFileSync(setupMarker, new Date().toISOString());
+        writeFileSync(setupMarker, setupHash);
       }
       const fp = fingerprint(result);
       // What the operator reviews before approving the push: the verified commit, file by file.

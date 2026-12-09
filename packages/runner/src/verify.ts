@@ -67,6 +67,15 @@ export async function trustedInputs(worktree: string, baseCommit: string, change
   return out.sort();
 }
 
+const DEPENDENCY_FILES = new Set(['package.json', 'package-lock.json', 'npm-shrinkwrap.json', 'pnpm-lock.yaml', 'yarn.lock']);
+
+/** A hash of the dependency files at a commit: setup runs again when it changes (plan 45). */
+export async function dependencyFilesHash(worktree: string, commit: string): Promise<string> {
+  const { stdout } = await execGit('git', ['ls-tree', '-r', commit], { cwd: worktree, maxBuffer: 64 * 1024 * 1024 });
+  const lines = stdout.split('\n').filter(l => DEPENDENCY_FILES.has(basename(l.split('\t')[1] ?? '')));
+  return createHash('sha256').update(lines.join('\n')).digest('hex');
+}
+
 export function fingerprint(result: VerificationResult): string | null {
   if (result.status === 'pass') return null;
   const failed = result.checks.find(c => c.exitCode !== 0 || c.timedOut) ?? result.checks.at(-1);
@@ -76,12 +85,14 @@ export function fingerprint(result: VerificationResult): string | null {
 }
 
 export async function runVerification(deps: { run: typeof runFn }, a: {
-  worktree: string; jobDir: string; baseCommit: string; profile: RepoProfile; ticketKey: string; setupDone: boolean;
-}): Promise<{ result: VerificationResult; setupRan: boolean }> {
+  worktree: string; jobDir: string; baseCommit: string; profile: RepoProfile; ticketKey: string;
+  /** The dependency files' hash when setup last succeeded for this job; null before the first. */
+  lastSetup: string | null;
+}): Promise<{ result: VerificationResult; setupRan: boolean; setupHash: string }> {
   const changed = await changedFiles(a.worktree, a.baseCommit);
   const trusted = await trustedInputs(a.worktree, a.baseCommit, changed, a.profile.trustedPaths);
   const fail = async (failure: string, checks: VerificationCheck[], setupRan = false) =>
-    ({ result: { status: 'fail' as const, headCommit: await headSha(a.worktree), changedFiles: changed, trustedInputs: trusted, checks, failure }, setupRan });
+    ({ result: { status: 'fail' as const, headCommit: await headSha(a.worktree), changedFiles: changed, trustedInputs: trusted, checks, failure }, setupRan, setupHash: a.lastSetup ?? '' });
 
   if (changed.length === 0) return fail('no_changes', []);
   const forbidden = changed.filter(f => underForbidden(f, a.profile.forbiddenPaths));
@@ -105,11 +116,12 @@ export async function runVerification(deps: { run: typeof runFn }, a: {
 
   // The agent's work is committed first, so setup (an install that also syncs files, say) cannot add to it.
   const { sha } = await commitAll(a.worktree, `${a.ticketKey}: work in progress`);
+  const setupHash = await dependencyFilesHash(a.worktree, sha);
   let setupRan = false;
-  if (!a.setupDone && a.profile.setup.length > 0) {
+  if (a.lastSetup !== setupHash && a.profile.setup.length > 0) {
     setupRan = true;
     for (const command of a.profile.setup) {
-      if (!await exec('setup', command, SETUP_TIMEOUT)) return { result: { status: 'fail', headCommit: sha, changedFiles: changed, trustedInputs: trusted, checks, failure: 'check_failed' }, setupRan };
+      if (!await exec('setup', command, SETUP_TIMEOUT)) return { result: { status: 'fail', headCommit: sha, changedFiles: changed, trustedInputs: trusted, checks, failure: 'check_failed' }, setupRan, setupHash };
     }
     const touched = await restoreTracked(a.worktree);
     if (touched.length > 0) {
@@ -119,15 +131,15 @@ export async function runVerification(deps: { run: typeof runFn }, a: {
 
   for (const v of a.profile.verify) {
     if (!await exec(v.name, v.command, VERIFY_TIMEOUT)) {
-      return { result: { status: 'fail', headCommit: sha, changedFiles: changed, trustedInputs: trusted, checks, failure: 'check_failed' }, setupRan };
+      return { result: { status: 'fail', headCommit: sha, changedFiles: changed, trustedInputs: trusted, checks, failure: 'check_failed' }, setupRan, setupHash };
     }
   }
   const leftover = (await porcelainStatus(a.worktree)).trim();
   if (leftover) {
     checks.push({ name: 'worktree_clean', exitCode: 1, durationMs: 0, timedOut: false, outputTail: `The checks left changes that are not git-ignored:\n${leftover}` });
-    return { result: { status: 'fail', headCommit: sha, changedFiles: changed, trustedInputs: trusted, checks, failure: 'checks_modified_worktree' }, setupRan };
+    return { result: { status: 'fail', headCommit: sha, changedFiles: changed, trustedInputs: trusted, checks, failure: 'checks_modified_worktree' }, setupRan, setupHash };
   }
-  return { result: { status: 'pass', headCommit: sha, changedFiles: changed, trustedInputs: trusted, checks, failure: null }, setupRan };
+  return { result: { status: 'pass', headCommit: sha, changedFiles: changed, trustedInputs: trusted, checks, failure: null }, setupRan, setupHash };
 }
 
 /** Why the worktree is no longer the commit verification passed on, or null when it still is. */

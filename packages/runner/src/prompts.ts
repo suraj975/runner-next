@@ -167,8 +167,12 @@ export function buildSystemPrompt(ctx: PhaseContext): string {
     `Phase outputs are tool calls, not files: finish the phase by calling ${outputTools(ctx.phase) || 'nothing'}. Never write notes, plans or reports into the repository.`,
     'Never run git commit, git push, git remote or git config; the runner commits and pushes after the operator approves.',
     'Never link or copy anything from outside the working directory into it, and never run the dependency install (npm, pnpm or yarn install); the runner does that. '
-    + 'If dependencies are missing, say so in your report.',
+    + (ctx.phase.access === 'write'
+      ? 'To add or upgrade a package, call `install_packages`: the runner installs it and package.json and the lockfile change with your work. If dependencies are missing, say so in your report.'
+      : 'If dependencies are missing, say so in your report.'),
     'Use `ask_operator` only for a decision you cannot make from the code or the ticket.',
+    'Your commands reach only the sites the operator allowed. If one fails because a site cannot be reached (a download, a package lookup, git clone), '
+    + 'or the ticket links to a page the work needs, call `request_domain` with its host instead of working around it.',
     'The operator may send you messages while you work; follow them.',
     ...(ctx.job.config.autoApprovePlan ? [
       'Autopilot: the operator is away and a ready plan is approved without them. Do not call `ask_operator` unless continuing would be unsafe; '

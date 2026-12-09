@@ -35,6 +35,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '../components/shadcn/to
 import { cn } from '../lib/utils';
 import { ModelPicker } from '../components/ModelPicker';
 import { QuestionPicker } from '../components/QuestionPicker';
+import { DomainRequest } from '../components/DomainRequest';
 import { Composer } from '../components/Composer';
 import { useModels } from '../lib/models';
 import type { AgentModels } from '../lib/api';
@@ -66,6 +67,7 @@ export function JobPage({ id }: { id: string }) {
   const evidenceIds = useRef<Record<string, string>>({});
   const [verifyCommands, setVerifyCommands] = useState<string[]>([]);
   const [repoEnvs, setRepoEnvs] = useState<{ environments: Environment[]; defaultEnvironment?: string }>({ environments: [] });
+  const [repoName, setRepoName] = useState<string | null>(null);
   const [connected, setConnected] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [editor, setEditor] = useState<Editor>(loadEditor);
@@ -118,6 +120,7 @@ export function JobPage({ id }: { id: string }) {
     api.repos().then(rs => {
       const repo = rs.find(r => r.id === view.job.repoId);
       setVerifyCommands(repo?.profile.verify.map(v => v.name) ?? []);
+      setRepoName(repo?.name ?? null);
       setRepoEnvs({ environments: repo?.profile.environments ?? [], defaultEnvironment: repo?.profile.defaultEnvironment });
     }).catch(() => {});
   }, [view?.job.repoId]);
@@ -209,7 +212,7 @@ export function JobPage({ id }: { id: string }) {
   const template = templateFor(job);
   const phases = template.phases.filter(p => p.kind !== 'gate').map(p => p.id);
   const can = (a: string) => allowedActions.includes(a as never);
-  const pendingQuestion = [...events].reverse().find(e => e.event.type === 'question.asked')?.event as { questionId: string; question: string; options: string[] } | undefined;
+  const pendingQuestion = [...events].reverse().find(e => e.event.type === 'question.asked')?.event as { questionId: string; question: string; options: string[]; domain?: { host: string } } | undefined;
   const verification = (() => { try { return evidence.verification ? (JSON.parse(evidence.verification) as { status: string }).status : null; } catch { return null; } })();
   const working = job.status === 'running' && template.phases.find(p => p.id === job.phase)?.kind === 'agent';
   const card = cards[job.id] ?? NO_CARD;
@@ -277,7 +280,12 @@ export function JobPage({ id }: { id: string }) {
           <ul className="mt-1 list-disc pl-5 font-mono text-xs text-amber-700">{job.trustedInputsChanged.map(f => <li key={f}>{f}</li>)}</ul>
         </div>
       )}
-      {can('answer') && job.pendingQuestionId && pendingQuestion?.questionId === job.pendingQuestionId && (
+      {can('answer') && job.pendingQuestionId && pendingQuestion?.questionId === job.pendingQuestionId && pendingQuestion.domain && (
+        <DomainRequest host={pendingQuestion.domain.host} question={pendingQuestion.question} repoName={repoName ?? 'this repo'}
+          allow={async scope => { await api.addAllowedDomain(pendingQuestion.domain!.host, scope === 'repo' ? job.repoId : undefined); }}
+          answer={answer => send({ type: 'answer', questionId: job.pendingQuestionId!, answer })} />
+      )}
+      {can('answer') && job.pendingQuestionId && pendingQuestion?.questionId === job.pendingQuestionId && !pendingQuestion.domain && (
         <AnswerBox question={pendingQuestion.question} options={pendingQuestion.options}
           onAnswer={answer => send({ type: 'answer', questionId: job.pendingQuestionId!, answer })} />
       )}
