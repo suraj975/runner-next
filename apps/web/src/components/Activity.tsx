@@ -6,7 +6,6 @@ import { BrowserCheckCard, type LoadArtifact, type LoadFile } from './BrowserChe
 import { formatSize } from './Attachments';
 import { buildTranscript, category, describeCall, stepLabel, summarize, type Block, type BrowserCheckRef, type Category, type Stop, type ToolCall, type ToolGroup } from '../lib/transcript';
 import { Markdown } from './Markdown';
-import { Button } from './ui';
 
 function short(v: unknown, max = 300): string {
   const s = typeof v === 'string' ? v : JSON.stringify(v);
@@ -359,7 +358,12 @@ export function DownloadTimeline({ ticketKey, events }: { ticketKey: string; eve
     a.remove();
     setTimeout(() => revoke(url), 10_000);
   };
-  return <Button disabled={events.length === 0} onClick={download}>Download timeline</Button>;
+  return (
+    <button type="button" disabled={events.length === 0} onClick={download}
+      className="inline-flex items-center gap-1 text-[13px] font-medium text-brand-text hover:underline disabled:opacity-50 disabled:no-underline">
+      <Icon d="M12 4v11M7 10l5 5 5-5M5 20h14" />Download timeline
+    </button>
+  );
 }
 
 /** The event log: every state change with who made it. */
