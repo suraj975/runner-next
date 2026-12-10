@@ -13,7 +13,7 @@ import { streamJob } from '../lib/sse';
 import { TITLES } from '../lib/board';
 import { useMedia } from '../lib/media';
 import { ActionBar, ProofLine } from '../components/ActionBar';
-import { ActivityStream, browserChecks, operatorMessages, Timeline } from '../components/Activity';
+import { ActivityStream, browserChecks, DownloadTimeline, operatorMessages, Timeline } from '../components/Activity';
 import { PlanView } from '../components/PlanView';
 import { TerminalPanel } from '../components/TerminalPanel';
 import { ChangesView, type ChangeSet, type CommentsProps } from '../components/ChangesView';
@@ -428,7 +428,7 @@ export function JobPage({ id }: { id: string }) {
         </ul>
         {view.lease && <p className="mt-1 text-xs text-ink-500">Lease: {view.lease.holderId} ({view.lease.driver}), generation {view.lease.generation}</p>}
       </Section>
-      <Section title="Events"><Timeline events={events} /></Section>
+      <Section title="Events" actions={<DownloadTimeline ticketKey={job.ticketKey} events={events} />}><Timeline events={events} /></Section>
     </div>,
   };
   const panelArea = (Object.keys(panels) as Array<Exclude<Tab, 'activity'>>).map(k => (

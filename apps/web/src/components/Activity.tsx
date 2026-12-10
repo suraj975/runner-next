@@ -6,6 +6,7 @@ import { BrowserCheckCard, type LoadArtifact, type LoadFile } from './BrowserChe
 import { formatSize } from './Attachments';
 import { buildTranscript, category, describeCall, stepLabel, summarize, type Block, type BrowserCheckRef, type Category, type Stop, type ToolCall, type ToolGroup } from '../lib/transcript';
 import { Markdown } from './Markdown';
+import { Button } from './ui';
 
 function short(v: unknown, max = 300): string {
   const s = typeof v === 'string' ? v : JSON.stringify(v);
@@ -337,6 +338,28 @@ function describe(e: StoredEvent['event']): string {
   if (e.type === 'job.configured') return `${e.config.provider} · ${e.config.model}`;
   if (e.type === 'job.created') return `${e.ticketKey} on ${e.repoId} (${e.templateId})`;
   return Object.keys(rest).length ? short(rest, 160) : '';
+}
+
+/** Saves the job's event log as <ticket>-timeline.json, oldest first, each event with the line the Timeline shows. */
+export function DownloadTimeline({ ticketKey, events }: { ticketKey: string; events: StoredEvent[] }) {
+  const download = () => {
+    const file = {
+      ticketKey,
+      exportedAt: new Date().toISOString(),
+      events: [...events].sort((a, b) => a.seq - b.seq).map(({ seq, event }) => ({
+        seq, at: event.at, type: event.type, actor: `${event.actor.kind}:${event.actor.id}`, summary: describe(event), event,
+      })),
+    };
+    const url = URL.createObjectURL(new Blob([JSON.stringify(file, null, 2)], { type: 'application/json' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${ticketKey}-timeline.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => revoke(url), 10_000);
+  };
+  return <Button disabled={events.length === 0} onClick={download}>Download timeline</Button>;
 }
 
 /** The event log: every state change with who made it. */
