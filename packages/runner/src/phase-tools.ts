@@ -17,8 +17,14 @@ export interface PhaseToolSink {
   /** Asks the operator to allow a site and waits; `already` when the job may reach it now. */
   /** Adds or upgrades packages with the repository's package manager; only write phases get it (plan 45). */
   installPackages?(input: InstallPackagesInput): Promise<{ ok: boolean; text: string }>;
+  /** Offers the operator Send to fix with this line under the chat reply; the text says what came of it (plan 46). */
+  offerFix?(change: string): Promise<string>;
   requestDomain?(host: string, why: string): Promise<'allowed' | 'refused' | 'already' | 'in_reply'>;
 }
+
+export const OfferFixSchema = z.object({
+  change: z.string().trim().min(1).max(300).describe('One line: what to change, as you and the operator agreed it'),
+}).strict();
 
 export const RequestDomainSchema = z.object({
   host: DomainSchema.describe('The host name only, such as registry.npmjs.org'),
@@ -172,6 +178,19 @@ export function buildPhaseTools(phase: PhaseDef, sink: PhaseToolSink): { tools: 
         const parsed = InstallPackagesSchema.safeParse(input);
         if (!parsed.success) return { ok: false, text: `Invalid input, correct it and call install_packages again:\n${issues(parsed.error)}` };
         return installPackages(parsed.data);
+      },
+    });
+  }
+  const offerFix = sink.offerFix?.bind(sink);
+  if (offerFix) {
+    tools.push({
+      name: 'offer_fix',
+      description: 'In the chat after review: offer the operator a Send to fix button under your reply, with one line saying what to change. Only when the operator asked for a change, never for a question.',
+      schema: OfferFixSchema,
+      async handler(input) {
+        const parsed = OfferFixSchema.safeParse(input);
+        if (!parsed.success) return { ok: false, text: `Invalid input, correct it and call offer_fix again:\n${issues(parsed.error)}` };
+        return { ok: true, text: await offerFix(parsed.data.change) };
       },
     });
   }

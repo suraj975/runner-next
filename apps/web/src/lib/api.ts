@@ -1,3 +1,4 @@
+import type { Links } from './links';
 import type { ActionName, JobConfig, JobEvent, JobState, Lesson, LessonPhase, McpServer, MessageAttachment, ModelInfo, OperatorCommand, ProviderName, RepoProfile, Skill, SkillPhase, Template } from '@runner-next/core';
 import type { AttentionEntry, NotificationSettings, NotificationsView } from './attention';
 
@@ -13,6 +14,8 @@ export interface JobView {
   worktree: { runner: string; path: string } | null;
   /** When the runner removed a finished job's worktree; its records stay. */
   worktreeRemovedAt: string | null;
+  /** What links in the page are built from (plan 46); GET /jobs/:id only. */
+  links?: Omit<Links, 'branch'>;
 }
 /** GET /jobs extras for the board and the job list: the ticket's title, the tool in use while running, and the diff size. */
 export interface JobCard {
@@ -21,7 +24,7 @@ export interface JobCard {
   diff: { files: number; additions: number; deletions: number } | null;
 }
 export interface StoredEvent { seq: number; event: JobEvent }
-export interface ActivityItem { seq: number; phaseRunId: string | null; kind: 'text' | 'tool_use' | 'tool_result'; payload: Record<string, unknown>; at: string }
+export interface ActivityItem { seq: number; phaseRunId: string | null; kind: 'text' | 'tool_use' | 'tool_result' | 'fix_offer'; payload: Record<string, unknown>; at: string }
 export interface ArtifactMeta { artifactId: string; kind: string; revision: number; sha256: string; createdAt: string }
 export interface SkillsView { phases: SkillPhase[]; effective: Skill[]; library: string[]; runners: Array<{ id: string; name: string; lastSeenAt: string | null }> }
 export interface SkillHistory { revision: number; actor: string; createdAt: string; deleted: boolean }

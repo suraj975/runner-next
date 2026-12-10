@@ -5,7 +5,7 @@ import { ImageThumb } from './ImageThumb';
 import { BrowserCheckCard, type LoadArtifact, type LoadFile } from './BrowserCheckCard';
 import { formatSize } from './Attachments';
 import { buildTranscript, category, describeCall, stepLabel, summarize, type Block, type BrowserCheckRef, type Category, type Stop, type ToolCall, type ToolGroup } from '../lib/transcript';
-import { Markdown } from './Markdown';
+import { LinkedText, Markdown } from './Markdown';
 
 function short(v: unknown, max = 300): string {
   const s = typeof v === 'string' ? v : JSON.stringify(v);
@@ -187,8 +187,34 @@ function MessageFiles({ jobId, files, load }: { jobId: string; files: MessageAtt
   );
 }
 
-function BlockView({ block, loadUpload, loadArtifact, loadFile }: { block: Block; loadUpload: LoadUpload; loadArtifact: LoadArtifact; loadFile: LoadFile }) {
+export interface FixOffer { send: (change: string) => Promise<void>; edit: (change: string) => void }
+
+/** A small Send to fix under the reply that agreed a change, with the line it sends. */
+function FixOfferChip({ change, offer }: { change: string; offer: FixOffer }) {
+  const [busy, setBusy] = useState(false);
+  const send = async () => {
+    setBusy(true);
+    // The page shows a refusal; the chip stays for another try.
+    await offer.send(change).catch(() => {});
+    setBusy(false);
+  };
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <button type="button" disabled={busy} onClick={() => void send()}
+        className="inline-flex h-8 items-center gap-1.5 rounded-full border border-amber-300 bg-amber-50 px-3 text-[13px] font-semibold text-ink-900 hover:bg-amber-100 disabled:opacity-50">
+        <Icon d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.5 2.5-2.4-.6-.6-2.4z" className="size-3.5 text-amber-700" />
+        {busy ? 'Sending…' : 'Send to fix'}
+      </button>
+      <button type="button" onClick={() => offer.edit(change)} className="h-8 rounded-full px-2.5 text-[13px] text-ink-600 hover:bg-ink-100">Edit first</button>
+      <span className="min-w-0 text-xs text-ink-500">Sends: “{change}”</span>
+    </div>
+  );
+}
+
+function BlockView({ block, offer, loadUpload, loadArtifact, loadFile }: { block: Block; offer: FixOffer | null; loadUpload: LoadUpload; loadArtifact: LoadArtifact; loadFile: LoadFile }) {
   switch (block.kind) {
+    case 'fix_offer':
+      return offer ? <FixOfferChip change={block.change} offer={offer} /> : null;
     case 'browser_check':
       return <BrowserCheckCard artifactId={block.artifactId} loadArtifact={loadArtifact} loadFile={loadFile} />;
     case 'phase':
@@ -210,13 +236,13 @@ function BlockView({ block, loadUpload, loadArtifact, loadFile }: { block: Block
             {m.comments.map(c => (
               <li key={c.id}>
                 <span className="font-mono text-ink-500">{c.file}:{c.startLine === c.endLine ? c.startLine : `${c.startLine}-${c.endLine}`}</span>
-                <p className="whitespace-pre-wrap text-ink-900">{c.body}</p>
+                <p className="whitespace-pre-wrap text-ink-900"><LinkedText text={c.body} /></p>
               </li>
             ))}
           </ul>}
           {m.round && <span className="mb-1 inline-block rounded-full bg-brand px-2 text-[11px] font-semibold leading-5 text-on-brand">Round {m.round} · {m.prComments ? `${m.prComments} review comment${m.prComments === 1 ? '' : 's'} from the pull request sent to Fix` : 'Changes sent to Fix'}</span>}
           {m.jobId && m.attachments && <MessageFiles jobId={m.jobId} files={m.attachments} load={loadUpload} />}
-          {m.body && <p className="whitespace-pre-wrap break-words text-sm leading-[22px] text-ink-900">{m.body}</p>}
+          {m.body && <p className="whitespace-pre-wrap break-words text-sm leading-[22px] text-ink-900"><LinkedText text={m.body} /></p>}
           <p className={`mt-1 text-xs ${m.delivered ? 'text-ink-500' : 'text-amber-700'}`}>
             {m.by} · {time(m.at)} · {m.delivered ? 'delivered to the agent' : 'waiting: the agent gets it at its next step, or when the job next runs'}
           </p>
@@ -249,7 +275,7 @@ function BlockView({ block, loadUpload, loadArtifact, loadFile }: { block: Block
  * The live transcript, read like the Claude Code and Codex apps: the agent's prose, the operator's messages as cards, and
  * each run of tool calls folded into one quiet line. It scrolls on its own and follows new output unless the reader scrolled up.
  */
-export function ActivityStream({ items, messages = [], checks = NO_CHECKS, phaseLabel, stoppedBy, work = null, className = 'max-h-[32rem]', loadUpload = uploadObjectUrl,
+export function ActivityStream({ items, messages = [], checks = NO_CHECKS, phaseLabel, stoppedBy, work = null, fixOffer = null, className = 'max-h-[32rem]', loadUpload = uploadObjectUrl,
   loadArtifact = loadArtifactContent, loadFile = fileObjectUrl }: {
   items: ActivityItem[]; messages?: OperatorMessage[]; phaseLabel?: (phaseRunId: string) => string;
   /** Browser checks, each shown as a card where it happened (see browserChecks). */
@@ -262,12 +288,22 @@ export function ActivityStream({ items, messages = [], checks = NO_CHECKS, phase
   stoppedBy?: (phaseRunId: string | null) => Stop | null;
   /** What the agent is doing now (see workState), with the tool in use while a phase runs. */
   work?: { label: string; since: string; tool?: string | null } | null;
+  /** Send to fix for the agent's newest offer (plan 46); null while Send back to fix is not allowed. */
+  fixOffer?: FixOffer | null;
   className?: string;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
   const [unseen, setUnseen] = useState(false);
   const blocks = useMemo(() => buildTranscript(items, messages, phaseLabel, stoppedBy, checks), [items, messages, phaseLabel, stoppedBy, checks]);
+  // Only the newest offer counts, and only until the operator writes again.
+  const live = useMemo(() => {
+    for (let i = blocks.length - 1; i >= 0; i--) {
+      if (blocks[i]!.kind === 'operator') return null;
+      if (blocks[i]!.kind === 'fix_offer') return blocks[i]!.key;
+    }
+    return null;
+  }, [blocks]);
   // Follows new output only while the reader is at the bottom; otherwise a pill says there is more (dembrandt scroll-areas).
   useLayoutEffect(() => {
     const el = scroller.current;
@@ -296,7 +332,7 @@ export function ActivityStream({ items, messages = [], checks = NO_CHECKS, phase
       <div className="mx-auto max-w-[800px]">
         {blocks.length === 0
           ? <p className="py-10 text-center text-sm text-ink-500">No agent activity yet.</p>
-          : <div className="space-y-3.5 py-3">{blocks.map(b => <BlockView key={b.key} block={b} loadUpload={loadUpload} loadArtifact={loadArtifact} loadFile={loadFile} />)}</div>}
+          : <div className="space-y-3.5 py-3">{blocks.map(b => <BlockView key={b.key} block={b} offer={b.key === live ? fixOffer : null} loadUpload={loadUpload} loadArtifact={loadArtifact} loadFile={loadFile} />)}</div>}
         {work && <WorkLine work={work} />}
       </div>
     </div>

@@ -329,3 +329,54 @@ describe('downloading the timeline', () => {
     expect((screen.getByRole('button', { name: 'Download timeline' }) as HTMLButtonElement).disabled).toBe(true);
   });
 });
+
+describe('links in the operator\'s own messages (plan 46)', () => {
+  it('links the tickets and addresses the operator wrote, and nothing without the addresses', async () => {
+    const { LinksContext } = await import('../lib/links');
+    const events = [ev(1, '2026-12-10T10:00:00Z', { type: 'message.queued', messageId: 'm1', body: 'Same as EST-3790? See https://example.com/x.' })];
+    const links = { jira: 'https://acme.atlassian.net', projects: ['EST'], code: null, branch: null };
+    render(<LinksContext.Provider value={links}><ActivityStream items={[]} messages={operatorMessages(events)} /></LinksContext.Provider>);
+    expect(screen.getByRole('link', { name: 'EST-3790' }).getAttribute('href')).toBe('https://acme.atlassian.net/browse/EST-3790');
+    expect(screen.getByRole('link', { name: 'https://example.com/x' })).toBeTruthy();
+    cleanup();
+    render(<ActivityStream items={[]} messages={operatorMessages(events)} />);
+    expect(screen.queryByRole('link', { name: 'EST-3790' })).toBeNull();
+  });
+});
+
+describe('Send to fix under the reply that offers it (plan 46)', () => {
+  const change = 'Right-align totals on phones; rename the column to Refund amount.';
+  const items: ActivityItem[] = [
+    { seq: 1, phaseRunId: null, kind: 'text', payload: { text: 'That is a change to RefundTable.tsx.' }, at: '2026-12-10T10:00:02Z' },
+    { seq: 2, phaseRunId: null, kind: 'fix_offer', payload: { change }, at: '2026-12-10T10:00:03Z' },
+  ];
+  const asked = [ev(1, '2026-12-10T10:00:01Z', { type: 'message.queued', messageId: 'm1', body: 'Right-align them on the phone too' })];
+
+  it('shows the chip with its line; Send to fix sends the line, Edit first hands it to the message box', async () => {
+    const send = vi.fn(async () => {});
+    const edit = vi.fn();
+    render(<ActivityStream items={items} messages={operatorMessages(asked)} fixOffer={{ send, edit }} />);
+    expect(screen.getByText(/Right-align totals on phones/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Edit first' }));
+    expect(edit).toHaveBeenCalledWith(change);
+    fireEvent.click(screen.getByRole('button', { name: 'Send to fix' }));
+    await waitFor(() => expect(send).toHaveBeenCalledWith(change));
+  });
+
+  it('is gone when Send back to fix is not allowed, or once the operator wrote again', () => {
+    render(<ActivityStream items={items} messages={operatorMessages(asked)} fixOffer={null} />);
+    expect(screen.queryByRole('button', { name: 'Send to fix' })).toBeNull();
+    cleanup();
+    const later = [...asked, ev(3, '2026-12-10T10:00:09Z', { type: 'message.queued', messageId: 'm2', body: 'and the header?' })];
+    render(<ActivityStream items={items} messages={operatorMessages(later)} fixOffer={{ send: vi.fn(), edit: vi.fn() }} />);
+    expect(screen.queryByRole('button', { name: 'Send to fix' })).toBeNull();
+  });
+
+  it('only the newest offer has the chip', () => {
+    const two: ActivityItem[] = [...items, { seq: 3, phaseRunId: null, kind: 'fix_offer', payload: { change: 'Only the header.' }, at: '2026-12-10T10:00:05Z' }];
+    render(<ActivityStream items={two} messages={operatorMessages(asked)} fixOffer={{ send: vi.fn(), edit: vi.fn() }} />);
+    expect(screen.getAllByRole('button', { name: 'Send to fix' })).toHaveLength(1);
+    expect(screen.getByText(/Only the header\./)).toBeTruthy();
+    expect(screen.queryByText(/Right-align totals on phones/)).toBeNull();
+  });
+});

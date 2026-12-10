@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, extname, join } from 'node:path';
 import {
-  agentFor, DOMAIN_CHOICES, getPhase, lessonsForPhase, templateFor, modelFor, previousAgentPhase, skillChoices,
+  agentFor, allowedActions, DOMAIN_CHOICES, getPhase, lessonsForPhase, templateFor, modelFor, previousAgentPhase, skillChoices,
   type JobId, type JobState, type McpServer, type MessageAttachment, type PhaseDef, type PhaseRunId, type RepoProfile,
 } from '@runner-next/core';
 import type { AgentEvent, AgentSession, PhaseTool, ProviderAdapter, SessionOptions, ToolDecision } from '@runner-next/providers';
@@ -354,6 +354,7 @@ export async function runAgentPhase(deps: AgentPhaseDeps, a: {
     },
     askOperator: (q, options) => ask(q, options),
     ...(a.install ? { installPackages: a.install } : {}),
+    async offerFix() { return 'offer_fix works only in the chat with the operator after review; nothing was offered. Go on with the phase.'; },
     async requestDomain(host, why) {
       if (domains.includes(host)) return 'already';
       const answer = await ask(`The agent needs to reach ${host}: ${why}`, Object.values(DOMAIN_CHOICES), { host });
@@ -596,6 +597,11 @@ export async function runDiscussionTurn(deps: AgentPhaseDeps, a: {
     async askOperator() { return 'The operator is reading this conversation; put your question in your reply instead.'; },
     // Same tools as the phase, so the phase's session is reused; the operator answers in the chat, not mid-turn.
     async requestDomain(host) { return a.allowedDomains.includes(host) ? 'already' : 'in_reply'; },
+    async offerFix(change) {
+      if (!allowedActions(a.job).includes('sendBackToFix')) return 'Send to fix is not available now: the job is not past review. Describe the change in your reply instead.';
+      await client.activity(a.job.id, a.generation, a.phaseRunId, [{ kind: 'fix_offer', payload: { change } }]);
+      return 'The operator now sees a Send to fix button with this line under your reply. Change nothing now: say in your reply what you will change; Fix does it.';
+    },
     // The same tools as the phase, so the chat keeps the phase's session.
     proposeLesson: p => client.proposeLesson(a.job.id, a.generation, p),
   };

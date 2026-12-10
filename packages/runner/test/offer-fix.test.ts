@@ -1,0 +1,79 @@
+import { describe, it, expect } from 'vitest';
+import { join } from 'node:path';
+import { getPhase, getTemplate, type JobState, type PhaseRunId } from '@runner-next/core';
+import { FakeAdapter, type FakeStep } from '@runner-next/providers';
+import { runAgentPhase, runDiscussionTurn, type AgentPhaseDeps } from '../src/agent-phase.js';
+import { buildSystemPrompt, type PhaseContext } from '../src/prompts.js';
+import { FakeClient, jobs, profile } from './fakes.js';
+import { tempDir } from './gitutil.js';
+import { loadSkills, BUNDLED_SKILLS_DIR } from '../src/skills.js';
+
+const std = getTemplate('standard');
+const offer: FakeStep = { tool: 'offer_fix', input: { change: 'Right-align totals on phones; rename the column to Refund amount.' } };
+
+function chat(job: JobState, steps: FakeStep[]) {
+  const client = new FakeClient(job);
+  const texts: string[] = [];
+  const adapter = new FakeAdapter((_o, received) => received.length === 1 ? steps : []);
+  const start = adapter.start.bind(adapter);
+  adapter.start = async opts => start({ ...opts, tools: opts.tools.map(t => t.name !== 'offer_fix' ? t : { ...t, handler: async (i: unknown) => { const r = await t.handler(i); texts.push(r.text); return r; } }) });
+  const deps: AgentPhaseDeps = { client: client.asClient(), adapter, pollMs: 5, sessions: new Map(), dataDir: '/data/runner', allowApiKey: false, skills: loadSkills([BUNDLED_SKILLS_DIR]) };
+  const run = () => runDiscussionTurn(deps, { job: client.job, generation: 1, phaseRunId: null, profile, allowedDomains: [], worktree: join(tempDir('rn-job-'), 'worktree'), messages: [{ messageId: 'm1', body: 'Right-align them on the phone too' }], builderSessionId: null });
+  const offers = () => client.activityBatches.flat().filter(i => i.kind === 'fix_offer').map(i => i.payload);
+  return { client, adapter, texts, run, offers };
+}
+
+describe('Send to fix offered from the chat (plan 46)', () => {
+  it('at the push approval, an offer is recorded with its line for the chat to show', async () => {
+    const c = chat(jobs.pushGate(), [offer]);
+    await c.run();
+    expect(c.offers()).toEqual([{ change: 'Right-align totals on phones; rename the column to Refund amount.' }]);
+    expect(c.texts[0]).toMatch(/Send to fix/);
+  });
+
+  it('a reply that offers nothing records nothing', async () => {
+    const c = chat(jobs.pushGate(), [{ text: 'On phones the cells are stacked.' }]);
+    await c.run();
+    expect(c.offers()).toEqual([]);
+  });
+
+  it('where Send back to fix is not allowed, nothing is offered and the agent is told why', async () => {
+    const c = chat(jobs.analysisRunning(), [offer]);
+    await c.run();
+    expect(c.offers()).toEqual([]);
+    expect(c.texts[0]).toMatch(/not available now/);
+  });
+
+  it('a phase has the same tool, so its session carries on into the chat, and it offers nothing there', async () => {
+    const client = new FakeClient(jobs.analysisRunning());
+    const texts: string[] = [];
+    const adapter = new FakeAdapter((_o, received) => received.length === 1 ? [offer, { tool: 'submit_plan', input: { summary: 's', steps: [{ title: 't', detail: 'd', files: ['a.ts'] }], risks: [], readiness: 'ready' } }] : []);
+    const start = adapter.start.bind(adapter);
+    adapter.start = async opts => start({ ...opts, tools: opts.tools.map(t => t.name !== 'offer_fix' ? t : { ...t, handler: async (i: unknown) => { const r = await t.handler(i); texts.push(r.text); return r; } }) });
+    const deps: AgentPhaseDeps = { client: client.asClient(), adapter, pollMs: 5, sessions: new Map(), dataDir: '/data/runner', allowApiKey: false, skills: loadSkills([BUNDLED_SKILLS_DIR]) };
+    const ctx: PhaseContext = { job: client.job, phase: getPhase(std, 'analysis'), attemptNo: 1, repoName: 'app', ticket: 't', plan: null, verification: null, review: null, feedbackKind: null, diff: null, changedFiles: [] };
+    await runAgentPhase(deps, { job: client.job, generation: 1, phaseRunId: client.job.currentPhaseRunId as PhaseRunId, phase: getPhase(std, 'analysis'), allowedDomains: [], profile, worktree: join(tempDir('rn-job-'), 'worktree'), ctx, builderSessionId: null });
+    expect(adapter.sessions[0]!.opts.tools.map(t => t.name)).toContain('offer_fix');
+    expect(texts[0]).toMatch(/only in the chat/);
+    expect(client.activityBatches.flat().filter(i => i.kind === 'fix_offer')).toEqual([]);
+  });
+
+  it('refuses an empty or very long line', async () => {
+    const long = chat(jobs.pushGate(), [{ tool: 'offer_fix', input: { change: 'x'.repeat(301) } }]);
+    await long.run();
+    expect(long.offers()).toEqual([]);
+    expect(long.texts[0]).toMatch(/^Invalid input/);
+  });
+
+  it('the system prompt says when to offer it', () => {
+    const ctx: PhaseContext = { job: jobs.pushGate(), phase: getPhase(std, 'review'), attemptNo: 1, repoName: 'app', ticket: 't', plan: null, verification: null, review: null, feedbackKind: null, diff: null, changedFiles: [] };
+    expect(buildSystemPrompt(ctx)).toMatch(/offer_fix.*only when the operator asks for a change.*never for a question/s);
+  });
+});
+
+describe('diagrams (plan 47)', () => {
+  it('the system prompt says when to draw a Mermaid diagram', () => {
+    const ctx: PhaseContext = { job: jobs.pushGate(), phase: getPhase(std, 'review'), attemptNo: 1, repoName: 'app', ticket: 't', plan: null, verification: null, review: null, feedbackKind: null, diff: null, changedFiles: [] };
+    expect(buildSystemPrompt(ctx)).toMatch(/asks for the flow.*```mermaid.*Never for a short answer/s);
+  });
+});

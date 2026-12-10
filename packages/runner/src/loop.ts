@@ -18,6 +18,7 @@ import type { Skill } from './skills.js';
 import { attachmentsDir, ensureAttachments, fetchMessageFiles, savedAttachments, type DownloadOutcome } from './attachments.js';
 import { designImages } from './design-check.js';
 import { runInstall } from './install-packages.js';
+import { repoWebOf } from './code-hosts.js';
 import { buildHandoff } from './handoff.js';
 import { CLEANUP_EVERY_MS, cleanupWorktrees, everyInterval } from './cleanup.js';
 import { browserMcpServer } from './browser-mcp.js';
@@ -821,11 +822,12 @@ export async function runLoop(deps: RunnerDeps, signal: AbortSignal): Promise<vo
   let greeted = false;
   let models: Record<string, ModelInfo[]> | null = null;
   let envNames: string[] = [];
+  const repoWebs: Record<string, { provider: 'github' | 'azure-devops'; web: string }> = {};
   const hello = async () => {
     if (greeted) return;
     models ??= await listModels(deps.adapters, log);
     const agents = await agentStatus(deps.adapters, state.network);
-    greeted = await client.hello({ name: cfg.name, repoIds: cfg.repoIds, capabilities: [], toolchain: {}, skills: [...deps.skills.values()], dataDir: cfg.dataDir, models, agents, envNames })
+    greeted = await client.hello({ name: cfg.name, repoIds: cfg.repoIds, capabilities: [], toolchain: {}, skills: [...deps.skills.values()], dataDir: cfg.dataDir, models, agents, envNames, repoWeb: repoWebs })
       .then(() => true, e => { log(`hello failed: ${e instanceof Error ? e.message : String(e)}`); return false; });
   };
   const cleanup = everyInterval(async () => {
@@ -863,6 +865,11 @@ export async function runLoop(deps: RunnerDeps, signal: AbortSignal): Promise<vo
     if (claimed && !drives.has(claimed.job.id)) {
       const id = claimed.job.id;
       log(`claimed ${claimed.job.ticketKey} (${id}) at ${claimed.job.status}/${claimed.job.phase}, generation ${claimed.generation}`);
+      if (!repoWebs[claimed.repo.id]) {
+        // The job page links commits, pull requests and the branch to the repo's page; the next hello tells it where that is.
+        const web = await repoWebOf(claimed.repo.profile).catch(() => null);
+        if (web) { repoWebs[claimed.repo.id] = web; greeted = false; }
+      }
       drives.set(id, driveJob(deps, claimed, signal, state).catch(e => log(`job ${id}: ${String(e)}`)).finally(() => drives.delete(id)));
       continue;
     }

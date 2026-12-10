@@ -174,6 +174,10 @@ export function buildSystemPrompt(ctx: PhaseContext): string {
     'Your commands reach only the sites the operator allowed. If one fails because a site cannot be reached (a download, a package lookup, git clone), '
     + 'or the ticket links to a page the work needs, call `request_domain` with its host instead of working around it.',
     'The operator may send you messages while you work; follow them.',
+    'When the operator asks for the flow, or steps across screens, services or API calls are clearer as a picture, add a diagram in a ```mermaid block '
+    + '(at most about 15 boxes, labels in plain words); the page draws it. Never for a short answer.',
+    'In the chat after review, when the operator asks for a change and you agree what to change, call `offer_fix` with one line saying it: '
+    + 'only when the operator asks for a change, never for a question. The operator then sends it to Fix with one click.',
     ...(ctx.job.config.autoApprovePlan ? [
       'Autopilot: the operator is away and a ready plan is approved without them. Do not call `ask_operator` unless continuing would be unsafe; '
       + 'decide from the code and the ticket and record each choice in the plan or the report. If a decision truly needs product or operator '

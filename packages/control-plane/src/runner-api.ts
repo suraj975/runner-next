@@ -56,6 +56,8 @@ const Hello = z.object({
   }).strict()).optional(),
   /** The variable names the added MCP servers use that this runner has in its environment; names only. */
   envNames: z.array(z.string().regex(ENV_NAME)).max(1000).optional(),
+  /** Each repo's page on its code host, for links on the job page (plan 46). */
+  repoWeb: z.record(z.string(), z.object({ provider: z.enum(['github', 'azure-devops']), web: z.string().max(500).regex(/^https:\/\/[^\s"'<>]+$/) }).strict()).optional(),
 }).strict();
 
 const Report = z.object({
@@ -67,7 +69,7 @@ const Report = z.object({
 const Activity = z.object({
   generation: z.number().int().positive(),
   phaseRunId: PhaseRun.nullable(),
-  items: z.array(z.object({ kind: z.enum(['text', 'tool_use', 'tool_result']), payload: z.unknown() }).strict()).max(100),
+  items: z.array(z.object({ kind: z.enum(['text', 'tool_use', 'tool_result', 'fix_offer']), payload: z.unknown() }).strict()).max(100),
 }).strict();
 
 type Params = { Params: { id: string } };

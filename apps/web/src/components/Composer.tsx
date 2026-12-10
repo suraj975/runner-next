@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { MESSAGE_ATTACHMENT_LIMITS } from '@runner-next/core';
 import { Tooltip, TooltipContent, TooltipTrigger } from './shadcn/tooltip';
 import { AttachButton, AttachmentChips, useAttachments } from './Attachments';
@@ -19,8 +19,10 @@ type Sender = (body: string, attachmentIds?: string[]) => Promise<void>;
  * uploaded first, then the command names them; when anything fails the text and the files stay.
  * The mic types speech in at the cursor; sending stops it.
  */
-export function Composer({ canSend, onSend, onSendBackToFix, onContinue, answersOnly = false, upload, fixed, status, pills, modelPill }: {
+export function Composer({ canSend, onSend, onSendBackToFix, onContinue, answersOnly = false, upload, fixed, status, pills, modelPill, draft }: {
   canSend: boolean; onSend: Sender; onSendBackToFix?: Sender; onContinue?: Sender; answersOnly?: boolean;
+  /** Text to put in the box, such as an offered fix to edit first; a new `n` puts it in again. */
+  draft?: { text: string; n: number };
   upload?: (file: File) => Promise<string>;
   fixed: boolean; status: string; pills: string[]; modelPill?: ReactNode;
 }) {
@@ -30,6 +32,12 @@ export function Composer({ canSend, onSend, onSendBackToFix, onContinue, answers
   const speech = useDictation(box, body, setBody);
   const att = useAttachments({ limit: MESSAGE_ATTACHMENT_LIMITS.perMessage, tooMany: `at most ${MESSAGE_ATTACHMENT_LIMITS.perMessage} files can go with one message`, upload });
   const { files, problem } = att;
+  useEffect(() => {
+    if (!draft) return;
+    setBody(draft.text);
+    box.current?.focus();
+    // Only a new draft fills the box; the text itself changes as the operator edits it.
+  }, [draft?.n]);
 
   const toFix = onSendBackToFix ?? onContinue;
   const askMode = toFix !== undefined || answersOnly;

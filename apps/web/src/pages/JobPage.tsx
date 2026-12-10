@@ -13,7 +13,8 @@ import { streamJob } from '../lib/sse';
 import { TITLES } from '../lib/board';
 import { useMedia } from '../lib/media';
 import { ActionBar, ProofLine } from '../components/ActionBar';
-import { ActivityStream, browserChecks, DownloadTimeline, operatorMessages, Timeline } from '../components/Activity';
+import { branchHref, LinksContext, ticketHref, type Links } from '../lib/links';
+import { type FixOffer, ActivityStream, browserChecks, DownloadTimeline, operatorMessages, Timeline } from '../components/Activity';
 import { PlanView } from '../components/PlanView';
 import { TerminalPanel } from '../components/TerminalPanel';
 import { ChangesView, type ChangeSet, type CommentsProps } from '../components/ChangesView';
@@ -51,6 +52,7 @@ type Tab = 'activity' | 'plan' | 'changes' | 'evidence' | 'comments' | 'ticket' 
 export function JobPage({ id }: { id: string }) {
   const models = useModels();
   const [view, setView] = useState<JobView | null>(null);
+  const [draft, setDraft] = useState<{ text: string; n: number } | undefined>(undefined);
   const [events, setEvents] = useState<StoredEvent[]>([]);
   const [activity, setActivity] = useState<ActivityItem[]>([]);
   const [plan, setPlan] = useState<{ content: string; revision: number } | null>(null);
@@ -348,8 +350,11 @@ export function JobPage({ id }: { id: string }) {
     onDelete: commentId => commentAction(() => api.deleteComment(id, commentId))(),
     onSend: (commentIds, note) => commentAction(async () => { await api.command(id, { type: 'sendBackToFix', body: note, commentIds }); await refresh(); })(),
   };
+  const fixOffer: FixOffer | null = can('sendBackToFix')
+    ? { send: change => commandOrThrow({ type: 'sendBackToFix', body: change }), edit: text => setDraft(d => ({ text, n: (d?.n ?? 0) + 1 })) }
+    : null;
   const composer = (fixed: boolean) => (
-    <Composer canSend={can('message')} onSend={(body, attachmentIds) => commandOrThrow({ type: 'message', body, ...(attachmentIds ? { attachmentIds } : {}) })}
+    <Composer draft={draft} canSend={can('message')} onSend={(body, attachmentIds) => commandOrThrow({ type: 'message', body, ...(attachmentIds ? { attachmentIds } : {}) })}
       fixed={fixed} status={status} modelPill={modelPill} upload={uploadForChat} answersOnly={ended}
       onSendBackToFix={can('sendBackToFix') ? (body, attachmentIds) => commandOrThrow({ type: 'sendBackToFix', body, ...(attachmentIds ? { attachmentIds } : {}) }) : undefined}
       onContinue={can('continueJob') ? (body, attachmentIds) => commandOrThrow({ type: 'continueJob', body, ...(attachmentIds ? { attachmentIds } : {}) }) : undefined}
@@ -435,8 +440,10 @@ export function JobPage({ id }: { id: string }) {
     <div key={k} role="tabpanel" aria-label={tabs.find(t => t.id === k)!.label} hidden={current !== k} className={wide ? 'p-4' : 'py-4'}>{panels[k]}</div>
   ));
 
+  const links: Links | null = view.links ? { ...view.links, branch: job.branch } : null;
   if (wide) {
     return (
+      <LinksContext.Provider value={links}>
       <div className="flex h-[calc(100dvh-3.5rem)]">
         {xl && (
           <JobSidebar jobs={jobs} cards={cards} currentId={job.id} />
@@ -452,7 +459,7 @@ export function JobPage({ id }: { id: string }) {
                   {attention}
                 </div>
               </div>
-              <ActivityStream items={activity} messages={messages} checks={checks} phaseLabel={phaseLabel} stoppedBy={stoppedBy} work={work} className="min-h-0 flex-1 px-6" />
+              <ActivityStream items={activity} messages={messages} checks={checks} phaseLabel={phaseLabel} stoppedBy={stoppedBy} work={work} fixOffer={fixOffer} className="min-h-0 flex-1 px-6" />
               {composer(false)}
             </main>
           </ResizablePanel>
@@ -469,6 +476,7 @@ export function JobPage({ id }: { id: string }) {
           </ResizablePanel>
         </ResizablePanelGroup>
       </div>
+      </LinksContext.Provider>
     );
   }
 
@@ -476,13 +484,14 @@ export function JobPage({ id }: { id: string }) {
   const bottomTabs = tabs.filter(t => ['activity', 'plan', 'changes', 'evidence'].includes(t.id));
   const inDrawer = ['comments', 'terminal', 'config', 'timeline'].includes(current);
   return (
+    <LinksContext.Provider value={links}>
     <div className="pb-[calc(8rem+env(safe-area-inset-bottom))]">
       <header className="sticky top-0 z-20 flex h-14 items-center gap-1 border-b border-ink-200 bg-white/95 px-1 backdrop-blur">
         <a href="#/" aria-label="Back to jobs" className="flex size-11 items-center justify-center text-ink-900"><Icon d="M15 6l-6 6 6 6" /></a>
         <div className="min-w-0 flex-1">
           <p className="truncate text-[15px] font-semibold text-ink-900">{title}</p>
           <p className="flex items-center gap-2 truncate text-xs text-ink-500">
-            <span className="font-mono">{job.ticketKey}</span><Diff diff={card.diff} /><span className={connected ? 'text-emerald-700' : ''}>{connected ? '● live' : '○ reconnecting'}</span>
+            <TicketKey links={links} ticketKey={job.ticketKey} /><Diff diff={card.diff} /><span className={connected ? 'text-emerald-700' : ''}>{connected ? '● live' : '○ reconnecting'}</span>
           </p>
         </div>
         <button aria-label="More" onClick={() => setSheet('more')} className="flex size-11 items-center justify-center text-ink-900"><Icon d="M5 12h.01M12 12h.01M19 12h.01" /></button>
@@ -505,7 +514,7 @@ export function JobPage({ id }: { id: string }) {
       </div>
       <div className="px-4">
         <div hidden={current !== 'activity'}>
-          <ActivityStream items={activity} messages={messages} checks={checks} phaseLabel={phaseLabel} stoppedBy={stoppedBy} work={work} className="" />
+          <ActivityStream items={activity} messages={messages} checks={checks} phaseLabel={phaseLabel} stoppedBy={stoppedBy} work={work} fixOffer={fixOffer} className="" />
           {current === 'activity' && composer(true)}
         </div>
         {panelArea}
@@ -569,6 +578,7 @@ export function JobPage({ id }: { id: string }) {
         </Sheet>
       )}
     </div>
+    </LinksContext.Provider>
   );
 }
 
@@ -767,6 +777,17 @@ export function PhaseStepper({ job }: { job: JobState }) {
   );
 }
 
+/** The ticket key, a link to the ticket when Jira is connected. */
+function TicketKey({ links, ticketKey }: { links: Links | null; ticketKey: string }) {
+  const href = links && ticketHref(links, ticketKey);
+  return href ? <a href={href} target="_blank" rel="noreferrer" className="font-mono text-brand-text hover:underline">{ticketKey} ↗</a> : <span className="font-mono">{ticketKey}</span>;
+}
+
+function Branch({ links, branch }: { links: Links | null; branch: string }) {
+  const href = links && branchHref(links);
+  return href ? <a href={href} target="_blank" rel="noreferrer" className="max-w-full truncate font-mono text-brand-text hover:underline">{branch} ↗</a> : <span className="max-w-full truncate font-mono">{branch}</span>;
+}
+
 function JobHeader({ view, title, card, connected, editor, onEditor }: { view: JobView; title: string; card: JobCard; connected: boolean; editor: Editor; onEditor: (e: Editor) => void }) {
   const { job } = view;
   return (
@@ -778,8 +799,8 @@ function JobHeader({ view, title, card, connected, editor, onEditor }: { view: J
       </div>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-ink-500">
         <span className={`flex items-center gap-1.5 ${connected ? 'text-emerald-700' : 'text-ink-500'}`}><span className={`size-1.5 rounded-full ${connected ? 'bg-emerald-500' : 'bg-ink-400'}`} />{connected ? 'Live' : 'Reconnecting'}</span>
-        <span className="font-mono">{job.ticketKey}</span>
-        {job.branch && <span className="max-w-full truncate font-mono">{job.branch}</span>}
+        <TicketKey links={view.links ? { ...view.links, branch: job.branch } : null} ticketKey={job.ticketKey} />
+        {job.branch && <Branch links={view.links ? { ...view.links, branch: job.branch } : null} branch={job.branch} />}
         {card.diff && <span>{card.diff.files} file{card.diff.files === 1 ? '' : 's'} <Diff diff={card.diff} /></span>}
         {job.prUrl && <a className="text-brand-text hover:underline" href={job.prUrl}>Pull request ↗</a>}
         {view.worktree && <EditorButton worktree={view.worktree} editor={editor} onEditor={onEditor} />}

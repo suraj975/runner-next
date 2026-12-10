@@ -42,7 +42,7 @@ export interface Inbox {
 
 export interface LatestArtifact { artifactId: string; revision: number; content: string; seq: number }
 
-export type ActivityItem = { kind: 'text' | 'tool_use' | 'tool_result'; payload: unknown };
+export type ActivityItem = { kind: 'text' | 'tool_use' | 'tool_result' | 'fix_offer'; payload: unknown };
 
 export class ControlPlaneClient {
   private readonly base: string;
@@ -67,7 +67,7 @@ export class ControlPlaneClient {
     return { status: res.status, body: parsed as T };
   }
 
-  async hello(body: { name: string; repoIds: string[]; capabilities: string[]; toolchain: Record<string, string>; skills?: Skill[]; dataDir?: string; models?: Record<string, ModelInfo[]>; agents?: Record<string, { signedIn: boolean; detail: string; network?: { ok: boolean; detail: string } }>; envNames?: string[] }): Promise<{ runnerId: string }> {
+  async hello(body: { name: string; repoIds: string[]; capabilities: string[]; toolchain: Record<string, string>; skills?: Skill[]; dataDir?: string; models?: Record<string, ModelInfo[]>; agents?: Record<string, { signedIn: boolean; detail: string; network?: { ok: boolean; detail: string } }>; envNames?: string[]; repoWeb?: Record<string, { provider: 'github' | 'azure-devops'; web: string }> }): Promise<{ runnerId: string }> {
     return (await this.call<{ runnerId: string }>('POST', '/runner/hello', body)).body;
   }
 
