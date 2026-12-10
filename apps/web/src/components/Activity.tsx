@@ -339,6 +339,33 @@ function describe(e: StoredEvent['event']): string {
   return Object.keys(rest).length ? short(rest, 160) : '';
 }
 
+/** Saves the job's event log as <ticket>-timeline.json, oldest first, each event with the line the Timeline shows. */
+export function DownloadTimeline({ ticketKey, events }: { ticketKey: string; events: StoredEvent[] }) {
+  const download = () => {
+    const file = {
+      ticketKey,
+      exportedAt: new Date().toISOString(),
+      events: [...events].sort((a, b) => a.seq - b.seq).map(({ seq, event }) => ({
+        seq, at: event.at, type: event.type, actor: `${event.actor.kind}:${event.actor.id}`, summary: describe(event), event,
+      })),
+    };
+    const url = URL.createObjectURL(new Blob([JSON.stringify(file, null, 2)], { type: 'application/json' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${ticketKey}-timeline.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => revoke(url), 10_000);
+  };
+  return (
+    <button type="button" disabled={events.length === 0} onClick={download}
+      className="inline-flex items-center gap-1 text-[13px] font-medium text-brand-text hover:underline disabled:opacity-50 disabled:no-underline">
+      <Icon d="M12 4v11M7 10l5 5 5-5M5 20h14" />Download timeline
+    </button>
+  );
+}
+
 /** The event log: every state change with who made it. */
 export function Timeline({ events }: { events: StoredEvent[] }) {
   return (

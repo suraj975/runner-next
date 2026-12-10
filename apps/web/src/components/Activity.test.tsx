@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { render, screen, cleanup, fireEvent, waitFor, within } from '@testing-library/react';
-import { ActivityStream, Timeline, browserChecks, operatorMessages } from './Activity';
+import { ActivityStream, DownloadTimeline, Timeline, browserChecks, operatorMessages } from './Activity';
 import type { StoredEvent, ActivityItem } from '../lib/api';
 
 afterEach(cleanup);
@@ -297,5 +297,35 @@ describe('browser check results in the activity', () => {
     expect(card.textContent).toMatch(/Browser check: 0 of 2 passed/);
     expect(card.textContent).toMatch(/2 not checked · Local · Claude in Chrome/);
     expect(screen.queryByText(/could not reach the app/)).toBeNull();
+  });
+});
+
+describe('downloading the timeline', () => {
+  it('saves every event as <ticket>-timeline.json, oldest first, with the summary the tab shows', async () => {
+    const events = [
+      ev(2, '2026-11-26T09:00:01Z', { type: 'pull_request.checked', state: 'open', actor: { kind: 'runner', id: 'mac' } }),
+      ev(1, '2026-11-26T09:00:00Z', { type: 'job.continued', body: 'Rename the button to Save', round: 2 }),
+    ];
+    let blob: Blob | undefined;
+    URL.createObjectURL = vi.fn((b: Blob) => { blob = b; return 'blob:timeline'; });
+    URL.revokeObjectURL = vi.fn();
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      expect(this.download).toBe('SHOP-1-timeline.json');
+      expect(this.href).toBe('blob:timeline');
+    });
+    render(<DownloadTimeline ticketKey="SHOP-1" events={events} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Download timeline' }));
+    expect(click).toHaveBeenCalledOnce();
+    const file = JSON.parse(await new Promise<string>(done => { const r = new FileReader(); r.onload = () => done(r.result as string); r.readAsText(blob!); }));
+    expect(file.ticketKey).toBe('SHOP-1');
+    expect(file.events.map((e: { seq: number }) => e.seq)).toEqual([1, 2]);
+    expect(file.events[1]).toMatchObject({ seq: 2, at: '2026-11-26T09:00:01Z', type: 'pull_request.checked', actor: 'runner:mac', summary: 'the pull request is open' });
+    expect(file.events[1].event.state).toBe('open');
+    click.mockRestore();
+  });
+
+  it('is disabled while there are no events', () => {
+    render(<DownloadTimeline ticketKey="SHOP-1" events={[]} />);
+    expect((screen.getByRole('button', { name: 'Download timeline' }) as HTMLButtonElement).disabled).toBe(true);
   });
 });
