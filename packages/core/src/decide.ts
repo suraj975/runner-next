@@ -1,7 +1,7 @@
 import { JobEventSchema, LEGACY_PREVIEW_APP, type Actor, type JobEvent, type JobEventBody } from './events.js';
 import { RUNNER_REPORT_EVENTS, type LeaseView, type OperatorCommand, type RunnerCommand } from './commands.js';
 import { JobConfigSchema, TERMINAL, type JobState } from './schemas.js';
-import { getTemplate, nextStep, phaseIndex, templateFor, type Template } from './templates.js';
+import { getTemplate, nextStep, phaseIndex, previousAgentPhase, templateFor, type Template } from './templates.js';
 import { awaitsOperatorCheck, gateSubject, reduce } from './reducer.js';
 import type { JobId, PhaseRunId } from './ids.js';
 import type { BrowserCheckPolicy } from './repo-profile.js';
@@ -102,6 +102,15 @@ export function decide(state: JobState | null, command: OperatorCommand, ctx: De
       const p = template.phases.find(x => x.id === command.toPhase);
       if (!p || p.kind === 'gate') throw new CommandError('unknown_phase', `${command.toPhase} is not a phase of template ${template.id}`);
       return [ev({ type: 'job.rewound', toPhase: command.toPhase, worktree: command.worktree })];
+    }
+    case 'updatePlan': {
+      if (!canSendBackToFix(state) || !hasPlanToUpdate(template)) {
+        throw new CommandError('not_allowed_in_status', 'the plan can be updated only at the push approval, or when the job stopped after implementation, in a job with a plan');
+      }
+      return [
+        ev({ type: 'job.plan_update_requested', body: command.body, then: command.then }),
+        ev({ type: 'message.queued', messageId: command.messageId, body: command.body }),
+      ];
     }
     case 'sendBackToFix': {
       if (!canSendBackToFix(state) || !template.phases.some(p => p.id === 'implementation')) {
@@ -232,6 +241,11 @@ export function jobRound(state: Pick<JobState, 'followUps'>): number {
   return state.followUps.length + 1;
 }
 
+/** The template plans before it builds, so a plan update has an analysis to go back to. */
+export function hasPlanToUpdate(t: Template): boolean {
+  return t.phases.some(p => p.id === 'plan') && previousAgentPhase(t, 'plan') !== null;
+}
+
 /** After review there is a commit to change: at the push approval, or stopped needing the operator with a commit. */
 export function canSendBackToFix(state: JobState): boolean {
   return (state.status === 'waiting' && state.gate === 'push_gate') || (state.status === 'needs_input' && state.headCommit !== null);
@@ -242,7 +256,7 @@ export const PREVIEWABLE: JobState['status'][] = ['waiting', 'needs_input', 'pau
 
 /** A terminal takes over the session only when no phase is running it. */
 export const ATTACHABLE: JobState['status'][] = ['waiting', 'needs_input', 'paused'];
-const WAIT_FOR_DETACH = new Set(['resume', 'decideGate', 'retry', 'rewind', 'sendBackToFix', 'answer', 'revisePlan', 'skipUiCheck']);
+const WAIT_FOR_DETACH = new Set(['resume', 'decideGate', 'retry', 'rewind', 'sendBackToFix', 'updatePlan', 'answer', 'revisePlan', 'skipUiCheck']);
 
 const anyAppReady = (state: JobState): boolean => Object.values(state.previews).some(p => p.status === 'ready');
 
@@ -322,9 +336,11 @@ export function decideRunner(state: JobState, lease: LeaseView | null, command: 
     }
     out.push(event);
     s = reduce(s, event);
-    if (event.type === 'phase.succeeded' && s.config.autoApprovePlan && s.status === 'waiting' && s.gate === 'plan' && s.planReadiness === 'ready') {
-      const approval = makeEvent(state.id, { now: ctx.now, actor: { kind: 'system', id: 'autopilot' } },
-        { type: 'gate.decided', gate: 'plan', decision: 'approve', subject: gateSubject(s)!, note: 'autopilot' });
+    const planUpdateFix = s.planUpdate?.then === 'fix';
+    if (event.type === 'phase.succeeded' && (s.config.autoApprovePlan || planUpdateFix) && s.status === 'waiting' && s.gate === 'plan' && s.planReadiness === 'ready') {
+      const by = planUpdateFix ? { id: 'plan_update', note: 'no blockers' } : { id: 'autopilot', note: 'autopilot' };
+      const approval = makeEvent(state.id, { now: ctx.now, actor: { kind: 'system', id: by.id } },
+        { type: 'gate.decided', gate: 'plan', decision: 'approve', subject: gateSubject(s)!, note: by.note });
       out.push(approval);
       s = reduce(s, approval);
     }

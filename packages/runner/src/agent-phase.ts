@@ -597,10 +597,13 @@ export async function runDiscussionTurn(deps: AgentPhaseDeps, a: {
     async askOperator() { return 'The operator is reading this conversation; put your question in your reply instead.'; },
     // Same tools as the phase, so the phase's session is reused; the operator answers in the chat, not mid-turn.
     async requestDomain(host) { return a.allowedDomains.includes(host) ? 'already' : 'in_reply'; },
-    async offerFix(change) {
-      if (!allowedActions(a.job).includes('sendBackToFix')) return 'Send to fix is not available now: the job is not past review. Describe the change in your reply instead.';
-      await client.activity(a.job.id, a.generation, a.phaseRunId, [{ kind: 'fix_offer', payload: { change } }]);
-      return 'The operator now sees a Send to fix button with this line under your reply. Change nothing now: say in your reply what you will change; Fix does it.';
+    async offerFix(change, kind) {
+      if (kind === 'plan' && !allowedActions(a.job).includes('updatePlan')) return 'Update the plan is not available now: the job is not past review or has no plan. Describe what was missed in your reply instead.';
+      if (kind === 'fix' && !allowedActions(a.job).includes('sendBackToFix')) return 'Send to fix is not available now: the job is not past review. Describe the change in your reply instead.';
+      await client.activity(a.job.id, a.generation, a.phaseRunId, [{ kind: 'fix_offer', payload: { change, kind } }]);
+      return kind === 'plan'
+        ? 'The operator now sees Update the plan and Update the plan and fix with this line under your reply. Change nothing now: say in your reply what the plan will add; the analysis adds it.'
+        : 'The operator now sees a Send to fix button with this line under your reply. Change nothing now: say in your reply what you will change; Fix does it.';
     },
     // The same tools as the phase, so the chat keeps the phase's session.
     proposeLesson: p => client.proposeLesson(a.job.id, a.generation, p),

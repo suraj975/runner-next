@@ -109,10 +109,12 @@ export function decisionAnswers(decisions: Decision[], answers: string[]): strin
  * The plan, leading with the answer (plan 13 revision 5): what it does and how big it is, the criteria as the review
  * judged them, one line per step until opened, and, for a new revision, what changed.
  */
-export function PlanView({ content, revision, approved, canRevise, onRevise, onAnswer, review, previous, onOpenFile }: {
+export function PlanView({ content, revision, approved, approvedBy, canRevise, onRevise, onAnswer, review, previous, onOpenFile }: {
   content: string;
   revision: number;
   approved: boolean;
+  /** `no_blockers`: approved without the operator, after Update the plan and fix (plan 48). */
+  approvedBy?: 'no_blockers';
   canRevise: boolean;
   onRevise: (content: string) => Promise<void>;
   /** Sends a message to the agent; given when the job can take one. */
@@ -130,7 +132,7 @@ export function PlanView({ content, revision, approved, canRevise, onRevise, onA
   const plan = parse(content);
   const before = previous ? parse(previous) : null;
   const changes = plan && before ? planDiff(before, plan) : [];
-  const [view, setView] = useState<'changes' | 'all'>(changes.length && !approved ? 'changes' : 'all');
+  const [view, setView] = useState<'changes' | 'all'>(changes.length && (!approved || approvedBy) ? 'changes' : 'all');
 
   if (editing && plan && planProblems(content) === null) {
     return <PlanEditor content={content} revision={revision} onCancel={() => setEditing(false)} onSave={async c => { await onRevise(c); setEditing(false); }} />;
@@ -152,7 +154,7 @@ export function PlanView({ content, revision, approved, canRevise, onRevise, onA
       <div className="flex flex-wrap items-center gap-2">
         <span className="rounded-full border border-ink-200 px-2 py-px text-xs text-ink-600">Revision {revision}</span>
         <span className={`rounded-full border px-2 py-px text-xs font-medium ${approved ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-amber-200 bg-amber-50 text-amber-700'}`}>
-          {approved ? 'Approved' : 'Not approved yet'}
+          {approved ? (approvedBy ? 'Approved automatically · no blockers' : 'Approved') : 'Not approved yet'}
         </span>
         {plan && <span className="text-xs text-ink-500">Readiness: {plan.readiness.replace('_', ' ')}</span>}
         {canRevise && <Button tone="ghost" className="ml-auto h-7 px-2" onClick={() => { setDraft(content); setEditing(true); }}>Edit</Button>}

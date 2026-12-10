@@ -51,7 +51,7 @@ function EnvironmentsTable({ profile }: { profile: Repo['profile'] }) {
 
 const PIPELINES: Record<string, string> = { standard: 'Standard', quick: 'Quick', 'standard-ui': 'Standard with a browser check' };
 const pipelineName = (id: string) => PIPELINES[id] ?? id;
-const BROWSER_CHECK_DEFAULTS: RepoProfile['browserCheck'] = { tool: 'playwright', onFail: 'report', maxFixRounds: 2 };
+const BROWSER_CHECK_DEFAULTS: RepoProfile['browserCheck'] = { tool: 'playwright', onFail: 'report', maxFixRounds: 2, everyRound: 'changed' };
 
 function browserCheckText(b: RepoProfile['browserCheck']): string {
   return `${b.tool === 'chrome-devtools' ? 'Chrome DevTools' : 'Playwright'} · failures ${b.onFail === 'fix' ? `sent to Fix, up to ${b.maxFixRounds} ${b.maxFixRounds === 1 ? 'round' : 'rounds'}` : 'shown at the push approval'}`;
@@ -191,6 +191,12 @@ function RepoForm({ draft, isNew, templates, catalog, onChange }: { draft: Draft
               <label className="block text-xs text-ink-600">Fix rounds, at most
                 <input aria-label="Fix rounds" type="number" min={1} max={5} disabled={b.onFail !== 'fix'} className={`${small} mt-1`} value={b.maxFixRounds}
                   onChange={e => setCheck({ maxFixRounds: Number(e.target.value) })} />
+              </label>
+              <label className="block text-xs text-ink-600">After a change, check
+                <Select aria-label="After a change, check" size="sm" className="mt-1 w-full" value={b.everyRound} onChange={e => setCheck({ everyRound: e.target.value as RepoProfile['browserCheck']['everyRound'] })}>
+                  <option value="changed">The request, failures, and screens it touched</option>
+                  <option value="all">Every criterion, every round</option>
+                </Select>
               </label>
             </div>
           );

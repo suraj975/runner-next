@@ -72,8 +72,8 @@ export interface OperatorComment {
 export type CommentDraft = Pick<OperatorComment, 'file' | 'startLine' | 'endLine' | 'commit' | 'quote' | 'body'>;
 /** Commands the UI sends; the server fills in a message id, and attaches the drafts named in commentIds. */
 /** `attachmentIds`: files uploaded with api.upload; the server attaches them. */
-export type Command = Exclude<OperatorCommand, { type: 'createJob' | 'message' | 'sendBackToFix' | 'continueJob' | 'answer' }>
-  | { type: 'message'; body: string; attachmentIds?: string[] } | { type: 'sendBackToFix'; body: string; commentIds?: string[]; attachmentIds?: string[] }
+export type Command = Exclude<OperatorCommand, { type: 'createJob' | 'message' | 'sendBackToFix' | 'updatePlan' | 'continueJob' | 'answer' }>
+  | { type: 'message'; body: string; attachmentIds?: string[] } | { type: 'updatePlan'; body: string; then: 'approve' | 'fix' } | { type: 'sendBackToFix'; body: string; commentIds?: string[]; attachmentIds?: string[] }
   | { type: 'continueJob'; body: string; attachmentIds?: string[]; prCommentIds?: string[]; replyOnPr?: boolean } | { type: 'answer'; questionId: string; answer: string; attachmentIds?: string[] };
 
 const KEY = 'runner-next.settings';

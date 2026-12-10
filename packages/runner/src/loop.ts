@@ -152,10 +152,20 @@ async function buildContext(deps: RunnerDeps, job: JobState, phaseId: string, re
     reviewGuidelines: forReview ? await fileAt(worktree, job.baseCommit!, profile.reviewGuidelines) : null,
     projectInstructions: job.baseCommit ? await readInstructions(worktree, job.baseCommit, profile) : [],
     // The review judges only a check of the commit under review; implementation gets the latest, whichever commit.
+    uiCheckRound: phaseId === 'ui_check' ? await uiCheckRound(worktree, job, profile, uiCheck?.content ?? null) : null,
     uiCheckResult: !uiCheck ? null
       : forReview ? (JSON.parse(uiCheck.content).commit === job.headCommit ? uiCheck.content : null)
       : phaseId === 'implementation' ? uiCheck.content : null,
   };
+}
+
+/** A browser check after a change: the request, and unless the repo checks everything every round, the last check and what changed since. */
+export async function uiCheckRound(worktree: string, job: JobState, profile: RepoProfile, previous: string | null): Promise<PhaseContext['uiCheckRound']> {
+  const commit = previous && profile.browserCheck.everyRound === 'changed' ? (JSON.parse(previous) as { commit?: string }).commit : undefined;
+  // A rewind that reset the worktree can drop the commit the last check saw; then every criterion is checked.
+  const changed = commit ? await changedFiles(worktree, commit).catch(() => null) : null;
+  if (!job.checkRequest && !changed) return null;
+  return { request: job.checkRequest, previous: changed ? previous : null, changedFiles: changed ?? [] };
 }
 
 /**

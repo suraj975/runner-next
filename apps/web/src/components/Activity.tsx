@@ -187,26 +187,60 @@ function MessageFiles({ jobId, files, load }: { jobId: string; files: MessageAtt
   );
 }
 
-export interface FixOffer { send: (change: string) => Promise<void>; edit: (change: string) => void }
+/** What the chips under an offer may do now: null where the job does not allow it. */
+export interface FixOffer {
+  fix: ((change: string) => Promise<void>) | null;
+  plan: ((change: string, then: 'approve' | 'fix') => Promise<void>) | null;
+}
 
-/** A small Send to fix under the reply that agreed a change, with the line it sends. */
-function FixOfferChip({ change, offer }: { change: string; offer: FixOffer }) {
+const chip = 'inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-[13px] font-semibold text-ink-900 disabled:opacity-50';
+const FIX_ICON = 'M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.5 2.5-2.4-.6-.6-2.4z';
+
+/**
+ * The chips under the reply that agreed a change, with the line they send: Send to fix, or for something the plan
+ * missed, Update the plan and Update the plan and fix (plan 48). Edit turns the line into a box in place.
+ */
+function FixOfferChip({ change, kind, offer }: { change: string; kind: 'fix' | 'plan'; offer: FixOffer }) {
   const [busy, setBusy] = useState(false);
-  const send = async () => {
+  const [draft, setDraft] = useState<string | null>(null);
+  const text = (draft ?? change).trim();
+  const run = async (act: () => Promise<void>) => {
     setBusy(true);
     // The page shows a refusal; the chip stays for another try.
-    await offer.send(change).catch(() => {});
+    await act().catch(() => {});
     setBusy(false);
   };
+  const plan = offer.plan;
+  const fix = offer.fix;
+  if (kind === 'plan' ? !plan : !fix) return null;
+  const off = busy || !text;
   return (
-    <div className="flex flex-wrap items-center gap-2">
-      <button type="button" disabled={busy} onClick={() => void send()}
-        className="inline-flex h-8 items-center gap-1.5 rounded-full border border-amber-300 bg-amber-50 px-3 text-[13px] font-semibold text-ink-900 hover:bg-amber-100 disabled:opacity-50">
-        <Icon d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.5 2.5-2.4-.6-.6-2.4z" className="size-3.5 text-amber-700" />
-        {busy ? 'Sending…' : 'Send to fix'}
-      </button>
-      <button type="button" onClick={() => offer.edit(change)} className="h-8 rounded-full px-2.5 text-[13px] text-ink-600 hover:bg-ink-100">Edit first</button>
-      <span className="min-w-0 text-xs text-ink-500">Sends: “{change}”</span>
+    <div className="space-y-2">
+      {draft !== null && (
+        <label className="block text-xs text-ink-500">{kind === 'plan' ? 'Editing what will be added' : 'Editing what will be sent'}
+          <textarea aria-label={kind === 'plan' ? 'Editing what will be added' : 'Editing what will be sent'} rows={2} value={draft} onChange={e => setDraft(e.target.value)}
+            className="mt-1 block w-full resize-y rounded-lg border-2 border-sky-500 bg-white px-2.5 py-2 text-[13.5px] text-ink-900 outline-none" />
+        </label>
+      )}
+      <div className="flex flex-wrap items-center gap-2">
+        {kind === 'plan' ? (<>
+          <button type="button" disabled={off} onClick={() => void run(() => plan!(text, 'approve'))} className={`${chip} border-sky-300 bg-sky-50 hover:bg-sky-100`}>
+            <Icon d="M4 20h4L19 9l-4-4L4 16zM13 7l4 4" className="size-3.5 text-sky-700" />Update the plan
+          </button>
+          <button type="button" disabled={off} onClick={() => void run(() => plan!(text, 'fix'))} className={`${chip} border-amber-300 bg-amber-50 hover:bg-amber-100`}>
+            <Icon d="M5 12h12M13 6l6 6-6 6" className="size-3.5 text-amber-700" />Update the plan and fix
+          </button>
+        </>) : (
+          <button type="button" disabled={off} onClick={() => void run(() => fix!(text))} className={`${chip} border-amber-300 bg-amber-50 hover:bg-amber-100`}>
+            <Icon d={FIX_ICON} className="size-3.5 text-amber-700" />{busy ? 'Sending…' : 'Send to fix'}
+          </button>
+        )}
+        <button type="button" disabled={draft !== null} onClick={() => setDraft(change)} className="h-8 rounded-full px-2.5 text-[13px] text-ink-600 hover:bg-ink-100 disabled:cursor-not-allowed disabled:opacity-45">
+          {draft !== null ? 'Editing…' : 'Edit'}
+        </button>
+        {draft !== null && <button type="button" onClick={() => setDraft(null)} className="h-8 px-1 text-[13px] text-ink-600 underline">Cancel</button>}
+        {draft === null && <span className="min-w-0 text-xs text-ink-500">{kind === 'plan' ? 'Adds' : 'Sends'}: “{change}”</span>}
+      </div>
     </div>
   );
 }
@@ -214,7 +248,7 @@ function FixOfferChip({ change, offer }: { change: string; offer: FixOffer }) {
 function BlockView({ block, offer, loadUpload, loadArtifact, loadFile }: { block: Block; offer: FixOffer | null; loadUpload: LoadUpload; loadArtifact: LoadArtifact; loadFile: LoadFile }) {
   switch (block.kind) {
     case 'fix_offer':
-      return offer ? <FixOfferChip change={block.change} offer={offer} /> : null;
+      return offer ? <FixOfferChip change={block.change} kind={block.offer} offer={offer} /> : null;
     case 'browser_check':
       return <BrowserCheckCard artifactId={block.artifactId} loadArtifact={loadArtifact} loadFile={loadFile} />;
     case 'phase':

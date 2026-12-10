@@ -52,7 +52,6 @@ type Tab = 'activity' | 'plan' | 'changes' | 'evidence' | 'comments' | 'ticket' 
 export function JobPage({ id }: { id: string }) {
   const models = useModels();
   const [view, setView] = useState<JobView | null>(null);
-  const [draft, setDraft] = useState<{ text: string; n: number } | undefined>(undefined);
   const [events, setEvents] = useState<StoredEvent[]>([]);
   const [activity, setActivity] = useState<ActivityItem[]>([]);
   const [plan, setPlan] = useState<{ content: string; revision: number } | null>(null);
@@ -214,6 +213,8 @@ export function JobPage({ id }: { id: string }) {
   const template = templateFor(job);
   const phases = template.phases.filter(p => p.kind !== 'gate').map(p => p.id);
   const can = (a: string) => allowedActions.includes(a as never);
+  const planApproval = [...events].reverse().find(e => e.event.type === 'gate.decided' && (e.event as { gate: string }).gate === 'plan');
+  const approvedWithoutBlockers = planApproval?.event.actor.id === 'plan_update';
   const pendingQuestion = [...events].reverse().find(e => e.event.type === 'question.asked')?.event as { questionId: string; question: string; options: string[]; domain?: { host: string } } | undefined;
   const verification = (() => { try { return evidence.verification ? (JSON.parse(evidence.verification) as { status: string }).status : null; } catch { return null; } })();
   const working = job.status === 'running' && template.phases.find(p => p.id === job.phase)?.kind === 'agent';
@@ -350,11 +351,12 @@ export function JobPage({ id }: { id: string }) {
     onDelete: commentId => commentAction(() => api.deleteComment(id, commentId))(),
     onSend: (commentIds, note) => commentAction(async () => { await api.command(id, { type: 'sendBackToFix', body: note, commentIds }); await refresh(); })(),
   };
-  const fixOffer: FixOffer | null = can('sendBackToFix')
-    ? { send: change => commandOrThrow({ type: 'sendBackToFix', body: change }), edit: text => setDraft(d => ({ text, n: (d?.n ?? 0) + 1 })) }
-    : null;
+  const fixOffer: FixOffer = {
+    fix: can('sendBackToFix') ? change => commandOrThrow({ type: 'sendBackToFix', body: change }) : null,
+    plan: can('updatePlan') ? (change, then) => commandOrThrow({ type: 'updatePlan', body: change, then }) : null,
+  };
   const composer = (fixed: boolean) => (
-    <Composer draft={draft} canSend={can('message')} onSend={(body, attachmentIds) => commandOrThrow({ type: 'message', body, ...(attachmentIds ? { attachmentIds } : {}) })}
+    <Composer canSend={can('message')} onSend={(body, attachmentIds) => commandOrThrow({ type: 'message', body, ...(attachmentIds ? { attachmentIds } : {}) })}
       fixed={fixed} status={status} modelPill={modelPill} upload={uploadForChat} answersOnly={ended}
       onSendBackToFix={can('sendBackToFix') ? (body, attachmentIds) => commandOrThrow({ type: 'sendBackToFix', body, ...(attachmentIds ? { attachmentIds } : {}) }) : undefined}
       onContinue={can('continueJob') ? (body, attachmentIds) => commandOrThrow({ type: 'continueJob', body, ...(attachmentIds ? { attachmentIds } : {}) }) : undefined}
@@ -368,7 +370,7 @@ export function JobPage({ id }: { id: string }) {
         onRead={() => send({ type: 'readPrComments' })} />,
     } : {}),
     plan: plan
-      ? <PlanView content={plan.content} revision={plan.revision} approved={job.approvedPlanRevision === job.planRevision}
+      ? <PlanView content={plan.content} revision={plan.revision} approved={job.approvedPlanRevision === job.planRevision} {...(approvedWithoutBlockers ? { approvedBy: 'no_blockers' as const } : {})}
           canRevise={can('revisePlan')} onRevise={async c => { await api.revisePlan(id, c).catch(e => setError(String(e.message))); await refresh(); }}
           {...(can('message') ? { onAnswer: sendOrThrow } : {})}
           review={evidence.review ?? null} previous={previousPlan}

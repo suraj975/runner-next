@@ -52,6 +52,7 @@ export type JobEventBody =
   | { type: 'job.retried' }
   /** `browserCheck`: sent by the system because the unattended browser check failed criteria, in round `round` of `maxRounds`. */
   /** `comments`: the operator's comments on the change sent together as batch `batchId`; the agent answers each. */
+  | { type: 'job.plan_update_requested'; body: string; then: 'approve' | 'fix' }
   | { type: 'job.sent_back'; body: string; browserCheck?: { failed: number; round: number; maxRounds: number }; comments?: FixComment[]; batchId?: string; attachments?: MessageAttachment[] }
   | { type: 'job.blocked'; reason: string; detail: string }
   /** A pushed job goes back to Implementation for round `round`, on the same branch and pull request. */
@@ -143,6 +144,7 @@ export const JobEventSchema: z.ZodType<JobEvent> = z.discriminatedUnion('type', 
   e('job.configured', { config: StoredJobConfigSchema }),
   e('job.rewound', { toPhase: str, worktree: z.enum(['keep', 'reset']) }),
   e('job.retried', {}),
+  e('job.plan_update_requested', { body: z.string().min(1), then: z.enum(['approve', 'fix']) }),
   e('job.sent_back', { body: z.string(), browserCheck: z.object({ failed: z.number().int().positive(), round: z.number().int().positive(), maxRounds: z.number().int().positive() }).strict().optional(), comments: z.array(FixCommentSchema).min(1).optional(), batchId: str.min(1).optional(), attachments: MessageAttachmentsSchema.optional() }),
   e('job.blocked', { reason: str, detail: str }),
   e('job.continued', { body: str, round: z.number().int().min(2), attachments: MessageAttachmentsSchema.optional(), prComments: z.array(PrCommentSchema).min(1).max(PR_COMMENTS_MAX).optional(), replyOnPr: z.boolean().optional() }),

@@ -10,7 +10,7 @@ describe('RepoProfileSchema', () => {
       path: '/Users/me/src/app', defaultBase: 'main', preflight: [], setup: [], verify: [{ name: 'test', command: 'npm test' }],
       network: { allowedDomains: [] }, sandbox: { excludedCommands: [] }, ports: { from: 5100, to: 5199 },
       forbiddenPaths: ['.claude/', '.codex/', '.agents/'], trustedPaths: [], dependencyDirs: { paths: [], mode: 'clone' }, reviewGuidelines: 'REVIEW.md', repoSkills: [], skillSwitches: {}, environments: [], skillTemplate: 'standard', instructionFiles: ['CLAUDE.md', 'AGENTS.md'], codeHost: { type: 'local' }, pullRequest: { titleFormat: '{key}: {summary}' },
-      browserCheck: { tool: 'playwright', onFail: 'report', maxFixRounds: 2 },
+      browserCheck: { tool: 'playwright', onFail: 'report', maxFixRounds: 2, everyRound: 'changed' },
     });
   });
 
@@ -36,7 +36,8 @@ describe('RepoProfileSchema', () => {
   });
 
   it('a browser check may fix its failures, between 1 and 5 rounds', () => {
-    expect(RepoProfileSchema.parse({ ...minimal, browserCheck: { tool: 'chrome-devtools', onFail: 'fix' } }).browserCheck).toEqual({ tool: 'chrome-devtools', onFail: 'fix', maxFixRounds: 2 });
+    expect(RepoProfileSchema.parse({ ...minimal, browserCheck: { tool: 'chrome-devtools', onFail: 'fix' } }).browserCheck).toEqual({ tool: 'chrome-devtools', onFail: 'fix', maxFixRounds: 2, everyRound: 'changed' });
+    expect(RepoProfileSchema.parse({ ...minimal, browserCheck: { everyRound: 'all' } }).browserCheck.everyRound).toBe('all');
     expect(RepoProfileSchema.parse({ ...minimal, browserCheck: { maxFixRounds: 5 } }).browserCheck.maxFixRounds).toBe(5);
     for (const maxFixRounds of [0, 6, 1.5]) expect(RepoProfileSchema.safeParse({ ...minimal, browserCheck: { maxFixRounds } }).success).toBe(false);
     expect(RepoProfileSchema.safeParse({ ...minimal, browserCheck: { onFail: 'block' } }).success).toBe(false);

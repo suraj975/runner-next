@@ -18,12 +18,13 @@ export interface PhaseToolSink {
   /** Adds or upgrades packages with the repository's package manager; only write phases get it (plan 45). */
   installPackages?(input: InstallPackagesInput): Promise<{ ok: boolean; text: string }>;
   /** Offers the operator Send to fix with this line under the chat reply; the text says what came of it (plan 46). */
-  offerFix?(change: string): Promise<string>;
+  offerFix?(change: string, kind: 'fix' | 'plan'): Promise<string>;
   requestDomain?(host: string, why: string): Promise<'allowed' | 'refused' | 'already' | 'in_reply'>;
 }
 
 export const OfferFixSchema = z.object({
   change: z.string().trim().min(1).max(300).describe('One line: what to change, as you and the operator agreed it'),
+  kind: z.enum(['fix', 'plan']).default('fix').describe('fix: what was built is wrong. plan: the plan or the analysis missed something the work needs'),
 }).strict();
 
 export const RequestDomainSchema = z.object({
@@ -90,6 +91,7 @@ export const UiCheckReportSchema = z.object({
     app: z.string().min(1).optional().describe('The name of the app you checked this criterion on, when the task lists several apps'),
     status: z.enum(['passed', 'failed', 'not_checked', 'code_level']),
     observed: z.string().describe('What you saw in the browser'),
+    carried: z.boolean().optional().describe('true when you did not check this criterion again and kept the last check\'s result; say why in observed'),
     screenshots: z.array(z.string().min(1)).default([]).describe('File names of the screenshots that show this criterion, as the screenshot tool reported them, for example page-2026-11-25T10-00-00-000Z.png'),
   }).strict()).min(1),
 }).strict();
@@ -190,7 +192,7 @@ export function buildPhaseTools(phase: PhaseDef, sink: PhaseToolSink): { tools: 
       async handler(input) {
         const parsed = OfferFixSchema.safeParse(input);
         if (!parsed.success) return { ok: false, text: `Invalid input, correct it and call offer_fix again:\n${issues(parsed.error)}` };
-        return { ok: true, text: await offerFix(parsed.data.change) };
+        return { ok: true, text: await offerFix(parsed.data.change, parsed.data.kind) };
       },
     });
   }

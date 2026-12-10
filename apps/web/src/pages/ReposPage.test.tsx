@@ -115,10 +115,12 @@ describe('Repos', () => {
     fireEvent.change(within(block).getByRole('combobox', { name: 'Browser' }), { target: { value: 'chrome-devtools' } });
     fireEvent.change(within(block).getByRole('combobox', { name: 'When a criterion fails' }), { target: { value: 'fix' } });
     fireEvent.change(within(block).getByRole('spinbutton', { name: 'Fix rounds' }), { target: { value: '3' } });
+    expect((within(block).getByRole('combobox', { name: 'After a change, check' }) as HTMLSelectElement).value).toBe('changed');
+    fireEvent.change(within(block).getByRole('combobox', { name: 'After a change, check' }), { target: { value: 'all' } });
     fireEvent.click(within(form).getByRole('button', { name: 'Save revision' }));
     await waitFor(() => expect(updateRepo).toHaveBeenCalled());
     expect((updateRepo.mock.calls[0]![1] as { profile: unknown }).profile).toMatchObject({
-      defaultTemplate: 'standard-ui', browserCheck: { tool: 'chrome-devtools', onFail: 'fix', maxFixRounds: 3 }, skillTemplate: 'team',
+      defaultTemplate: 'standard-ui', browserCheck: { tool: 'chrome-devtools', onFail: 'fix', maxFixRounds: 3, everyRound: 'all' }, skillTemplate: 'team',
     });
   });
 

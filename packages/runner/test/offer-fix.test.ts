@@ -27,7 +27,7 @@ describe('Send to fix offered from the chat (plan 46)', () => {
   it('at the push approval, an offer is recorded with its line for the chat to show', async () => {
     const c = chat(jobs.pushGate(), [offer]);
     await c.run();
-    expect(c.offers()).toEqual([{ change: 'Right-align totals on phones; rename the column to Refund amount.' }]);
+    expect(c.offers()).toEqual([{ change: 'Right-align totals on phones; rename the column to Refund amount.', kind: 'fix' }]);
     expect(c.texts[0]).toMatch(/Send to fix/);
   });
 
@@ -75,5 +75,30 @@ describe('diagrams (plan 47)', () => {
   it('the system prompt says when to draw a Mermaid diagram', () => {
     const ctx: PhaseContext = { job: jobs.pushGate(), phase: getPhase(std, 'review'), attemptNo: 1, repoName: 'app', ticket: 't', plan: null, verification: null, review: null, feedbackKind: null, diff: null, changedFiles: [] };
     expect(buildSystemPrompt(ctx)).toMatch(/asks for the flow.*```mermaid.*Never for a short answer/s);
+  });
+});
+
+describe('Update the plan offered from the chat (plan 48)', () => {
+  const planOffer: FakeStep = { tool: 'offer_fix', input: { change: 'Show the rejection reason for rejected refunds (ticket criterion 4).', kind: 'plan' } };
+
+  it('at the push approval, a plan offer is recorded with its kind', async () => {
+    const c = chat(jobs.pushGate(), [planOffer]);
+    await c.run();
+    expect(c.offers()).toEqual([{ change: 'Show the rejection reason for rejected refunds (ticket criterion 4).', kind: 'plan' }]);
+    expect(c.texts[0]).toMatch(/Update the plan/);
+  });
+
+  it('where the plan cannot be updated, nothing is offered and the agent is told why', async () => {
+    const c = chat(jobs.analysisRunning(), [planOffer]);
+    await c.run();
+    expect(c.offers()).toEqual([]);
+    expect(c.texts[0]).toMatch(/not available now/);
+  });
+
+  it('the system prompt says which kind goes with what the operator said', () => {
+    const ctx: PhaseContext = { job: jobs.pushGate(), phase: getPhase(std, 'review'), attemptNo: 1, repoName: 'app', ticket: 't', plan: null, verification: null, review: null, feedbackKind: null, diff: null, changedFiles: [] };
+    const p = buildSystemPrompt(ctx);
+    expect(p).toMatch(/kind `plan`.*plan or the analysis missed/s);
+    expect(p).toMatch(/beyond the ticket.*new job/s);
   });
 });

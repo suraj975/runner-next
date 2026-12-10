@@ -184,6 +184,14 @@ describe('MCP server', () => {
     expect(r.text).toMatch(/^comment_not_found:/);
   });
 
+  it('updatePlan needs no message id, and before the push approval it is refused by name (plan 48)', async () => {
+    s = testServer();
+    const c = await connect(s.userToken);
+    const id = (await call(c, 'job_create', { ticketKey: 'BOT-6', repoId: 'repo-1' })).json.job.id;
+    const r = await call(c, 'job_command', { jobId: id, command: { type: 'updatePlan', body: 'Show the rejection reason', then: 'fix' } });
+    expect(r.text).toMatch(/^not_allowed_in_status:/);
+  });
+
   it('requires a user token: none is 401 and a runner token is 403', async () => {
     s = testServer();
     const url = await s.app.listen({ port: 0, host: '127.0.0.1' });

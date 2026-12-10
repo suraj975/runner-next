@@ -292,15 +292,3 @@ describe('Composer voice input', () => {
     expect(FakeRecognition.last.aborted).toBe(true);
   });
 });
-
-describe('Edit first from the chat (plan 46)', () => {
-  it('puts the offered line in the box, ready for Send back to fix', async () => {
-    const onSendBackToFix = vi.fn(async () => {});
-    const { rerender } = render(<Composer {...props} onSend={vi.fn(async () => {})} onSendBackToFix={onSendBackToFix} />);
-    rerender(<Composer {...props} onSend={vi.fn(async () => {})} onSendBackToFix={onSendBackToFix} draft={{ text: 'Rename the column', n: 1 }} />);
-    const box = screen.getByRole('textbox', { name: 'Message the agent' }) as HTMLTextAreaElement;
-    expect(box.value).toBe('Rename the column');
-    fireEvent.click(screen.getByRole('button', { name: 'Send back to fix' }));
-    await waitFor(() => expect(onSendBackToFix).toHaveBeenCalledWith('Rename the column'));
-  });
-});

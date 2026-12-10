@@ -88,6 +88,10 @@ export interface JobState {
   worktreeResetPending: boolean;
   /** What the operator asked to change after review, until implementation has done it; '' means "what we agreed in the chat". */
   fixRequest: { body: string; by: string; attachments?: import('./attachments.js').MessageAttachment[] } | null;
+  /** The plan missed something (plan 48): analysis adds it; with `fix`, a ready revision is approved without the operator. Until implementation has built it. */
+  planUpdate: { body: string; by: string; then: 'approve' | 'fix' } | null;
+  /** What the operator last asked to change, for the next browser check to check first (plan 48); cleared when a check succeeds. */
+  checkRequest: string | null;
   /** The operator's comments of the latest send back to fix and the agent's answers, kept for the review that follows. */
   fixComments: { comments: import('./comments.js').FixComment[]; answers: import('./comments.js').CommentAnswer[] } | null;
   /** The agent is answering a chat message; a plan approval waits, since the reply may revise the plan. */
