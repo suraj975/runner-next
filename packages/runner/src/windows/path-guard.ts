@@ -13,9 +13,17 @@ const DENIED_UNDER_HOME = [
   'AppData\\Roaming\\gh', 'AppData\\Roaming\\Microsoft\\Credentials', 'AppData\\Local\\Microsoft\\Credentials',
 ];
 const DENIED_UNDER_DATA = ['config', 'codex-home', 'secrets.json'];
+/**
+ * `npm start` puts these beside the runner's data folder: runner.json holds the runner's token, and `data` is the
+ * control plane's database. MXC lets a command read any path not denied, so a nested shell could read them.
+ */
+const DENIED_BESIDE_DATA = ['runner.json', 'control-plane.json', 'running.json', 'data'];
 
 export function windowsDeniedPaths(home: string, dataDir: string): string[] {
-  return [...DENIED_UNDER_HOME.map(p => win32.join(home, p)), ...DENIED_UNDER_DATA.map(p => win32.join(dataDir, p))];
+  return [
+    ...DENIED_UNDER_HOME.map(p => win32.join(home, p)), ...DENIED_UNDER_DATA.map(p => win32.join(dataDir, p)),
+    ...DENIED_BESIDE_DATA.map(p => win32.join(win32.dirname(dataDir), p)),
+  ];
 }
 
 /** The guard's settings for a job, whose worktree is `<dataDir>/jobs/<id>/worktree`. */
@@ -29,6 +37,8 @@ const NULL_DEVICE = /^(\/dev\/null|nul)$/i;
 const URL = /^[a-z][a-z0-9+.-]*:\/\//i;
 const CLIMBS = /(^|[\\/])\.\.([\\/]|$)/;
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
+/** `/c`, `/i`, `/p:Name=value`, `/?`: one segment, so a switch of a Windows program, not a root path. */
+const SWITCH = /^\/[A-Za-z?][\w?-]*(?::(.*))?$/s;
 
 const deny = (reason: string): ToolDecision => ({ allow: false, reason });
 const ALLOW: ToolDecision = { allow: true };
@@ -108,6 +118,13 @@ export function createWindowsPathGuard(a: WindowsGuardConfig): (call: { name: st
           continue;
         }
         if (program) { program = false; continue; }
+        const sw = SWITCH.exec(word);
+        if (sw) {
+          const value = sw[1]?.slice(sw[1].indexOf('=') + 1);
+          const d = value ? judge(value, false) : null;
+          if (d) return d;
+          continue;
+        }
         const eq = word.startsWith('-') ? word.indexOf('=') : -1;
         if (word.startsWith('-') && eq < 0) continue;
         const d = judge(eq < 0 ? word : word.slice(eq + 1), false);

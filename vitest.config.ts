@@ -17,5 +17,7 @@ export default defineConfig({
   test: {
     include: ['packages/*/test/**/*.test.ts', 'apps/*/src/**/*.test.tsx', 'scripts/test/**/*.test.ts'],
     testTimeout: 20000,
+    // macOS and Linux load no Windows code; on Windows the tests run with it loaded, as the runner does.
+    setupFiles: process.platform === 'win32' ? ['./vitest.windows.setup.ts'] : [],
   },
 });

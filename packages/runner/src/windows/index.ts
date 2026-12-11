@@ -15,7 +15,8 @@ export { checkSandbox } from './preflight.js';
 
 /** An interactive agent would bring its own unsandboxed shell; plan 42 keeps the terminal off on Windows for now. */
 export function refuseTerminal(): never {
-  throw Object.assign(new Error('windows_no_terminal: the attach terminal is not available on native Windows yet'), { code: 'windows_no_terminal' });
+  throw Object.assign(new Error('windows_no_terminal: terminal sessions are not available on native Windows yet: the attach terminal, '
+    + 'and a browser check that runs in a terminal (the operator\'s Chrome check, Check UI with Claude). The headless browser check works.'), { code: 'windows_no_terminal' });
 }
 
 /** A shared dependency folder: a directory junction, which needs neither admin rights nor developer mode. */

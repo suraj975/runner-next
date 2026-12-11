@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
 export const sh = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
 
@@ -22,3 +22,12 @@ export function tempRepo(files: Record<string, string> = { 'src/a.txt': 'line on
 }
 
 export const tempDir = (prefix = 'rn-tmp-') => mkdtempSync(join(tmpdir(), prefix));
+
+/**
+ * A link to a folder, as a package manager makes it: a symlink, or on Windows a junction (what the runner and npm
+ * make there, since a symlink needs admin rights or developer mode). A junction's target is absolute.
+ */
+export function dirLink(target: string, path: string): void {
+  if (process.platform === 'win32') symlinkSync(resolve(dirname(path), target), path, 'junction');
+  else symlinkSync(target, path, 'dir');
+}

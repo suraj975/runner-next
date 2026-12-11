@@ -98,7 +98,7 @@ describe('lock', () => {
 
   it('a lock left by a dead pid is taken over', async () => {
     const jobDir = tempDir('rn-lock-');
-    const child = spawn('true');
+    const child = spawn(process.execPath, ['-e', '']);
     const deadPid = await new Promise<number>(r => child.on('exit', () => r(child.pid!)));
     writeFileSync(join(jobDir, 'lock'), String(deadPid));
     const lock = await acquireLock(jobDir);

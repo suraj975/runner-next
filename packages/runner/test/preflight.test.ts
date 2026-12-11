@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { RepoProfileSchema } from '@runner-next/core';
 import { FakeAdapter } from '@runner-next/providers';
 import { runPreflight } from '../src/preflight.js';
+import { win } from '../src/windows/load.js';
 import type { ExecResult } from '../src/exec.js';
 import type { RunnerConfig } from '../src/config.js';
 
@@ -44,7 +45,8 @@ describe('runPreflight', () => {
   it('fails sandbox_available on linux without bwrap', async () => {
     const r = await runPreflight(deps(fakeRun({ bwrap: fail('') }), { platform: 'linux' }), profile, cfg);
     expect(r).toMatchObject({ ok: false, check: 'sandbox_available' });
-    expect(await runPreflight(deps(fakeRun(), { platform: 'win32' }), profile, cfg)).toMatchObject({ ok: false, check: 'sandbox_available' });
+    // A win32 runner without the Windows code; on Windows the tests load it, as the runner does (windows/preflight.test.ts covers that check).
+    if (!win()) expect(await runPreflight(deps(fakeRun(), { platform: 'win32' }), profile, cfg)).toMatchObject({ ok: false, check: 'sandbox_available' });
   });
 
   it('fails api_key_shadow when ANTHROPIC_API_KEY is set and allowApiKey is false', async () => {

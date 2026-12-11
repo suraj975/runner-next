@@ -1,4 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { z } from 'zod';
 import { codexPermissionArgs, type CodexProcess, type SessionOptions } from '@runner-next/providers';
 import { mxcSandbox, MXC_CONFIG, type SandboxRun } from '../../src/windows/sandbox.js';
@@ -81,12 +84,13 @@ describe('the MXC sandbox', () => {
 });
 
 describe('a Windows session', () => {
+  const testAppData = mkdtempSync(join(tmpdir(), 'rn-appdata-'));
   const opts = (over: Partial<SessionOptions> = {}): SessionOptions => ({
     cwd: worktree, access: 'write', writablePaths: [worktree, tmp], deniedReadPaths: [], allowedDomains: [], excludedCommands: [],
-    model: '', systemPrompt: 'phase', skills: [], resumeSessionId: null, env: {}, beforeTool: () => ({ allow: true }),
+    model: '', systemPrompt: 'phase', skills: [], resumeSessionId: null, env: { APPDATA: testAppData }, beforeTool: () => ({ allow: true }),
     tools: [{ name: 'submit', description: '', schema: z.object({}), handler: async () => ({ ok: true, text: '' }) }], ...over,
   });
-  const deps = { dataDir: 'C:\\data', check: () => ({ allow: true as const }), sandbox: recorder().sandbox };
+  const deps = { dataDir: mkdtempSync(join(tmpdir(), 'rn-data-')), check: () => ({ allow: true as const }), sandbox: recorder().sandbox };
 
   it('gives Claude the shell tool in place of its own shell, and says so', () => {
     const o = windowsSession(opts(), { ...deps, provider: 'claude' });
@@ -96,6 +100,43 @@ describe('a Windows session', () => {
     expect(o.systemPrompt).toMatch(/Windows PowerShell/);
     expect(o.systemPrompt).toMatch(/not bash/);
     expect(o.tools.find(t => t.name === 'shell')!.description).toMatch(/Windows PowerShell/);
+  });
+
+  it('lets .NET build under MXC: no registry telemetry, no build servers, no network restore, a writable CLI home', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'rn-dotnet-'));
+    const { runs, sandbox } = recorder();
+    const o = windowsSession(opts({ env: { APPDATA: testAppData, PATH: 'x', NUGET_PACKAGES: 'D:\\pkgs & more' } }), { ...deps, dataDir, sandbox, provider: 'claude' });
+    await o.tools.find(t => t.name === 'shell')!.handler({ command: 'dotnet build' });
+    const config = join(dataDir, 'nuget-offline.config');
+    expect(runs[0]!.env).toMatchObject({
+      PATH: 'x', DOTNET_CLI_TELEMETRY_OPTOUT: '1', DOTNET_NOLOGO: '1', DOTNET_SKIP_FIRST_TIME_EXPERIENCE: '1', DOTNET_CLI_HOME: tmp,
+      DOTNET_CLI_USE_MSBUILD_SERVER: '0', MSBUILDDISABLENODEREUSE: '1', UseSharedCompilation: 'false', NuGetAudit: 'false', RestoreConfigFile: config,
+    });
+    expect(readFileSync(config, 'utf8')).toMatch(/<packageSources>\s*<clear \/>\s*<add key="machine-cache" value="D:\\pkgs &amp; more" \/>\s*<\/packageSources>/);
+    expect(o.systemPrompt).toMatch(/-m:1/);
+    const read = windowsSession(opts({ access: 'read', writablePaths: [] }), { ...deps, dataDir, sandbox, provider: 'claude' });
+    await read.tools.find(t => t.name === 'shell')!.handler({ command: 'dotnet --info' });
+    expect(runs[1]!.env).not.toHaveProperty('DOTNET_CLI_HOME');
+  });
+
+  it('makes NuGet\'s user config when it is missing, since NuGet would make it and MXC refuses that; never replaces one', async () => {
+    const appData = mkdtempSync(join(tmpdir(), 'rn-appdata-'));
+    const dataDir = mkdtempSync(join(tmpdir(), 'rn-dotnet-'));
+    const run = (o: SessionOptions) => o.tools.find(t => t.name === 'shell')!.handler({ command: 'dotnet build' });
+    await run(windowsSession(opts({ env: { APPDATA: appData } }), { ...deps, dataDir, provider: 'claude' }));
+    const user = join(appData, 'NuGet', 'NuGet.Config');
+    expect(readFileSync(user, 'utf8')).toContain('https://api.nuget.org/v3/index.json');
+    writeFileSync(user, 'mine');
+    await run(windowsSession(opts({ env: { APPDATA: appData } }), { ...deps, dataDir, provider: 'claude' }));
+    expect(readFileSync(user, 'utf8')).toBe('mine');
+  });
+
+  it('writes nothing until a command runs', () => {
+    const appData = mkdtempSync(join(tmpdir(), 'rn-appdata-'));
+    const dataDir = join(mkdtempSync(join(tmpdir(), 'rn-dotnet-')), 'runner');
+    windowsSession(opts({ env: { APPDATA: appData } }), { dataDir, check: deps.check, provider: 'claude' });
+    expect(existsSync(dataDir)).toBe(false);
+    expect(existsSync(join(appData, 'NuGet'))).toBe(false);
   });
 
   it('leaves a Codex session alone, since Codex runs its commands under MXC itself', () => {

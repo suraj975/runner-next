@@ -1,10 +1,10 @@
 import { describe, it, expect, vi } from 'vitest';
-import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { RepoProfileSchema } from '@runner-next/core';
 import { run } from '../src/exec.js';
 import { runVerification, fingerprint, trustedInputs, verifiedCommitDrift, type VerificationResult } from '../src/verify.js';
-import { sh, tempRepo, tempDir } from './gitutil.js';
+import { dirLink, sh, tempRepo, tempDir } from './gitutil.js';
 
 function setup(verify: Array<{ name: string; command: string }>, setupCmds: string[] = [], over: Record<string, unknown> = {}) {
   const repo = tempRepo();
@@ -63,7 +63,7 @@ describe('runVerification', () => {
   it('fails with dependencies_outside_worktree when node_modules links outside the worktree, before setup runs', async () => {
     const { repo, go, spy } = setup([{ name: 't', command: 'true' }], ['echo installing']);
     const outside = realpathSync(tempDir('rn-checkout-'));
-    symlinkSync(outside, join(repo, 'node_modules'), 'dir');
+    dirLink(outside, join(repo, 'node_modules'));
     writeFileSync(join(repo, 'src/b.txt'), 'b');
     const { result, setupRan } = await go();
     expect(result).toMatchObject({ status: 'fail', failure: 'dependencies_outside_worktree' });
@@ -76,17 +76,17 @@ describe('runVerification', () => {
     const { repo, go } = setup([{ name: 't', command: 'true' }], [], { dependencyDirs: { paths: ['web/node_modules'] } });
     const outside = realpathSync(tempDir('rn-checkout-'));
     mkdirSync(join(repo, 'web/node_modules'), { recursive: true });
-    symlinkSync(outside, join(repo, 'web/node_modules/react'), 'dir');
+    dirLink(outside, join(repo, 'web/node_modules/react'));
     writeFileSync(join(repo, 'src/b.txt'), 'b');
     const { result } = await go();
     expect(result.failure).toBe('dependencies_outside_worktree');
-    expect(result.checks[0]!.outputTail).toContain(`web/node_modules/react -> ${outside}`);
+    expect(result.checks[0]!.outputTail).toContain(`${join('web/node_modules/react')} -> ${outside}`);
   });
 
   it('links that stay inside the worktree pass, as pnpm makes them', async () => {
     const { repo, go } = setup([{ name: 't', command: 'true' }]);
     mkdirSync(join(repo, 'node_modules/.pnpm/react@19/node_modules/react'), { recursive: true });
-    symlinkSync('.pnpm/react@19/node_modules/react', join(repo, 'node_modules/react'), 'dir');
+    dirLink('.pnpm/react@19/node_modules/react', join(repo, 'node_modules/react'));
     writeFileSync(join(repo, 'src/b.txt'), 'b');
     const { result } = await go(true);
     expect(result.status).toBe('pass');
@@ -96,7 +96,7 @@ describe('runVerification', () => {
     const checkout = realpathSync(tempDir('rn-checkout-'));
     mkdirSync(join(checkout, 'node_modules'));
     const { repo, go } = setup([{ name: 't', command: 'true' }], [], { path: checkout, dependencyDirs: { paths: ['node_modules'], mode: 'symlink' } });
-    symlinkSync(join(checkout, 'node_modules'), join(repo, 'node_modules'), 'dir');
+    dirLink(join(checkout, 'node_modules'), join(repo, 'node_modules'));
     writeFileSync(join(repo, '.gitignore'), '/node_modules\n');
     writeFileSync(join(repo, 'src/b.txt'), 'b');
     const { result } = await go(true);

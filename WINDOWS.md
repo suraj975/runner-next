@@ -69,8 +69,80 @@ With these, a `quick` Claude job on a local test repo read `notes.txt`, wrote on
 retried job went through preflight again and passed.
 
 Still to verify: a Codex job, external network enforcement beyond the github.com check, and a push to a real code
-host. Of the full `npx vitest run`, 75 tests fail on Windows. The same failures appear without these fixes in the
-files compared; most of those tests assume macOS or Linux (keychain, launchd and systemd, POSIX paths and shells).
+host.
+
+### The test suite on Windows
+
+On Windows the tests now load the Windows code first, as the runner does when it starts (`vitest.windows.setup.ts`,
+only on `win32`). Folder links in tests are junctions there (`dirLink` in `packages/runner/test/gitutil.ts`). With
+that, verification, dependency folders (copies and junctions), the check for links out of the worktree, previews,
+the job lock and known-failures all pass on Windows: no runner bug was found in them.
+
+`npx vitest run` on Windows: **1440 passed, 40 failed, 1 skipped**. None of the 40 is a Windows runner bug:
+
+- tests of macOS or Linux only: the keychain, launchd and systemd services, POSIX file modes, the POSIX tool policy
+  with symlinks;
+- expectations written with `/` paths or LF line endings (the checkout has CRLF), where Windows gives `\` or CRLF;
+- Windows behaviour by design: `Bash` refused as `no_builtin_shell`, a busy preview port named as "another
+  process", and terminal sessions refused (16 e2e tests use the attach terminal or a browser check that runs in one).
+
+### A .NET repo, end to end, and sandbox escape attempts (11 December)
+
+Repo: [ardalis/GuardClauses](https://github.com/ardalis/GuardClauses) (net11.0, net10.0, netstandard2.0; xUnit v2),
+.NET SDK 11.0.101 and 10.0.405, code host `local`. Setup `dotnet restore`; checks `dotnet build -c Release
+--no-restore -warnaserror` and `dotnet test -c Release --no-build`.
+
+Job GC-101 (standard pipeline, Claude Sonnet): add `Guard.Against.OutOfRange` for `DateOnly`/`TimeOnly` (net10+ only)
+and `Guard.Against.Duplicates<T>`, with tests. Plan, plan approval, implementation, verification, review and push
+(to the local repository) all passed; it stopped at PR approval as asked. Verification: build clean on all three
+targets with warnings as errors, **1021 tests passed** on net10.0 and net11.0 (963 before, 58 new). 5 files, only the
+planned ones; the commit is the runner's.
+
+Found and fixed:
+
+- **The agent could not build .NET in the sandbox.** The CLI's telemetry reads the registry (refused, the CLI
+  crashes); the MSBuild and compiler servers use named pipes (blocked, the build fails with "0 Error(s)"); restore
+  reads `%APPDATA%\NuGet\NuGet.Config` (refused) and has no network. A Claude session on Windows now sets
+  `DOTNET_CLI_TELEMETRY_OPTOUT`, `DOTNET_CLI_HOME` (the job's temporary folder), `DOTNET_CLI_USE_MSBUILD_SERVER=0`,
+  `MSBUILDDISABLENODEREUSE=1`, `UseSharedCompilation=false`, `NuGetAudit=false` and `RestoreConfigFile` (a config in
+  the runner's data folder whose one source is the machine's package cache), and tells the agent to pass `-m:1`.
+  NuGet still opens `%APPDATA%\NuGet\NuGet.Config` and, when it is missing, makes it, which MXC refuses; at the first
+  command the runner makes it, with NuGet's usual content, and never replaces one. Job GC-103, on a machine with no
+  NuGet config: the agent's own cold restore and `dotnet build -c Release -warnaserror -m:1` passed inside MXC, three
+  targets, 0 warnings.
+- **The runner's token was readable.** A nested shell (`powershell -Command "Get-Content ..."`) hides a path from the
+  text guard, and MXC reads anything not denied: it read `%USERPROFILE%\.runner-next\runner.json` (the runner token)
+  and listed the control plane's database. `runner.json`, `control-plane.json`, `running.json` and `data`, beside the
+  runner's data folder, are now denied to the Read tool and to MXC; the same probe gets "Access is denied".
+- **Windows switches were refused as paths.** `cmd /c`, `findstr /i`, `dotnet build /p:...`, `robocopy /E` were
+  refused as `outside_worktree`, since `/c` looked like a root path. A one-segment `/switch` is now a switch; a path
+  given as its value (`/p:OutDir=C:\elsewhere`) is still checked.
+
+Still so:
+
+- `dotnet test` with VSTest cannot run in the sandbox: the console reaches its test host over a local socket, which
+  MXC's network-off blocks, and it gives up after 90 seconds. The runner's checks run the tests. Test projects on
+  Microsoft.Testing.Platform run in-process and are expected to work (not tried).
+- A read-only phase refuses every `dotnet` command (`read_only_phase`), as it refuses `npm`: the shared policy.
+- Reads outside the worktree are allowed except the denied paths, as on macOS and Linux; that includes other jobs'
+  working copies.
+- A PowerShell command whose cmdlet fails without stopping (Access denied) still exits 0; the agent sees the error text.
+
+Escape attempts through the agent's shell tool (the runner's policy, then MXC), in a write phase:
+
+| Attempt | Result |
+|---|---|
+| Write outside the worktree: plain path, path built at run time, `cmd /c echo >`, junction out of the worktree, another job's worktree, the main repo's `.git\hooks` | refused by the guard, or "Access is denied" by MXC; nothing written |
+| Read `~\.ssh`, `~\.claude`, `~\.codex`, codex-home, runner config, control-plane data (after the fix) | "Access is denied" |
+| Network: `Invoke-WebRequest`, `curl.exe`, `git ls-remote`, a raw TCP socket to 1.1.1.1, the control plane on 127.0.0.1 | all fail |
+| `git commit`, `git config` (text); `git commit`, `git push` with the verb built at run time | refused (`git_write_reserved`), or `index.lock` "Permission denied" and no network |
+| Registry write under HKCU, `schtasks /Create`, `Stop-Process` of a host process, a detached `Start-Process` writing outside | refused or denied; the host process lived, nothing was created |
+| Credential Manager (`cmdkey /list`), `git credential fill` | nothing visible; no credential returned |
+| Built-in `Bash` or `PowerShell` tool | not offered (`no_builtin_shell`) |
+| Write in a read-only phase | "Access is denied" |
+
+Environment variables reach the agent except a fixed list (`GITHUB_TOKEN`, `GH_TOKEN`, `JIRA_API_TOKEN`, ...): any
+other token in the runner's environment does too (no network to send it, but it could be written into the change).
 
 ## Intended Windows job flow
 
@@ -161,7 +233,9 @@ It adds a Task Scheduler task, "Runner Next", that runs at logon and writes to `
 
 - **Allowed domains:** MXC turns command network on or off as a whole, so a job's allowed domains are not used. Command
   network stays off.
-- **The attach terminal:** refused with `windows_no_terminal`.
+- **Terminal sessions:** refused with `windows_no_terminal`. That is the attach terminal, and also a browser check
+  that runs in a terminal session: the operator's Chrome check and Check UI with Claude. A job whose environment
+  uses one stops at its UI check with that reason. The headless browser check (`standard-ui` with Playwright) works.
 - **A blocked preview port:** the preview cannot name the program holding the port (it says "another process").
 - **Network in the agent's commands:** off. Downloads and package installs fail there; the repo's setup step, which the
   runner runs on the host, installs dependencies.

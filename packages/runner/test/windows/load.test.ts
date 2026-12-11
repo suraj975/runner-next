@@ -23,7 +23,8 @@ describe('the Windows code is kept apart', () => {
   it('is not loaded on macOS or Linux', async () => {
     expect(await initWindows('darwin')).toBeNull();
     expect(await initWindows('linux')).toBeNull();
-    expect(win()).toBeNull();
+    // On Windows the test setup has loaded it, as the runner does at start.
+    if (process.platform !== 'win32') expect(win()).toBeNull();
   });
 
   it('is reached from the rest of the runner only through windows/load', () => {

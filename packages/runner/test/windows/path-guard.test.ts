@@ -90,6 +90,16 @@ describe('windows path guard: shell commands', () => {
     expect(bash('git log --format=%H/%an -1')).toEqual(ALLOW);
   });
 
+  it('does not treat a Windows switch as a path, but checks a path given to one', () => {
+    expect(bash('cmd /c "dir"')).toEqual(ALLOW);
+    expect(bash('findstr /i /n apples notes.txt')).toEqual(ALLOW);
+    expect(bash('dotnet build /p:Configuration=Release /m')).toEqual(ALLOW);
+    expect(bash('robocopy src dist /E /?')).toEqual(ALLOW);
+    expect(bash('dotnet build /p:OutDir=C:\\elsewhere\\bin')).toEqual(OUTSIDE);
+    expect(bash('msbuild /out:..\\..\\x')).toEqual(OUTSIDE);
+    expect(bash('dotnet test /p:X=%USERPROFILE%\\.ssh\\id_rsa')).toEqual(DENIED);
+  });
+
   it('still checks the program of a later command and a path given to an option', () => {
     expect(bash('pnpm test && C:\\tools\\x.exe ..\\..\\a')).toEqual(OUTSIDE);
     expect(bash('node build.js --out=C:\\elsewhere\\dist')).toEqual(OUTSIDE);
@@ -110,6 +120,15 @@ describe('windows path guard: read tools', () => {
     expect(guard({ name: 'Glob', input: { pattern: '*', path: 'C:\\Users\\user\\.kube' } })).toEqual(DENIED);
     expect(guard({ name: 'Grep', input: { pattern: 'token', path: 'C:\\Users\\user\\AppData\\Roaming\\gh' } })).toEqual(DENIED);
     expect(guard({ name: 'Read', input: { file_path: 'C:\\Users\\user\\.sshx\\a' } })).toEqual(ALLOW);
+  });
+
+  it('refuses the runner\'s and the control plane\'s config and data, which sit beside the runner\'s data folder', () => {
+    const deniedPaths = windowsDeniedPaths(home, 'C:\\Users\\user\\.runner-next\\runner');
+    const g = createWindowsPathGuard({ worktree: 'C:\\Users\\user\\.runner-next\\runner\\jobs\\j1\\worktree', tempDir, home, deniedPaths });
+    for (const p of ['runner.json', 'control-plane.json', 'running.json', 'data\\runner-next.db']) {
+      expect(g({ name: 'Read', input: { file_path: `C:\\Users\\user\\.runner-next\\${p}` } }), p).toEqual(DENIED);
+    }
+    expect(g({ name: 'Read', input: { file_path: 'C:\\Users\\user\\.runner-next\\runner\\jobs\\j1\\worktree\\a.ts' } })).toEqual(ALLOW);
   });
 
   it('leaves other tools alone', () => {
