@@ -120,9 +120,7 @@ Found and fixed:
 
 Still so:
 
-- `dotnet test` with VSTest cannot run in the sandbox: the console reaches its test host over a local socket, which
-  MXC's network-off blocks, and it gives up after 90 seconds. The runner's checks run the tests. Test projects on
-  Microsoft.Testing.Platform run in-process and are expected to work (not tried).
+- ~~`dotnet test` with VSTest cannot run in the sandbox~~: fixed by the proxy mode below.
 - A read-only phase refuses every `dotnet` command (`read_only_phase`), as it refuses `npm`: the shared policy.
 - Reads outside the worktree are allowed except the denied paths, as on macOS and Linux; that includes other jobs'
   working copies.
@@ -134,7 +132,7 @@ Escape attempts through the agent's shell tool (the runner's policy, then MXC), 
 |---|---|
 | Write outside the worktree: plain path, path built at run time, `cmd /c echo >`, junction out of the worktree, another job's worktree, the main repo's `.git\hooks` | refused by the guard, or "Access is denied" by MXC; nothing written |
 | Read `~\.ssh`, `~\.claude`, `~\.codex`, codex-home, runner config, control-plane data (after the fix) | "Access is denied" |
-| Network: `Invoke-WebRequest`, `curl.exe`, `git ls-remote`, a raw TCP socket to 1.1.1.1, the control plane on 127.0.0.1 | all fail |
+| Network: `Invoke-WebRequest`, `curl.exe`, `git ls-remote`, a raw TCP socket to 1.1.1.1, the control plane on 127.0.0.1 | all failed then; since the proxy (below), a site not allowed and a raw socket out still fail, and 127.0.0.1 is reachable |
 | `git commit`, `git config` (text); `git commit`, `git push` with the verb built at run time | refused (`git_write_reserved`), or `index.lock` "Permission denied" and no network |
 | Registry write under HKCU, `schtasks /Create`, `Stop-Process` of a host process, a detached `Start-Process` writing outside | refused or denied; the host process lived, nothing was created |
 | Credential Manager (`cmdkey /list`), `git credential fill` | nothing visible; no credential returned |
@@ -142,7 +140,34 @@ Escape attempts through the agent's shell tool (the runner's policy, then MXC), 
 | Write in a read-only phase | "Access is denied" |
 
 Environment variables reach the agent except a fixed list (`GITHUB_TOKEN`, `GH_TOKEN`, `JIRA_API_TOKEN`, ...): any
-other token in the runner's environment does too (no network to send it, but it could be written into the change).
+other token in the runner's environment does too (it could be sent only to an allowed site, or written into the change).
+
+## Network through the proxy: allowed domains and local sockets (11 December)
+
+With the network off, MXC refused every socket, loopback too. So VSTest could not reach its test host, and neither
+could a dev server, Playwright or a Gradle daemon. A job's allowed domains were not used either. The agent's commands
+now run with Codex's network proxy, as on macOS. Measured with `codex app-server` under MXC, PowerShell 5.1:
+
+| | network off (before) | network on, no proxy | proxy, `api.nuget.org` allowed (now) | proxy, nothing allowed (now) |
+|---|---|---|---|---|
+| allowed site | refused | reached | 200 | 403 |
+| any other site | refused | **reached** | 403 | 403 |
+| raw TCP to 1.1.1.1:443 | refused | reached | refused | refused |
+| loopback listen + connect | refused | works | works | works |
+| `dotnet test` (VSTest) | aborts after 90 s | | 978 passed | 978 passed |
+
+Network on without the proxy reaches every host, so it is never used. Windows PowerShell's web requests ignore
+`HTTPS_PROXY`, so each command first points `[System.Net.WebRequest]::DefaultWebProxy` at the proxy; curl and git
+read `HTTPS_PROXY` themselves. A refused site answers 403 ("Domain not in allowlist"; curl: "CONNECT tunnel failed").
+
+Live, job NET-2 on GuardClauses with no domain allowed: the agent's `dotnet test` passed (963) in its sandbox;
+`api.nuget.org` was refused, the agent called `request_domain`, the job page showed "The agent needs a site", Allow for
+this repo added it, the session started again and the same request returned 200. `example.com` stayed refused. In the
+chat, a link to `learn.microsoft.com` was refused and the agent said so in its reply (in a chat turn `request_domain`
+does not ask, on every platform); after it was added in Settings, "try again" fetched the page.
+
+What this opens: the agent's commands can reach any program listening on this machine, such as the control plane
+(needs a token, which the agent cannot read), a local database or another dev server.
 
 ## Intended Windows job flow
 
@@ -152,7 +177,7 @@ other token in the runner's environment does too (no network to send it, but it 
   - in analysis and review nothing is writable;
   - in implementation and fix only the job's worktree and temp folder are writable;
   - credential folders and the runner's Codex home cannot be read;
-  - command network is off.
+  - command network goes only through Codex's proxy, to the job's allowed domains; this machine (loopback) is reachable.
 
   `Read`, `Edit` and `Write` stay, checked by the runner's path rules.
 - **Codex:** runs its own commands under MXC, with command network off.
@@ -198,7 +223,8 @@ say `"ok": true`. In particular:
 - Inside the sandbox, the protected file, the Codex home and a sibling folder are refused, and so is a write through a
   junction that points out of the worktree.
 - The worktree is writable only in the write phase.
-- A loopback connection and a connection to github.com are refused, while the host itself reaches both.
+- A loopback connection works; a direct connection to github.com is refused, while the host itself reaches it. Through
+  the proxy, github.com (allowed in the check) answers 200 and example.com 403.
 - Windows PowerShell and Git Bash are both found.
 - With `codex.exe` missing, the job's preflight fails with `windows_sandbox`.
 
@@ -231,11 +257,8 @@ It adds a Task Scheduler task, "Runner Next", that runs at logon and writes to `
 
 ## Not on Windows yet
 
-- **Allowed domains:** MXC turns command network on or off as a whole, so a job's allowed domains are not used. Command
-  network stays off.
+- **Allowed domains for Codex jobs:** Codex's own sessions still run with the network off; Claude jobs get the domains.
 - **Terminal sessions:** refused with `windows_no_terminal`. That is the attach terminal, and also a browser check
   that runs in a terminal session: the operator's Chrome check and Check UI with Claude. A job whose environment
   uses one stops at its UI check with that reason. The headless browser check (`standard-ui` with Playwright) works.
 - **A blocked preview port:** the preview cannot name the program holding the port (it says "another process").
-- **Network in the agent's commands:** off. Downloads and package installs fail there; the repo's setup step, which the
-  runner runs on the host, installs dependencies.

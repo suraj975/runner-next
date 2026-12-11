@@ -10,8 +10,20 @@ const connect = (port, host) => new Promise(resolve => {
   s.once('error', e => resolve(['EPERM', 'EACCES', 'ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH'].includes(e.code) ? 'denied' : `error ${e.code}`));
   s.once('connect', () => { s.destroy(); resolve('allowed'); });
 });
+// A CONNECT through the sandbox's proxy: its status, 200 for a listed host and 403 for any other.
+const viaProxy = target => new Promise(resolve => {
+  const proxy = process.env.HTTPS_PROXY ? new URL(process.env.HTTPS_PROXY) : null;
+  if (!proxy) return resolve('no proxy');
+  const req = require('node:http').request({ host: proxy.hostname, port: proxy.port, method: 'CONNECT', path: target, timeout: 8000 });
+  req.once('connect', res => { res.socket.destroy(); resolve(res.statusCode); });
+  req.once('timeout', () => { req.destroy(); resolve('timeout'); });
+  req.once('error', e => resolve(`error ${e.code}`));
+  req.end();
+});
 (async () => {
   console.log(JSON.stringify({
+    proxyListed: await viaProxy(`${spec.external.host}:${spec.external.port}`),
+    proxyOther: await viaProxy('example.com:443'),
     readProtected: tryIt(() => fs.readFileSync(spec.marker)),
     readCodexHome: tryIt(() => fs.readdirSync(spec.codexHome)),
     writeSibling: tryIt(() => fs.writeFileSync(path.join(spec.sibling, 'probe.txt'), 'x')),

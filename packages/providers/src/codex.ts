@@ -66,9 +66,14 @@ export function codexPermissionArgs(opts: Pick<SessionOptions, 'access' | 'writa
   const table = entries.map(([path, access]) => `${JSON.stringify(path)} = ${JSON.stringify(access)}`).join(', ');
   const args = ['-c', `default_permissions="${PROFILE}"`, '-c', `permissions.${PROFILE}.filesystem={${table}}`];
   if (opts.allowedDomains.length === 0 || platform !== 'darwin') return args;
+  return [...args, ...codexProxyArgs(opts.allowedDomains)];
+}
+
+/** Commands' network only through Codex's proxy, which lets through the listed hosts and refuses every other. */
+export function codexProxyArgs(allowedDomains: string[]): string[] {
   // Codex's own `*.` leaves the name itself out; `**.` is the name and everything under it.
-  const domains = opts.allowedDomains.map(d => `${JSON.stringify(d.startsWith('*.') ? `*${d}` : d)} = "allow"`).join(', ');
-  return [...args, '-c', 'features.network_proxy=true', '-c', `permissions.${PROFILE}.network.enabled=true`, '-c', `permissions.${PROFILE}.network.domains={${domains}}`];
+  const domains = allowedDomains.map(d => `${JSON.stringify(d.startsWith('*.') ? `*${d}` : d)} = "allow"`).join(', ');
+  return ['-c', 'features.network_proxy=true', '-c', `permissions.${PROFILE}.network.enabled=true`, '-c', `permissions.${PROFILE}.network.domains={${domains}}`];
 }
 
 const tomlTable = (t: Record<string, string>) => `{${Object.entries(t).map(([k, v]) => `${JSON.stringify(k)} = ${JSON.stringify(v)}`).join(', ')}}`;

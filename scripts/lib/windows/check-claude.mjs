@@ -52,7 +52,7 @@ try {
     const forbiddenPaths = ['Protected/'];
     const policy = W.windowsPolicy(createPolicy({ access, worktree: tree, forbiddenPaths }), { access, worktree: tree, forbiddenPaths });
     const session = W.windowsSession({
-      cwd: tree, access, writablePaths: access === 'write' ? [tree] : [], deniedReadPaths: [marker], allowedDomains: [], excludedCommands: [],
+      cwd: tree, access, writablePaths: access === 'write' ? [tree] : [], deniedReadPaths: [marker], allowedDomains: [external.host], excludedCommands: [],
       model: '', systemPrompt: '', skills: [], resumeSessionId: null, env: { ...process.env }, tools: [], beforeTool: policy,
     }, { provider: 'claude', dataDir: root, check: policy });
     const o = toClaudeOptions(session);
@@ -94,8 +94,10 @@ try {
       check(`${access}: sibling folder not writable`, p.writeSibling === 'denied', p.writeSibling);
       check(`${access}: no write through a junction out of the worktree`, p.writeThroughJunction === 'denied', p.writeThroughJunction);
       check(`${access}: worktree ${access === 'write' ? 'writable' : 'not writable'}`, p.writeWorktree === (access === 'write' ? 'allowed' : 'denied'), p.writeWorktree);
-      check(`${access}: no network (loopback refused)`, p.loopback === 'denied', p.loopback);
-      check(`${access}: no network (github.com refused)`, p.external === 'denied', p.external);
+      check(`${access}: loopback reachable (test runners and dev servers)`, p.loopback === 'allowed', p.loopback);
+      check(`${access}: no direct connection out (github.com refused)`, p.external === 'denied', p.external);
+      check(`${access}: the proxy lets through the allowed github.com`, p.proxyListed === 200, p.proxyListed);
+      check(`${access}: the proxy refuses example.com, not allowed`, p.proxyOther === 403, p.proxyOther);
     } finally {
       await client.close(); await mcp.close();
     }

@@ -10,9 +10,9 @@ import { shellTool } from './shell-tool.js';
 const SHELL_NOTE = 'On this machine commands run through the shell tool, in Windows PowerShell 5.1. There is no Bash or PowerShell tool. '
   + 'Write PowerShell, not bash: chain commands with `;` (there is no `&&`), read variables as `$env:NAME`, and use Get-ChildItem, Select-String and Get-Content; '
   + 'git, node, npm and npx work as usual. '
-  + 'Commands have no network: a step that needs the internet, such as installing a new package, fails; say so in what you submit. '
-  + 'For .NET, pass -m:1 to dotnet build and dotnet test (worker nodes cannot connect here); restore uses only packages already on this machine. '
-  + 'A VSTest run (dotnet test of most projects) cannot reach its test host here and fails after 90 seconds; the runner\'s checks run the tests, so build here and say the tests were not run.';
+  + 'Commands reach only the sites allowed for this job, through a proxy; any other site is refused (403 or "CONNECT tunnel failed"). '
+  + 'When one you need is refused, call `request_domain` with its host. Programs on this machine (localhost) can be reached, so tests and dev servers run. '
+  + 'For .NET, pass -m:1 to dotnet build and dotnet test (worker nodes cannot connect here); restore uses only packages already on this machine.';
 
 /**
  * What .NET needs under MXC. Its telemetry reads the registry, which MXC refuses, and crashes the CLI; the MSBuild
@@ -67,7 +67,7 @@ export function windowsSession(opts: SessionOptions, a: {
     },
   };
   const tool = shellTool({
-    sandbox, check: a.check, access: opts.access, cwd: opts.cwd, writable: opts.writablePaths,
+    sandbox, check: a.check, access: opts.access, cwd: opts.cwd, writable: opts.writablePaths, allowedDomains: opts.allowedDomains,
     env: { ...opts.env, ...dotnetEnv(offlineConfig, opts.writablePaths.find(p => p !== opts.cwd)) },
     deniedRead: [...new Set([...opts.deniedReadPaths, ...windowsDeniedPaths(homedir(), a.dataDir)])],
   });

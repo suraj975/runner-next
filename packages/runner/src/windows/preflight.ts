@@ -20,7 +20,7 @@ export async function checkSandbox(a: { dataDir: string; repoPath: string; sandb
     return { ok: false, check: 'windows_sandbox', output: `could not make the runner's Codex home: ${e instanceof Error ? e.message : String(e)}` };
   }
   try {
-    const r = await sandbox.run({ command: 'Write-Output MXC_READY', cwd: a.repoPath, writable: [], deniedRead: [], env: {}, timeoutMs: 60_000, maxOutputBytes: 64 * 1024 });
+    const r = await sandbox.run({ command: 'Write-Output MXC_READY', cwd: a.repoPath, writable: [], deniedRead: [], env: {}, allowedDomains: [], timeoutMs: 60_000, maxOutputBytes: 64 * 1024 });
     if (r.exitCode === 0 && r.stdout.includes('MXC_READY')) return { ok: true };
     return { ok: false, check: 'windows_sandbox', output: [HOW, `exit ${r.exitCode}`, r.stdout, r.stderr].filter(Boolean).join('\n') };
   } catch (e) {

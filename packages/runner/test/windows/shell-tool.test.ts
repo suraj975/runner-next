@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { codexPermissionArgs, type CodexProcess, type SessionOptions } from '@runner-next/providers';
-import { mxcSandbox, MXC_CONFIG, type SandboxRun } from '../../src/windows/sandbox.js';
+import { mxcSandbox, mxcShellConfig, MXC_CONFIG, type SandboxRun } from '../../src/windows/sandbox.js';
 import { findPowerShell, powerShellArgs } from '../../src/windows/powershell.js';
 import { shellTool } from '../../src/windows/shell-tool.js';
 import { windowsSession } from '../../src/windows/session.js';
@@ -19,13 +19,13 @@ function recorder(result = { exitCode: 0, stdout: 'out', stderr: '', durationMs:
 }
 
 describe('the shell tool', () => {
-  const base = { cwd: worktree, deniedRead: ['C:\\Users\\user\\.ssh'], env: { PATH: 'x' }, check: () => ({ allow: true as const }) };
+  const base = { cwd: worktree, deniedRead: ['C:\\Users\\user\\.ssh'], env: { PATH: 'x' }, allowedDomains: ['api.nuget.org'], check: () => ({ allow: true as const }) };
 
-  it('runs a read phase with nothing writable and a write phase with the worktree and temp folder', async () => {
+  it('runs a read phase with nothing writable and a write phase with the worktree and temp folder, both with the job\'s sites', async () => {
     for (const [access, writable] of [['read', []], ['write', [worktree, tmp]]] as const) {
       const { runs, sandbox } = recorder();
       await shellTool({ ...base, sandbox, access, writable: [worktree, tmp] }).handler({ command: 'npm test' });
-      expect(runs[0]).toMatchObject({ command: 'npm test', cwd: worktree, writable, deniedRead: base.deniedRead, env: base.env });
+      expect(runs[0]).toMatchObject({ command: 'npm test', cwd: worktree, writable, deniedRead: base.deniedRead, env: base.env, allowedDomains: ['api.nuget.org'] });
     }
   });
 
@@ -64,21 +64,37 @@ describe('the MXC sandbox', () => {
     return { srv, spawn: (_env: Record<string, string>, args: string[]) => { srv.args = args; return proc; } };
   }
 
-  it('runs Windows PowerShell under MXC with the phase\'s files and no network', async () => {
+  it('runs Windows PowerShell under MXC with the phase\'s files, the network only through the proxy, to the job\'s sites', async () => {
     const { srv, spawn } = fake();
     const ps = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
     const sandbox = mxcSandbox({ codexHome: 'C:\\data\\codex-home', shell: ps, spawn });
-    const r = await sandbox.run({ command: 'echo ok', cwd: worktree, writable: [worktree], deniedRead: ['C:\\s'], env: {}, timeoutMs: 1000, maxOutputBytes: 64 });
+    const r = await sandbox.run({ command: 'echo ok', cwd: worktree, writable: [worktree], deniedRead: ['C:\\s'], env: {}, allowedDomains: ['api.nuget.org', '*.example.com'], timeoutMs: 1000, maxOutputBytes: 64 });
     expect(r).toMatchObject({ exitCode: 0, stdout: 'ok', timedOut: false });
-    expect(srv.args).toEqual([...MXC_CONFIG, ...codexPermissionArgs({ access: 'write', writablePaths: [worktree], deniedReadPaths: ['C:\\s', 'C:\\data\\codex-home'], allowedDomains: [] }, 'win32')]);
-    expect(MXC_CONFIG).toEqual(expect.arrayContaining(['windows.sandbox="mxc"', 'permissions.runner-next.network.enabled=false']));
+    expect(srv.args).toEqual([
+      ...mxcShellConfig(['api.nuget.org', '*.example.com']),
+      ...codexPermissionArgs({ access: 'write', writablePaths: [worktree], deniedReadPaths: ['C:\\s', 'C:\\data\\codex-home'], allowedDomains: [] }, 'win32'),
+    ]);
+    expect(mxcShellConfig(['api.nuget.org', '*.example.com'])).toEqual([
+      '-c', 'windows.sandbox="mxc"', '-c', 'features.hooks=false', '-c', 'features.network_proxy=true',
+      '-c', 'permissions.runner-next.network.enabled=true',
+      '-c', 'permissions.runner-next.network.domains={"api.nuget.org" = "allow", "**.example.com" = "allow"}',
+    ]);
     expect(srv.sent.find(m => m.method === 'command/exec')!.params.command).toEqual([ps, ...powerShellArgs('echo ok')]);
     expect(srv.killed).toBe(true);
   });
 
+  it('with no allowed site, still goes through the proxy, which refuses every site but leaves this machine reachable', () => {
+    expect(mxcShellConfig([])).toEqual(expect.arrayContaining(['features.network_proxy=true', 'permissions.runner-next.network.enabled=true', 'permissions.runner-next.network.domains={}']));
+  });
+
+  it('leaves Codex\'s own sessions with the network off', () => {
+    expect(MXC_CONFIG).toEqual(expect.arrayContaining(['windows.sandbox="mxc"', 'permissions.runner-next.network.enabled=false']));
+    expect(MXC_CONFIG.join(' ')).not.toContain('network_proxy');
+  });
+
   it('gives a read phase no writable folder', async () => {
     const { srv, spawn } = fake();
-    await mxcSandbox({ codexHome: 'C:\\h', shell: 'sh.exe', spawn }).run({ command: 'ls', cwd: worktree, writable: [], deniedRead: [], env: {}, timeoutMs: 1000, maxOutputBytes: 64 });
+    await mxcSandbox({ codexHome: 'C:\\h', shell: 'sh.exe', spawn }).run({ command: 'ls', cwd: worktree, writable: [], deniedRead: [], env: {}, allowedDomains: [], timeoutMs: 1000, maxOutputBytes: 64 });
     expect(srv.args.join(' ')).not.toContain('"write"');
   });
 });
@@ -117,6 +133,15 @@ describe('a Windows session', () => {
     const read = windowsSession(opts({ access: 'read', writablePaths: [] }), { ...deps, dataDir, sandbox, provider: 'claude' });
     await read.tools.find(t => t.name === 'shell')!.handler({ command: 'dotnet --info' });
     expect(runs[1]!.env).not.toHaveProperty('DOTNET_CLI_HOME');
+  });
+
+  it('gives the shell the job\'s allowed sites, and tells the agent to ask for a blocked one and that tests run here', async () => {
+    const { runs, sandbox } = recorder();
+    const o = windowsSession(opts({ allowedDomains: ['api.nuget.org'] }), { ...deps, sandbox, provider: 'claude' });
+    await o.tools.find(t => t.name === 'shell')!.handler({ command: 'dotnet restore' });
+    expect(runs[0]!.allowedDomains).toEqual(['api.nuget.org']);
+    expect(o.systemPrompt).toMatch(/request_domain/);
+    expect(o.systemPrompt).not.toMatch(/Commands have no network|cannot reach its test host/);
   });
 
   it('makes NuGet\'s user config when it is missing, since NuGet would make it and MXC refuses that; never replaces one', async () => {
@@ -158,6 +183,12 @@ describe('Windows PowerShell for the agent\'s commands', () => {
     expect(script).toMatch(/OutputEncoding = \[System\.Text\.Encoding\]::UTF8/);
     expect(script).toContain('\nnpm test\n');
     expect(script).toMatch(/if \(-not \$\?\) \{ if \(\$LASTEXITCODE\) \{ exit \$LASTEXITCODE \}; exit 1 \}$/);
+  });
+
+  it('sends .NET web requests (Invoke-WebRequest) through the sandbox\'s proxy, since Windows PowerShell ignores HTTPS_PROXY', () => {
+    const script = powerShellArgs('iwr x').at(-1)!;
+    expect(script.indexOf('DefaultWebProxy')).toBeLessThan(script.indexOf('iwr x'));
+    expect(script).toContain('if ($env:HTTPS_PROXY) { [System.Net.WebRequest]::DefaultWebProxy = New-Object System.Net.WebProxy($env:HTTPS_PROXY) }');
   });
 });
 

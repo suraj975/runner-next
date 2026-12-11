@@ -1,4 +1,4 @@
-import { RUNNER_SERVER, type PhaseTool, type ToolDecision } from '@runner-next/providers';
+﻿import { RUNNER_SERVER, type PhaseTool, type ToolDecision } from '@runner-next/providers';
 import { z } from 'zod';
 import { SHELL_TOOL } from './policy.js';
 import type { WindowsSandbox } from './sandbox.js';
@@ -13,7 +13,7 @@ const OUTPUT_CAP = 200 * 1024;
  */
 export function shellTool(a: {
   sandbox: WindowsSandbox; check: (call: { name: string; input: unknown }) => ToolDecision;
-  access: 'read' | 'write'; cwd: string; writable: string[]; deniedRead: string[]; env: Record<string, string>;
+  access: 'read' | 'write'; cwd: string; writable: string[]; deniedRead: string[]; env: Record<string, string>; allowedDomains: string[];
 }): PhaseTool {
   return {
     name: SHELL_TOOL,
@@ -28,7 +28,7 @@ export function shellTool(a: {
       const decision = a.check({ name: `mcp__${RUNNER_SERVER}__${SHELL_TOOL}`, input: { command } });
       if (!decision.allow) return { ok: false, text: `refused: ${decision.reason}` };
       const r = await a.sandbox.run({
-        command, cwd: a.cwd, writable: a.access === 'write' ? a.writable : [], deniedRead: a.deniedRead, env: a.env,
+        command, cwd: a.cwd, writable: a.access === 'write' ? a.writable : [], deniedRead: a.deniedRead, env: a.env, allowedDomains: a.allowedDomains,
         timeoutMs: timeout_seconds ? Math.min(timeout_seconds * 1000, MAX_TIMEOUT_MS) : DEFAULT_TIMEOUT_MS, maxOutputBytes: OUTPUT_CAP,
       });
       const text = [`exit ${r.exitCode}${r.timedOut ? ' (timed out)' : ''}`, r.stdout, r.stderr].filter(Boolean).join('\n');
