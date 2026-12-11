@@ -1,12 +1,18 @@
 # Runner Next on native Windows: how to test it
 
 This is the `windows` branch (plan 42). It is not merged into `main` until it has been tested on a Windows machine.
-Nothing on this branch changes how Runner Next runs on macOS or Linux: the Windows code lives in
-`packages/runner/src/windows/` and `scripts/lib/windows/` and is loaded only on Windows.
+The Windows code lives in `packages/runner/src/windows/` and `scripts/lib/windows/` and is loaded only on Windows.
+One fix found in the Windows test applies everywhere: a retry after a failed preflight runs the preflight again
+(see "Second test, 11 December").
 
 ## Windows test status
 
-**Blocked on native Windows at `72e53b9`; fixed on this branch since, to be tested again.** TypeScript, all 61 Windows tests and 43 Claude and Codex provider
+**A real Claude job passed on native Windows on 11 December** (Windows 11, Node 22.24.0, Codex CLI 0.177.0,
+Claude Code 2.1.341), after the three fixes below. `npm run windows:check` printed `"passed": 41, "failed": 0`.
+
+### First test, 9 December
+
+**Blocked on native Windows at `72e53b9`.** TypeScript, all 61 Windows tests and 43 Claude and Codex provider
 tests passed on Node 22.23.5. The model-free integration check found two blockers. No Claude credits were used.
 
 ### What failed
@@ -40,17 +46,31 @@ This test covered loopback only. External network enforcement and a real Claude 
 3. **`npm run windows:check` checks more:** that PowerShell is found, that a PowerShell write outside the worktree is
    refused, and outbound network against github.com:443, which the host must reach first as the control.
 
-### Next run on the laptop
+### Second test, 11 December
 
-```
-git pull
-npm ci
-npm run typecheck
-npm run build
-npm run windows:check
-```
+On a fresh machine, at `b26c35f`: `npm ci`, `npm run typecheck`, the 66 Windows tests and `npm run windows:check`
+(41 passed, 0 failed) all passed. The real Claude job did not get past its preflight until three more bugs were fixed:
 
-Send back the JSON it prints; it should say `"failed": 0`. Then run one real Claude job (`npm start`).
+1. **The runner's Codex home was never made.** `codex app-server` exits 1 when `CODEX_HOME` names no folder, so every
+   job failed its preflight with `windows_sandbox` / `codex app-server exited (1)`. `windows:check` passed because it
+   makes its own Codex home. Now `ensureCodexHome` (`windows/sandbox.ts`) makes `<dataDir>\codex-home` before the
+   preflight and the shell tool start `codex.exe`.
+2. **`claude auth status` could not find an npm install of Claude Code** (`spawn claude ENOENT`). On Windows
+   `execFile` finds only `.exe` files, and npm puts `claude.cmd` on PATH. Now `claudeCommand`
+   (`packages/providers/src/claude-command.ts`) uses a `claude.exe` on PATH, else the one inside the npm install next to
+   `claude.cmd`. Elsewhere it is `claude`, as before.
+3. **A retry after a failed preflight broke the job, on every platform.** `job.retried` queued the job, so the runner
+   that still held it went to the phase with no base commit or branch: `git worktree add -b "" … invalid reference:
+   null`. Now a job without a base commit goes back to `preflight` (`packages/core/src/reducer.ts`).
+
+With these, a `quick` Claude job on a local test repo read `notes.txt`, wrote one new file and ran
+`git status --short; Get-Content fruits-summary.md` through the runner's `shell` tool in PowerShell; it never used
+`Bash` or `PowerShell`. Verification ran and passed, and the only changed file was the one the job asked for. A
+retried job went through preflight again and passed.
+
+Still to verify: a Codex job, external network enforcement beyond the github.com check, and a push to a real code
+host. Of the full `npx vitest run`, 75 tests fail on Windows. The same failures appear without these fixes in the
+files compared; most of those tests assume macOS or Linux (keychain, launchd and systemd, POSIX paths and shells).
 
 ## Intended Windows job flow
 
@@ -71,6 +91,9 @@ Send back the JSON it prints; it should say `"failed": 0`. Then run one real Cla
 - Windows 10 or 11, Node 22, npm.
 - Git for Windows (git-scm.com). The runner finds its `sh.exe` from the `git` on PATH.
 - A Codex CLI with the MXC sandbox, as `codex.exe` on PATH. It is needed for Claude jobs too: it runs Claude's commands.
+  `npm i -g @openai/codex` puts only `codex.cmd` on PATH: add the folder that holds the real `codex.exe`,
+  `%APPDATA%\npm\node_modules\@openai\codex\node_modules\@openai\codex-win32-x64\vendor\x86_64-pc-windows-msvc\bin`,
+  to your user PATH, and open a new terminal.
 - For Claude jobs, Claude Code signed in (`claude` then `/login`). For Codex jobs, the runner's Codex home signed in, as on
   the Mac.
 

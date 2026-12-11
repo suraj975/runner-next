@@ -257,7 +257,9 @@ export function reduce(state: JobState | null, event: JobEvent): JobState {
       }
       break;
     case 'job.retried':
-      s.status = 'queued';
+      // Without a base commit the preflight never passed: queued, the runner that still holds the job would go
+      // straight to the phase with no branch to make the worktree from.
+      s.status = s.baseCommit === null ? 'preflight' : 'queued';
       s.reason = null;
       s.gate = null;
       s.pendingQuestionId = null;

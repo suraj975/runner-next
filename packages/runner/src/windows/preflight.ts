@@ -1,7 +1,6 @@
-import { codexHome } from '../config.js';
 import { gitBash } from './git-bash.js';
 import { findPowerShell } from './powershell.js';
-import { mxcSandbox, type WindowsSandbox } from './sandbox.js';
+import { ensureCodexHome, mxcSandbox, type WindowsSandbox } from './sandbox.js';
 
 type Check = { ok: true } | { ok: false; check: string; output: string };
 
@@ -14,7 +13,12 @@ export async function checkSandbox(a: { dataDir: string; repoPath: string; sandb
   } catch (e) {
     return { ok: false, check: 'windows_git_bash', output: e instanceof Error ? e.message : String(e) };
   }
-  const sandbox = a.sandbox ?? mxcSandbox({ codexHome: codexHome({ dataDir: a.dataDir }), shell: findPowerShell(process.env) });
+  let sandbox: WindowsSandbox;
+  try {
+    sandbox = a.sandbox ?? mxcSandbox({ codexHome: ensureCodexHome(a.dataDir), shell: findPowerShell(process.env) });
+  } catch (e) {
+    return { ok: false, check: 'windows_sandbox', output: `could not make the runner's Codex home: ${e instanceof Error ? e.message : String(e)}` };
+  }
   try {
     const r = await sandbox.run({ command: 'Write-Output MXC_READY', cwd: a.repoPath, writable: [], deniedRead: [], env: {}, timeoutMs: 60_000, maxOutputBytes: 64 * 1024 });
     if (r.exitCode === 0 && r.stdout.includes('MXC_READY')) return { ok: true };

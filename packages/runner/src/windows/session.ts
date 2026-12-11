@@ -1,9 +1,8 @@
 import type { SessionOptions, ToolDecision } from '@runner-next/providers';
 import { homedir } from 'node:os';
-import { codexHome } from '../config.js';
 import { findPowerShell } from './powershell.js';
 import { windowsDeniedPaths } from './path-guard.js';
-import { mxcSandbox, type WindowsSandbox } from './sandbox.js';
+import { ensureCodexHome, mxcSandbox, type WindowsSandbox } from './sandbox.js';
 import { shellTool } from './shell-tool.js';
 
 const SHELL_NOTE = 'On this machine commands run through the shell tool, in Windows PowerShell 5.1. There is no Bash or PowerShell tool. '
@@ -19,7 +18,7 @@ export function windowsSession(opts: SessionOptions, a: {
   provider: string; dataDir: string; check: (call: { name: string; input: unknown }) => ToolDecision; sandbox?: WindowsSandbox;
 }): SessionOptions {
   if (a.provider !== 'claude') return opts;
-  const sandbox = a.sandbox ?? mxcSandbox({ codexHome: codexHome({ dataDir: a.dataDir }), shell: findPowerShell(process.env) });
+  const sandbox = a.sandbox ?? mxcSandbox({ codexHome: ensureCodexHome(a.dataDir), shell: findPowerShell(process.env) });
   const tool = shellTool({
     sandbox, check: a.check, access: opts.access, cwd: opts.cwd, writable: opts.writablePaths, env: opts.env,
     deniedRead: [...new Set([...opts.deniedReadPaths, ...windowsDeniedPaths(homedir(), a.dataDir)])],

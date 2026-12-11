@@ -24,6 +24,20 @@ describe('reduce', () => {
     expect(again.status).toBe('queued');
   });
 
+  it('a retry after a failed preflight runs the preflight again, since the job has no base commit or branch yet', () => {
+    const failed = reduce(replay(upTo(1)), ev({ type: 'preflight.failed', check: 'windows_sandbox', output: 'codex app-server exited (1)' }));
+    expect(failed).toMatchObject({ status: 'needs_input', reason: 'preflight_failed', baseCommit: null });
+    const retried = reduce(failed, ev({ type: 'job.retried' }, { actor: user }));
+    expect(retried).toMatchObject({ status: 'preflight', reason: null, baseCommit: null });
+    const passed = reduce(retried, ev({ type: 'preflight.passed', baseCommit: 'base', branch: 'runner/t-1' }));
+    expect(passed).toMatchObject({ status: 'queued', baseCommit: 'base', branch: 'runner/t-1' });
+  });
+
+  it('a retry after a failed phase queues that phase, as before', () => {
+    const failed = reduce(atVerification(), ev({ type: 'phase.failed', phaseId: 'verification', reason: 'verification_failed', fingerprint: 'f1' }, { phaseRunId: 'pr3' }));
+    expect(reduce(failed, ev({ type: 'job.retried' }, { actor: user })).status).toBe('queued');
+  });
+
   it('analysis success opens the plan gate', () => {
     const s = replay(upTo(5));
     expect(s.status).toBe('waiting');

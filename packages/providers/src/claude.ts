@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { createSdkMcpServer, query, tool, type ModelInfo as SdkModelInfo, type Options, type Query, type SDKMessage, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import { AsyncQueue } from './queue.js';
+import { claudeCommand } from './claude-command.js';
 import { tmpdir } from 'node:os';
 import type { AgentEvent, AgentSession, ModelInfo, ProviderAdapter, SessionOptions } from './types.js';
 
@@ -237,7 +238,7 @@ export class ClaudeAdapter implements ProviderAdapter {
 
   available(): Promise<{ ok: true } | { ok: false; reason: string }> {
     return new Promise(resolve => {
-      execFile('claude', ['auth', 'status', '--text'], { timeout: 30_000 }, (err, stdout, stderr) => {
+      execFile(claudeCommand(process.env, process.platform), ['auth', 'status', '--text'], { timeout: 30_000 }, (err, stdout, stderr) => {
         resolve(err ? { ok: false, reason: `claude auth status failed: ${(stderr || stdout || err.message).trim()}` } : { ok: true });
       });
     });

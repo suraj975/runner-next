@@ -1,6 +1,9 @@
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { checkSandbox } from '../../src/windows/preflight.js';
-import type { SandboxRun } from '../../src/windows/sandbox.js';
+import { ensureCodexHome, type SandboxRun } from '../../src/windows/sandbox.js';
 
 const result = (stdout: string, exitCode = 0) => ({ exitCode, stdout, stderr: exitCode ? 'MXC is not available' : '', durationMs: 1, timedOut: false });
 const sandbox = (stdout: string, exitCode = 0) => {
@@ -27,6 +30,18 @@ describe('the Windows sandbox check', () => {
     const r = await checkSandbox({ ...base, sandbox: sandbox('', 1).sandbox });
     expect(r).toMatchObject({ ok: false, check: 'windows_sandbox' });
     expect((r as { output: string }).output).toMatch(/MXC.*codex\.exe[\s\S]*MXC is not available/);
+  });
+
+  it('makes the runner\'s Codex home on a fresh machine, where codex app-server would exit 1 without it', () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'rn-codex-home-'));
+    try {
+      const home = ensureCodexHome(dataDir);
+      expect(home).toBe(join(dataDir, 'codex-home'));
+      expect(existsSync(home)).toBe(true);
+      expect(ensureCodexHome(dataDir)).toBe(home);
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true });
+    }
   });
 
   it('names the sandbox when codex.exe cannot be started', async () => {
