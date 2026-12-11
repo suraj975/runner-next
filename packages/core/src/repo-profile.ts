@@ -54,9 +54,10 @@ export interface RepoProfile {
   pullRequest: { titleFormat: string };
   /**
    * The unattended browser check: which browser it drives, and whether a failed criterion sends the job to Fix
-   * (`fix`, at most `maxFixRounds` times) or is only shown at the push approval (`report`).
+   * (`fix`, at most `maxFixRounds` times) or is only shown at the push approval (`report`). `everyRound`: after a change,
+   * `changed` checks a passed criterion again only when the change can affect it (plan 48); `all` checks every one.
    */
-  browserCheck: { tool: 'playwright' | 'chrome-devtools'; onFail: 'report' | 'fix'; maxFixRounds: number };
+  browserCheck: { tool: 'playwright' | 'chrome-devtools'; onFail: 'report' | 'fix'; maxFixRounds: number; everyRound: 'changed' | 'all' };
   /** The pipeline New job preselects, and `POST /jobs` uses when it names none. */
   defaultTemplate?: string;
 }
@@ -125,6 +126,7 @@ export const RepoProfileSchema = z.object({
     tool: z.enum(['playwright', 'chrome-devtools']).default('playwright'),
     onFail: z.enum(['report', 'fix']).default('report'),
     maxFixRounds: z.number().int().min(1).max(5).default(2),
+    everyRound: z.enum(['changed', 'all']).default('changed'),
   }).strict().prefault({}),
   defaultTemplate: z.string().refine(t => t in TEMPLATES, `must be one of the pipelines: ${Object.keys(TEMPLATES).join(', ')}`).optional(),
 }).strict().superRefine((p, ctx) => {

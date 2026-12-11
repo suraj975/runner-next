@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { cleanup, render, screen, within } from '@testing-library/react';
 import { Markdown } from './Markdown';
+import { LinksContext } from '../lib/links';
 
 afterEach(cleanup);
 
@@ -108,5 +109,32 @@ describe('Markdown as agents write it', () => {
     const { container } = render(<Markdown text={'<img src=x onerror=alert(1)> <script>alert(1)</script>'} />);
     expect(container.querySelector('img, script')).toBeNull();
     expect(container.textContent).toContain('<img src=x onerror=alert(1)>');
+  });
+});
+
+describe('Markdown links to what it names', () => {
+  const links = { jira: 'https://acme.atlassian.net', projects: ['EST'], code: { provider: 'azure-devops' as const, web: 'https://dev.azure.com/acme/Refunds/_git/admin' }, branch: null };
+  const at = (text: string) => render(<LinksContext.Provider value={links}><Markdown text={text} /></LinksContext.Provider>);
+
+  it('links ticket keys and pull requests in text, lists and tables, opening in a new tab', () => {
+    at('This is **EST-3811**, in PR !482.\n\n- also EST-3790\n\n| t |\n|---|\n| EST-1 |');
+    const a = screen.getByRole('link', { name: 'EST-3811' });
+    expect(a.getAttribute('href')).toBe('https://acme.atlassian.net/browse/EST-3811');
+    expect(a.getAttribute('target')).toBe('_blank');
+    expect(screen.getByRole('link', { name: '!482' }).getAttribute('href')).toBe('https://dev.azure.com/acme/Refunds/_git/admin/pullrequest/482');
+    expect(screen.getByRole('link', { name: 'EST-3790' })).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'EST-1' })).toBeTruthy();
+  });
+
+  it('links a commit or a key written as code, and leaves other code alone', () => {
+    at('Commit `53f928f` for `EST-3811` in `RefundTable.tsx`.');
+    expect(screen.getByRole('link', { name: '53f928f' }).getAttribute('href')).toBe('https://dev.azure.com/acme/Refunds/_git/admin/commit/53f928f');
+    expect(screen.getByRole('link', { name: 'EST-3811' })).toBeTruthy();
+    expect(screen.getAllByRole('link')).toHaveLength(2);
+  });
+
+  it('links nothing without the addresses', () => {
+    render(<Markdown text={'EST-3811 in PR !482, commit `53f928f`.'} />);
+    expect(screen.queryAllByRole('link')).toHaveLength(0);
   });
 });

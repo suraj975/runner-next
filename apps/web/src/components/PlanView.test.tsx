@@ -142,3 +142,13 @@ describe('PlanView leads with the answer', () => {
     expect(screen.getByRole('region', { name: 'At a glance' })).toBeTruthy();
   });
 });
+
+describe('a revision approved because it had no blockers (plan 48)', () => {
+  it('says so, and opens on what changed', () => {
+    const v1 = JSON.stringify({ summary: 'Refund table', steps: [{ title: 'Table', detail: 'd', files: ['RefundTable.tsx'] }], risks: [], readiness: 'ready' });
+    const v2 = JSON.stringify({ summary: 'Refund table, with the rejection reason', steps: [{ title: 'Table', detail: 'd', files: ['RefundTable.tsx'] }, { title: 'Show the rejection reason', detail: 'Reason column', files: ['RefundTable.tsx'] }], risks: [], readiness: 'ready' });
+    render(<PlanView content={v2} revision={2} approved approvedBy="no_blockers" canRevise={false} onRevise={async () => {}} previous={v1} />);
+    expect(screen.getByText('Approved automatically · no blockers')).toBeTruthy();
+    expect(screen.getByRole('radio', { name: 'What changed' }).getAttribute('aria-checked')).toBe('true');
+  });
+});

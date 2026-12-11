@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, extname, join } from 'node:path';
 import {
-  agentFor, getPhase, lessonsForPhase, templateFor, modelFor, previousAgentPhase, skillChoices,
+  agentFor, allowedActions, DOMAIN_CHOICES, getPhase, lessonsForPhase, templateFor, modelFor, previousAgentPhase, skillChoices,
   type JobId, type JobState, type McpServer, type MessageAttachment, type PhaseDef, type PhaseRunId, type RepoProfile,
 } from '@runner-next/core';
 import type { AgentEvent, AgentSession, PhaseTool, ProviderAdapter, SessionOptions, ToolDecision } from '@runner-next/providers';
@@ -16,6 +16,7 @@ import { buildPhaseTools, OUTPUT_TOOLS, SubmitRejected, type FindingValidation, 
 import { buildPhasePrompt, buildSystemPrompt, gateContext, reminderFor, type PhaseContext } from './prompts.js';
 import { selectSkills, skillReport, SKILL_PHASES, type Skill, type SkillPhase } from './skills.js';
 import { McpEnvMissingError, sessionMcpServers, withoutMcpEnv, type McpValues } from './mcp-servers.js';
+import type { InstallPackagesInput } from './install-packages.js';
 import { attachmentsDir, fetchMessageFiles, withFiles } from './attachments.js';
 import type { ChangeSet } from './git.js';
 
@@ -216,6 +217,8 @@ interface OpenArgs {
   builderSessionId: string | null;
   skillPhase: SkillPhase | null;
   readDirs?: string[];
+  /** A session to resume whatever the kind: a phase started again with more domains (plan 44). */
+  resumeSessionId?: string | null;
   mcpServers?: SessionOptions['mcpServers'];
   /** Changes when the project instructions change, so the session is restarted with them. */
   systemPromptKey?: string;
@@ -232,7 +235,7 @@ async function openSession(deps: AgentPhaseDeps, a: OpenArgs): Promise<{ live: L
   const runnerPolicy = createPolicy({ access: a.access, worktree: a.worktree, forbiddenPaths: a.profile.forbiddenPaths });
   const beforeTool = win()?.windowsPolicy(runnerPolicy, { access: a.access, worktree: a.worktree, forbiddenPaths: a.profile.forbiddenPaths }) ?? runnerPolicy;
   const toolMap = new Map(a.tools.map(t => [t.name, t]));
-  let resume = a.kind === 'builder' ? a.builderSessionId : null;
+  let resume = a.resumeSessionId ?? (a.kind === 'builder' ? a.builderSessionId : null);
 
   if (a.kind === 'builder') {
     const existing = deps.sessions.get(a.job.id);
@@ -310,6 +313,10 @@ export async function runAgentPhase(deps: AgentPhaseDeps, a: {
   job: JobState; generation: number; phaseRunId: PhaseRunId; phase: PhaseDef; profile: RepoProfile; allowedDomains: string[]; worktree: string; ctx: PhaseContext; builderSessionId: string | null;
   /** The UI check phase's browser, and the folder it saves screenshots in. */
   uiCheck?: { mcpServers: NonNullable<SessionOptions['mcpServers']>; screenshotDir: string };
+  /** The domains this agent may reach now, for a session started again after the operator allowed one (plan 44). */
+  currentDomains?: () => Promise<string[]>;
+  /** Installs packages in the worktree on the host (plan 45); write phases offer it as `install_packages`. */
+  install?: (input: InstallPackagesInput) => Promise<{ ok: boolean; text: string }>;
 }): Promise<PhaseOutcome> {
   const { client } = deps;
   const jobId = a.job.id;
@@ -320,8 +327,18 @@ export async function runAgentPhase(deps: AgentPhaseDeps, a: {
   let reviewVerdict: ReviewOut | null = null;
   let validation: FindingValidation | null = null;
   let validationAsked = false;
+  let domains = a.allowedDomains;
+  /** A site the operator allowed while the session ran; the session starts again with it when the turn ends. */
+  let allowedHost: string | null = null;
   const withMessageFiles = async (m: { body: string; attachments?: MessageAttachment[] }) =>
     withFiles(m.body, await fetchMessageFiles(client, jobId, dirname(a.worktree), m.attachments, deps.log ?? (() => {})));
+
+  const ask = async (q: string, options: string[], domain?: { host: string }) => {
+    const id = randomUUID();
+    const answered = new Promise<string>(resolve => { question = { id, resolve }; });
+    await report([{ type: 'question.asked', questionId: id, question: q, options, ...(domain ? { domain } : {}) }]);
+    return answered;
+  };
 
   const sink: PhaseToolSink = {
     async submitOutput(output, content) {
@@ -337,11 +354,15 @@ export async function runAgentPhase(deps: AgentPhaseDeps, a: {
       }
       if (output === 'review') reviewVerdict = JSON.parse(content);
     },
-    async askOperator(q, options) {
-      const id = randomUUID();
-      const answered = new Promise<string>(resolve => { question = { id, resolve }; });
-      await report([{ type: 'question.asked', questionId: id, question: q, options }]);
-      return answered;
+    askOperator: (q, options) => ask(q, options),
+    ...(a.install ? { installPackages: a.install } : {}),
+    async offerFix() { return 'offer_fix works only in the chat with the operator after review; nothing was offered. Go on with the phase.'; },
+    async requestDomain(host, why) {
+      if (domains.includes(host)) return 'already';
+      const answer = await ask(`The agent needs to reach ${host}: ${why}`, Object.values(DOMAIN_CHOICES), { host });
+      if (answer !== DOMAIN_CHOICES.all && answer !== DOMAIN_CHOICES.repo) return 'refused';
+      allowedHost = host;
+      return 'allowed';
     },
     async validateFindings(v) {
       validation = v;
@@ -354,17 +375,18 @@ export async function runAgentPhase(deps: AgentPhaseDeps, a: {
   const tools = phaseTools.map(t => guarded(t, () => { stale = true; }));
   const required = a.phase.outputs.filter(o => OUTPUT_TOOLS[o]);
 
-  let opened: Awaited<ReturnType<typeof openSession>>;
-  try {
-    opened = await openSession(deps, {
+  const open = (allowedDomains: string[], resume: string | null) => openSession(deps, {
       job: a.job, model: modelFor(a.job, a.phase), kind: a.phase.session === 'fresh' ? 'fresh' : 'builder', access: a.phase.access ?? 'read', tools,
-      worktree: a.worktree, profile: a.profile, allowedDomains: a.allowedDomains, systemPrompt: buildSystemPrompt(a.ctx), builderSessionId: a.builderSessionId,
+      worktree: a.worktree, profile: a.profile, allowedDomains, systemPrompt: buildSystemPrompt(a.ctx), builderSessionId: resume ?? a.builderSessionId, resumeSessionId: resume,
       skillPhase: skillPhaseFor(a.phase.id, a.ctx.feedbackKind),
       // Lesson text is in the system prompt too, so a lesson kept or edited mid-job starts a resumed session.
       systemPromptKey: (a.ctx.projectInstructions ?? []).map(i => i.path).join(',') + lessonHash(a.ctx),
       readDirs: [attachmentsDir(dirname(a.worktree))],
       ...(a.uiCheck ? { mcpServers: a.uiCheck.mcpServers } : {}),
     });
+  let opened: Awaited<ReturnType<typeof openSession>>;
+  try {
+    opened = await open(a.allowedDomains, null);
   } catch (e) {
     if (e instanceof McpEnvMissingError) {
       activity.push({ kind: 'text', payload: { text: `The runner cannot start this phase: ${e.message}` } });
@@ -373,8 +395,8 @@ export async function runAgentPhase(deps: AgentPhaseDeps, a: {
     }
     return { kind: 'failed', reason: 'provider_error', detail: e instanceof Error ? e.message : String(e) };
   }
-  const { live } = opened;
-  const session = live.session;
+  let { live } = opened;
+  let session = live.session;
   const fresh = a.phase.session === 'fresh';
 
   let busy = false;
@@ -511,6 +533,21 @@ export async function runAgentPhase(deps: AgentPhaseDeps, a: {
       if (!await poll()) return finish({ kind: 'aborted' });
       if (busy || paused) continue;
 
+      if (allowedHost) {
+        const host = allowedHost;
+        allowedHost = null;
+        domains = await (a.currentDomains ?? (async () => (await client.inbox(jobId, a.generation)).allowedDomains ?? domains))();
+        const resume = session.sessionId;
+        // A builder session is closed by openSession when its key changes; a fresh one is not kept anywhere.
+        if (fresh) await session.close();
+        ({ live } = await open(domains, resume));
+        session = live.session;
+        await send(domains.includes(host)
+          ? `${host} can now be reached. Go on with the phase where you left off; run again what failed.`
+          : `${host} was allowed, but commands from this agent cannot reach any site on this runner. Go on without it and say so in what you submit.`);
+        continue;
+      }
+
       const missing = required.filter(o => !built.submitted.has(o));
       if (missing.length === 0) {
         const verdict = reviewVerdict as ReviewOut | null;
@@ -560,6 +597,16 @@ export async function runDiscussionTurn(deps: AgentPhaseDeps, a: {
   const sink: PhaseToolSink = {
     async submitOutput(output, content) { await report([{ type: 'phase.output_submitted', output, content }]); },
     async askOperator() { return 'The operator is reading this conversation; put your question in your reply instead.'; },
+    // Same tools as the phase, so the phase's session is reused; the operator answers in the chat, not mid-turn.
+    async requestDomain(host) { return a.allowedDomains.includes(host) ? 'already' : 'in_reply'; },
+    async offerFix(change, kind) {
+      if (kind === 'plan' && !allowedActions(a.job).includes('updatePlan')) return 'Update the plan is not available now: the job is not past review or has no plan. Describe what was missed in your reply instead.';
+      if (kind === 'fix' && !allowedActions(a.job).includes('sendBackToFix')) return 'Send to fix is not available now: the job is not past review. Describe the change in your reply instead.';
+      await client.activity(a.job.id, a.generation, a.phaseRunId, [{ kind: 'fix_offer', payload: { change, kind } }]);
+      return kind === 'plan'
+        ? 'The operator now sees Update the plan and Update the plan and fix with this line under your reply. Change nothing now: say in your reply what the plan will add; the analysis adds it.'
+        : 'The operator now sees a Send to fix button with this line under your reply. Change nothing now: say in your reply what you will change; Fix does it.';
+    },
     // The same tools as the phase, so the chat keeps the phase's session.
     proposeLesson: p => client.proposeLesson(a.job.id, a.generation, p),
   };

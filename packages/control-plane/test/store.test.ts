@@ -105,6 +105,6 @@ describe('EventStore', () => {
     const { db } = memoryStore();
     migrate(db);
     migrate(db);
-    expect((db.prepare('SELECT count(*) n FROM schema_migrations').get() as { n: number }).n).toBe(24);
+    expect((db.prepare('SELECT count(*) n FROM schema_migrations').get() as { n: number }).n).toBe(25);
   });
 });

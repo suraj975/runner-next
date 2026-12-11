@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { render, screen, cleanup, fireEvent, waitFor, within } from '@testing-library/react';
-import { ActivityStream, Timeline, browserChecks, operatorMessages } from './Activity';
+import { ActivityStream, type FixOffer, DownloadTimeline, Timeline, browserChecks, operatorMessages } from './Activity';
 import type { StoredEvent, ActivityItem } from '../lib/api';
 
 afterEach(cleanup);
@@ -297,5 +297,136 @@ describe('browser check results in the activity', () => {
     expect(card.textContent).toMatch(/Browser check: 0 of 2 passed/);
     expect(card.textContent).toMatch(/2 not checked · Local · Claude in Chrome/);
     expect(screen.queryByText(/could not reach the app/)).toBeNull();
+  });
+});
+
+describe('downloading the timeline', () => {
+  it('saves every event as <ticket>-timeline.json, oldest first, with the summary the tab shows', async () => {
+    const events = [
+      ev(2, '2026-11-26T09:00:01Z', { type: 'pull_request.checked', state: 'open', actor: { kind: 'runner', id: 'mac' } }),
+      ev(1, '2026-11-26T09:00:00Z', { type: 'job.continued', body: 'Rename the button to Save', round: 2 }),
+    ];
+    let blob: Blob | undefined;
+    URL.createObjectURL = vi.fn((b: Blob) => { blob = b; return 'blob:timeline'; });
+    URL.revokeObjectURL = vi.fn();
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      expect(this.download).toBe('SHOP-1-timeline.json');
+      expect(this.href).toBe('blob:timeline');
+    });
+    render(<DownloadTimeline ticketKey="SHOP-1" events={events} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Download timeline' }));
+    expect(click).toHaveBeenCalledOnce();
+    const file = JSON.parse(await new Promise<string>(done => { const r = new FileReader(); r.onload = () => done(r.result as string); r.readAsText(blob!); }));
+    expect(file.ticketKey).toBe('SHOP-1');
+    expect(file.events.map((e: { seq: number }) => e.seq)).toEqual([1, 2]);
+    expect(file.events[1]).toMatchObject({ seq: 2, at: '2026-11-26T09:00:01Z', type: 'pull_request.checked', actor: 'runner:mac', summary: 'the pull request is open' });
+    expect(file.events[1].event.state).toBe('open');
+    click.mockRestore();
+  });
+
+  it('is disabled while there are no events', () => {
+    render(<DownloadTimeline ticketKey="SHOP-1" events={[]} />);
+    expect((screen.getByRole('button', { name: 'Download timeline' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+});
+
+describe('links in the operator\'s own messages (plan 46)', () => {
+  it('links the tickets and addresses the operator wrote, and nothing without the addresses', async () => {
+    const { LinksContext } = await import('../lib/links');
+    const events = [ev(1, '2026-12-10T10:00:00Z', { type: 'message.queued', messageId: 'm1', body: 'Same as EST-3790? See https://example.com/x.' })];
+    const links = { jira: 'https://acme.atlassian.net', projects: ['EST'], code: null, branch: null };
+    render(<LinksContext.Provider value={links}><ActivityStream items={[]} messages={operatorMessages(events)} /></LinksContext.Provider>);
+    expect(screen.getByRole('link', { name: 'EST-3790' }).getAttribute('href')).toBe('https://acme.atlassian.net/browse/EST-3790');
+    expect(screen.getByRole('link', { name: 'https://example.com/x' })).toBeTruthy();
+    cleanup();
+    render(<ActivityStream items={[]} messages={operatorMessages(events)} />);
+    expect(screen.queryByRole('link', { name: 'EST-3790' })).toBeNull();
+  });
+});
+
+describe('Send to fix under the reply that offers it (plan 46)', () => {
+  const change = 'Right-align totals on phones; rename the column to Refund amount.';
+  const items: ActivityItem[] = [
+    { seq: 1, phaseRunId: null, kind: 'text', payload: { text: 'That is a change to RefundTable.tsx.' }, at: '2026-12-10T10:00:02Z' },
+    { seq: 2, phaseRunId: null, kind: 'fix_offer', payload: { change }, at: '2026-12-10T10:00:03Z' },
+  ];
+  const asked = [ev(1, '2026-12-10T10:00:01Z', { type: 'message.queued', messageId: 'm1', body: 'Right-align them on the phone too' })];
+  const offer = (over: Partial<FixOffer> = {}): FixOffer => ({ fix: vi.fn(async () => {}), plan: vi.fn(async () => {}), ...over });
+
+  it('shows the chip with its line; Send to fix sends the line', async () => {
+    const o = offer();
+    render(<ActivityStream items={items} messages={operatorMessages(asked)} fixOffer={o} />);
+    expect(screen.getByText(/Right-align totals on phones/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Send to fix' }));
+    await waitFor(() => expect(o.fix).toHaveBeenCalledWith(change));
+  });
+
+  it('Edit turns the line into a box right there; Edit is disabled while editing, Cancel puts the line back, an empty box cannot be sent', async () => {
+    const o = offer();
+    render(<ActivityStream items={items} messages={operatorMessages(asked)} fixOffer={o} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    const box = screen.getByRole('textbox', { name: 'Editing what will be sent' }) as HTMLTextAreaElement;
+    expect(box.value).toBe(change);
+    expect((screen.getByRole('button', { name: 'Editing…' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(box, { target: { value: '' } });
+    expect((screen.getByRole('button', { name: 'Send to fix' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(screen.getByText(/Right-align totals on phones/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'Editing what will be sent' }), { target: { value: 'Only right-align the totals.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send to fix' }));
+    await waitFor(() => expect(o.fix).toHaveBeenCalledWith('Only right-align the totals.'));
+  });
+
+  it('is gone when Send back to fix is not allowed, or once the operator wrote again', () => {
+    render(<ActivityStream items={items} messages={operatorMessages(asked)} fixOffer={offer({ fix: null })} />);
+    expect(screen.queryByRole('button', { name: 'Send to fix' })).toBeNull();
+    cleanup();
+    const later = [...asked, ev(3, '2026-12-10T10:00:09Z', { type: 'message.queued', messageId: 'm2', body: 'and the header?' })];
+    render(<ActivityStream items={items} messages={operatorMessages(later)} fixOffer={offer()} />);
+    expect(screen.queryByRole('button', { name: 'Send to fix' })).toBeNull();
+  });
+
+  it('only the newest offer has the chip', () => {
+    const two: ActivityItem[] = [...items, { seq: 3, phaseRunId: null, kind: 'fix_offer', payload: { change: 'Only the header.' }, at: '2026-12-10T10:00:05Z' }];
+    render(<ActivityStream items={two} messages={operatorMessages(asked)} fixOffer={offer()} />);
+    expect(screen.getAllByRole('button', { name: 'Send to fix' })).toHaveLength(1);
+    expect(screen.getByText(/Only the header\./)).toBeTruthy();
+    expect(screen.queryByText(/Right-align totals on phones/)).toBeNull();
+  });
+});
+
+describe('Update the plan under the reply that offers it (plan 48)', () => {
+  const change = 'Show the rejection reason for rejected refunds (ticket criterion 4).';
+  const items: ActivityItem[] = [
+    { seq: 1, phaseRunId: null, kind: 'text', payload: { text: 'The plan has no step for it.' }, at: '2026-12-10T10:00:02Z' },
+    { seq: 2, phaseRunId: null, kind: 'fix_offer', payload: { change, kind: 'plan' }, at: '2026-12-10T10:00:03Z' },
+  ];
+  const asked = [ev(1, '2026-12-10T10:00:01Z', { type: 'message.queued', messageId: 'm1', body: 'The plan missed the rejection reason' })];
+
+  it('shows both chips, not Send to fix; each sends the line with where the job goes next', async () => {
+    const o: FixOffer = { fix: vi.fn(async () => {}), plan: vi.fn(async () => {}) };
+    render(<ActivityStream items={items} messages={operatorMessages(asked)} fixOffer={o} />);
+    expect(screen.queryByRole('button', { name: 'Send to fix' })).toBeNull();
+    expect(screen.getByText(/Adds: “Show the rejection reason/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Update the plan' }));
+    await waitFor(() => expect(o.plan).toHaveBeenCalledWith(change, 'approve'));
+    fireEvent.click(screen.getByRole('button', { name: 'Update the plan and fix' }));
+    await waitFor(() => expect(o.plan).toHaveBeenCalledWith(change, 'fix'));
+  });
+
+  it('Edit edits the line in place and both chips send the edited text', async () => {
+    const o: FixOffer = { fix: null, plan: vi.fn(async () => {}) };
+    render(<ActivityStream items={items} messages={operatorMessages(asked)} fixOffer={o} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'Editing what will be added' }), { target: { value: 'Show the reason; Not recorded when empty.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Update the plan and fix' }));
+    await waitFor(() => expect(o.plan).toHaveBeenCalledWith('Show the reason; Not recorded when empty.', 'fix'));
+  });
+
+  it('is gone where the plan cannot be updated', () => {
+    render(<ActivityStream items={items} messages={operatorMessages(asked)} fixOffer={{ fix: vi.fn(), plan: null }} />);
+    expect(screen.queryByRole('button', { name: 'Update the plan' })).toBeNull();
   });
 });

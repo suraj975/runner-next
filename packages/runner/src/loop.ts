@@ -16,7 +16,10 @@ import type { PhaseContext } from './prompts.js';
 import { fingerprint, runVerification, verifiedCommitDrift } from './verify.js';
 import { pullRequestBody, pullRequestTitle, replyToPrComments, runPush, type CodeHost } from './push.js';
 import type { Skill } from './skills.js';
-import { ensureAttachments, fetchMessageFiles, type DownloadOutcome } from './attachments.js';
+import { attachmentsDir, ensureAttachments, fetchMessageFiles, savedAttachments, type DownloadOutcome } from './attachments.js';
+import { designImages } from './design-check.js';
+import { runInstall } from './install-packages.js';
+import { repoWebOf } from './code-hosts.js';
 import { buildHandoff } from './handoff.js';
 import { CLEANUP_EVERY_MS, cleanupWorktrees, everyInterval } from './cleanup.js';
 import { browserMcpServer } from './browser-mcp.js';
@@ -138,6 +141,7 @@ async function buildContext(deps: RunnerDeps, job: JobState, phaseId: string, re
   const sentFiles = phaseId !== 'implementation' ? undefined : job.fixRequest ? job.fixRequest.attachments : followUp ? job.followUps.at(-1)?.attachments : undefined;
   return {
     attachments,
+    ...(phaseId === 'ui_check' ? { designImages: designImages(jobDir, attachments) } : {}),
     requestFiles: await fetchMessageFiles(deps.client, job.id, jobDir, sentFiles, deps.log ?? (() => {})),
     implementationReport: followUp ? (await deps.client.latestArtifact(job.id, 'implementation_report'))?.content ?? null : null,
     job, phase, attemptNo: job.attempts[phaseId] ?? 1, repoName,
@@ -149,10 +153,20 @@ async function buildContext(deps: RunnerDeps, job: JobState, phaseId: string, re
     reviewGuidelines: forReview ? await fileAt(worktree, job.baseCommit!, profile.reviewGuidelines) : null,
     projectInstructions: job.baseCommit ? await readInstructions(worktree, job.baseCommit, profile) : [],
     // The review judges only a check of the commit under review; implementation gets the latest, whichever commit.
+    uiCheckRound: phaseId === 'ui_check' ? await uiCheckRound(worktree, job, profile, uiCheck?.content ?? null) : null,
     uiCheckResult: !uiCheck ? null
       : forReview ? (JSON.parse(uiCheck.content).commit === job.headCommit ? uiCheck.content : null)
       : phaseId === 'implementation' ? uiCheck.content : null,
   };
+}
+
+/** A browser check after a change: the request, and unless the repo checks everything every round, the last check and what changed since. */
+export async function uiCheckRound(worktree: string, job: JobState, profile: RepoProfile, previous: string | null): Promise<PhaseContext['uiCheckRound']> {
+  const commit = previous && profile.browserCheck.everyRound === 'changed' ? (JSON.parse(previous) as { commit?: string }).commit : undefined;
+  // A rewind that reset the worktree can drop the commit the last check saw; then every criterion is checked.
+  const changed = commit ? await changedFiles(worktree, commit).catch(() => null) : null;
+  if (!job.checkRequest && !changed) return null;
+  return { request: job.checkRequest, previous: changed ? previous : null, changedFiles: changed ?? [] };
 }
 
 /**
@@ -587,7 +601,7 @@ export async function driveJob(deps: RunnerDeps, claim: Claim, signal?: AbortSig
         provider: 'claude', job, generation, worktree, profile, allowedDomains: [], access: 'read', model: first.provider === 'claude' ? first.model : '',
         sessionId: null, writablePaths: [], deniedReadPaths: deniedReadPaths(cfg.dataDir),
         env: { ...uiCheckEnv(withoutMcpEnv(sessionEnv(cfg.allowApiKey), await client.mcpServers()), login), TMPDIR: shotsDir }, purpose: 'ui_check', cwd: workspace,
-        uiCheck: { mcpConfigPath, brief: uiCheckBrief({ ticketKey: job.ticketKey, jobId, criteria, testLogin: Boolean(login.PREVIEW_LOGIN_EMAIL && login.PREVIEW_LOGIN_PASSWORD), apps: Object.entries(job.previews).flatMap(([name, p]) => p.status === 'ready' && p.url ? [{ name, url: p.url }] : []) }) },
+        uiCheck: { mcpConfigPath, readDir: attachmentsDir(jobDir), brief: uiCheckBrief({ ticketKey: job.ticketKey, jobId, criteria, designImages: designImages(jobDir, savedAttachments(jobDir)), testLogin: Boolean(login.PREVIEW_LOGIN_EMAIL && login.PREVIEW_LOGIN_PASSWORD), apps: Object.entries(job.previews).flatMap(([name, p]) => p.status === 'ready' && p.url ? [{ name, url: p.url }] : []) }) },
         ...(cfg.stallMinutes > 0 ? { idleMs: cfg.stallMinutes * 60_000 } : {}),
       });
     } finally {
@@ -705,7 +719,11 @@ export async function driveJob(deps: RunnerDeps, claim: Claim, signal?: AbortSig
       }
       let outcome: Awaited<ReturnType<typeof runAgentPhase>>;
       try {
-        outcome = await runAgentPhase(await phaseDeps(adapter, skills), { job, generation, phaseRunId, phase, profile, allowedDomains: await domainsFor(adapter.name, inbox), worktree, ctx, builderSessionId, ...(uiCheck ? { uiCheck } : {}) });
+        outcome = await runAgentPhase(await phaseDeps(adapter, skills), {
+          job, generation, phaseRunId, phase, profile, allowedDomains: await domainsFor(adapter.name, inbox), worktree, ctx, builderSessionId, ...(uiCheck ? { uiCheck } : {}),
+          currentDomains: async () => domainsFor(adapter.name, await client.inbox(jobId, generation)),
+          install: input => runInstall(deps.run, worktree, input),
+        });
       } finally {
         if (phaseId === 'ui_check') {
           await state.previews.stop(jobId);
@@ -718,12 +736,13 @@ export async function driveJob(deps: RunnerDeps, claim: Claim, signal?: AbortSig
       return;
     }
     if (phaseId === 'verification') {
-      const { result, setupRan } = await runVerification({ run: deps.run }, {
-        worktree, jobDir, baseCommit: job.baseCommit!, profile, ticketKey: job.ticketKey, setupDone: existsSync(setupMarker),
+      const { result, setupRan, setupHash } = await runVerification({ run: deps.run }, {
+        worktree, jobDir, baseCommit: job.baseCommit!, profile, ticketKey: job.ticketKey,
+        lastSetup: existsSync(setupMarker) ? readFileSync(setupMarker, 'utf8').trim() : null,
       });
       if (setupRan && result.checks.every(c => c.name !== 'setup' || c.exitCode === 0)) {
         mkdirSync(jobDir, { recursive: true });
-        writeFileSync(setupMarker, new Date().toISOString());
+        writeFileSync(setupMarker, setupHash);
       }
       const fp = fingerprint(result);
       // What the operator reviews before approving the push: the verified commit, file by file.
@@ -815,11 +834,12 @@ export async function runLoop(deps: RunnerDeps, signal: AbortSignal): Promise<vo
   let greeted = false;
   let models: Record<string, ModelInfo[]> | null = null;
   let envNames: string[] = [];
+  const repoWebs: Record<string, { provider: 'github' | 'azure-devops'; web: string }> = {};
   const hello = async () => {
     if (greeted) return;
     models ??= await listModels(deps.adapters, log);
     const agents = await agentStatus(deps.adapters, state.network);
-    greeted = await client.hello({ name: cfg.name, repoIds: cfg.repoIds, capabilities: [], toolchain: {}, skills: [...deps.skills.values()], dataDir: cfg.dataDir, models, agents, envNames })
+    greeted = await client.hello({ name: cfg.name, repoIds: cfg.repoIds, capabilities: [], toolchain: {}, skills: [...deps.skills.values()], dataDir: cfg.dataDir, models, agents, envNames, repoWeb: repoWebs })
       .then(() => true, e => { log(`hello failed: ${e instanceof Error ? e.message : String(e)}`); return false; });
   };
   const cleanup = everyInterval(async () => {
@@ -857,6 +877,11 @@ export async function runLoop(deps: RunnerDeps, signal: AbortSignal): Promise<vo
     if (claimed && !drives.has(claimed.job.id)) {
       const id = claimed.job.id;
       log(`claimed ${claimed.job.ticketKey} (${id}) at ${claimed.job.status}/${claimed.job.phase}, generation ${claimed.generation}`);
+      if (!repoWebs[claimed.repo.id]) {
+        // The job page links commits, pull requests and the branch to the repo's page; the next hello tells it where that is.
+        const web = await repoWebOf(claimed.repo.profile).catch(() => null);
+        if (web) { repoWebs[claimed.repo.id] = web; greeted = false; }
+      }
       drives.set(id, driveJob(deps, claimed, signal, state).catch(e => log(`job ${id}: ${String(e)}`)).finally(() => drives.delete(id)));
       continue;
     }

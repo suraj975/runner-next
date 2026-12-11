@@ -18,6 +18,8 @@ const SUPERSEDING: Partial<Record<JobEvent['type'], string>> = {
   'job.cancelled': 'cancelled',
 };
 
+export interface RepoWeb { provider: 'github' | 'azure-devops'; web: string }
+
 export class EventStore {
   /** The operators' comments on each job's change, kept in step with the job's events. */
   readonly comments: CommentStore;
@@ -229,12 +231,30 @@ export class EventStore {
     return { name: String(p.name ?? 'tool'), input: p.input };
   }
 
-  upsertRunner(id: string, r: { name: string; repoIds: string[]; capabilities: string[]; toolchain: Record<string, string>; skills?: Skill[]; dataDir?: string; models?: Partial<Record<ProviderName, ModelInfo[]>>; agents?: Partial<Record<ProviderName, AgentStatus>>; envNames?: string[] }, now: string): void {
+  upsertRunner(id: string, r: { name: string; repoIds: string[]; capabilities: string[]; toolchain: Record<string, string>; skills?: Skill[]; dataDir?: string; models?: Partial<Record<ProviderName, ModelInfo[]>>; agents?: Partial<Record<ProviderName, AgentStatus>>; envNames?: string[]; repoWeb?: Record<string, RepoWeb> }, now: string): void {
+    // A hello names only the repos this runner has claimed jobs of since it started; the ones it named before are kept.
     this.db.prepare(`
-      INSERT INTO runners (id, name, repo_ids_json, capabilities_json, toolchain_json, skills_json, data_dir, models_json, agents_json, env_names_json, last_seen_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO runners (id, name, repo_ids_json, capabilities_json, toolchain_json, skills_json, data_dir, models_json, agents_json, env_names_json, repo_web_json, last_seen_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (id) DO UPDATE SET name = excluded.name, repo_ids_json = excluded.repo_ids_json, capabilities_json = excluded.capabilities_json,
-        toolchain_json = excluded.toolchain_json, skills_json = excluded.skills_json, data_dir = excluded.data_dir, models_json = excluded.models_json, agents_json = excluded.agents_json, env_names_json = excluded.env_names_json, last_seen_at = excluded.last_seen_at
-    `).run(id, r.name, JSON.stringify(r.repoIds), JSON.stringify(r.capabilities), JSON.stringify(r.toolchain), JSON.stringify(r.skills ?? []), r.dataDir ?? null, JSON.stringify(r.models ?? {}), JSON.stringify(r.agents ?? {}), JSON.stringify(r.envNames ?? []), now);
+        toolchain_json = excluded.toolchain_json, skills_json = excluded.skills_json, data_dir = excluded.data_dir, models_json = excluded.models_json, agents_json = excluded.agents_json, env_names_json = excluded.env_names_json,
+        repo_web_json = json_patch(runners.repo_web_json, excluded.repo_web_json), last_seen_at = excluded.last_seen_at
+    `).run(id, r.name, JSON.stringify(r.repoIds), JSON.stringify(r.capabilities), JSON.stringify(r.toolchain), JSON.stringify(r.skills ?? []), r.dataDir ?? null, JSON.stringify(r.models ?? {}), JSON.stringify(r.agents ?? {}), JSON.stringify(r.envNames ?? []), JSON.stringify(r.repoWeb ?? {}), now);
+  }
+
+  /** The repo's page on its code host, from the runner that reported it most recently. */
+  repoWeb(repoId: string): RepoWeb | null {
+    const rows = this.db.prepare('SELECT repo_web_json FROM runners ORDER BY last_seen_at DESC').all() as Array<{ repo_web_json: string }>;
+    for (const r of rows) {
+      const web = (JSON.parse(r.repo_web_json) as Record<string, RepoWeb>)[repoId];
+      if (web) return web;
+    }
+    return null;
+  }
+
+  /** The Jira projects of the jobs here, so a key of another project is not taken for a ticket. */
+  ticketProjects(): string[] {
+    const rows = this.db.prepare(`SELECT DISTINCT substr(ticket_key, 1, instr(ticket_key, '-') - 1) AS p FROM jobs WHERE instr(ticket_key, '-') > 1 ORDER BY p`).all() as Array<{ p: string }>;
+    return rows.map(r => r.p);
   }
 
   /** Where the runner that last claimed the job keeps its worktree, if that runner said where its data lives. */

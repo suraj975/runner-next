@@ -36,6 +36,27 @@ export function parseRemote(remote: string): CodeHostTarget {
   throw new CodeHostError('bad_remote', `${url.hostname}${url.pathname} is not a GitHub.com or Azure DevOps repository URL`);
 }
 
+/** The repository's page on its code host, for links on the job page; null for a remote that is not one (plan 46). */
+export function repoWeb(remote: string): { provider: CodeHostTarget['provider']; web: string } | null {
+  let t: CodeHostTarget;
+  try {
+    t = parseRemote(remote);
+  } catch {
+    return null;
+  }
+  const e = encodeURIComponent;
+  return t.provider === 'github'
+    ? { provider: 'github', web: `https://github.com/${e(t.org)}/${e(t.repo)}` }
+    : { provider: 'azure-devops', web: `https://dev.azure.com/${e(t.org)}/${e(t.project)}/_git/${e(t.repo)}` };
+}
+
+/** The repo's page from its profile: the profile's remote, else the checkout's origin. */
+export async function repoWebOf(profile: RepoProfile): Promise<ReturnType<typeof repoWeb>> {
+  if (profile.codeHost.type === 'local') return null;
+  const remote = profile.codeHost.remote ?? await git(profile.path, ['remote', 'get-url', 'origin']);
+  return remote ? repoWeb(remote) : null;
+}
+
 export interface PushAuth { user: string; secret: string }
 
 /** The token travels as a one-off `http.extraheader`, so it is never written to a URL, config file or credential store. */

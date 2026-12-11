@@ -103,7 +103,7 @@ const AttachmentIds = z.object({ attachmentIds: z.array(z.string().min(1)).optio
 export function runCommand(deps: OperationDeps, jobId: string, input: unknown, actor: Actor): { job: JobState; allowedActions: ReturnType<typeof allowedActions> } {
   const raw = { ...(input as Record<string, unknown>) };
   delete raw.actor;
-  if ((raw.type === 'message' || raw.type === 'sendBackToFix') && raw.messageId === undefined) raw.messageId = deps.newId();
+  if ((raw.type === 'message' || raw.type === 'sendBackToFix' || raw.type === 'updatePlan') && raw.messageId === undefined) raw.messageId = deps.newId();
   if ('attachments' in raw) throw new HttpError(400, 'name the uploads to send in attachmentIds; the control plane attaches them', 'invalid_request');
   if (WITH_FILES.has(String(raw.type)) && raw.attachmentIds !== undefined) return deps.store.transaction(() => withFiles(deps, jobId, raw, actor));
   return dispatchCommand(deps, jobId, raw, actor);

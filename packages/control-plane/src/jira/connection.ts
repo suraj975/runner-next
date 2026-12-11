@@ -36,6 +36,11 @@ export class JiraConnection implements TrackerSource {
     return env ? { value: env, from: 'environment' } : null;
   }
 
+  /** The Jira site's address, for links to tickets. */
+  baseUrl(): string | null {
+    return this.site()?.baseUrl.replace(/\/$/, '') ?? null;
+  }
+
   async view(): Promise<JiraView> {
     return { site: this.site(), token: (await this.token())?.from ?? 'missing' };
   }

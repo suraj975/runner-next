@@ -13,7 +13,8 @@ import { streamJob } from '../lib/sse';
 import { TITLES } from '../lib/board';
 import { useMedia } from '../lib/media';
 import { ActionBar, ProofLine } from '../components/ActionBar';
-import { ActivityStream, browserChecks, operatorMessages, Timeline } from '../components/Activity';
+import { branchHref, LinksContext, ticketHref, type Links } from '../lib/links';
+import { type FixOffer, ActivityStream, browserChecks, DownloadTimeline, operatorMessages, Timeline } from '../components/Activity';
 import { PlanView } from '../components/PlanView';
 import { TerminalPanel } from '../components/TerminalPanel';
 import { ChangesView, type ChangeSet, type CommentsProps } from '../components/ChangesView';
@@ -35,6 +36,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '../components/shadcn/to
 import { cn } from '../lib/utils';
 import { ModelPicker } from '../components/ModelPicker';
 import { QuestionPicker } from '../components/QuestionPicker';
+import { DomainRequest } from '../components/DomainRequest';
 import { Composer } from '../components/Composer';
 import { useModels } from '../lib/models';
 import type { AgentModels } from '../lib/api';
@@ -66,6 +68,7 @@ export function JobPage({ id }: { id: string }) {
   const evidenceIds = useRef<Record<string, string>>({});
   const [verifyCommands, setVerifyCommands] = useState<string[]>([]);
   const [repoEnvs, setRepoEnvs] = useState<{ environments: Environment[]; defaultEnvironment?: string }>({ environments: [] });
+  const [repoName, setRepoName] = useState<string | null>(null);
   const [connected, setConnected] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [editor, setEditor] = useState<Editor>(loadEditor);
@@ -118,6 +121,7 @@ export function JobPage({ id }: { id: string }) {
     api.repos().then(rs => {
       const repo = rs.find(r => r.id === view.job.repoId);
       setVerifyCommands(repo?.profile.verify.map(v => v.name) ?? []);
+      setRepoName(repo?.name ?? null);
       setRepoEnvs({ environments: repo?.profile.environments ?? [], defaultEnvironment: repo?.profile.defaultEnvironment });
     }).catch(() => {});
   }, [view?.job.repoId]);
@@ -209,7 +213,9 @@ export function JobPage({ id }: { id: string }) {
   const template = templateFor(job);
   const phases = template.phases.filter(p => p.kind !== 'gate').map(p => p.id);
   const can = (a: string) => allowedActions.includes(a as never);
-  const pendingQuestion = [...events].reverse().find(e => e.event.type === 'question.asked')?.event as { questionId: string; question: string; options: string[] } | undefined;
+  const planApproval = [...events].reverse().find(e => e.event.type === 'gate.decided' && (e.event as { gate: string }).gate === 'plan');
+  const approvedWithoutBlockers = planApproval?.event.actor.id === 'plan_update';
+  const pendingQuestion = [...events].reverse().find(e => e.event.type === 'question.asked')?.event as { questionId: string; question: string; options: string[]; domain?: { host: string } } | undefined;
   const verification = (() => { try { return evidence.verification ? (JSON.parse(evidence.verification) as { status: string }).status : null; } catch { return null; } })();
   const working = job.status === 'running' && template.phases.find(p => p.id === job.phase)?.kind === 'agent';
   const card = cards[job.id] ?? NO_CARD;
@@ -277,7 +283,12 @@ export function JobPage({ id }: { id: string }) {
           <ul className="mt-1 list-disc pl-5 font-mono text-xs text-amber-700">{job.trustedInputsChanged.map(f => <li key={f}>{f}</li>)}</ul>
         </div>
       )}
-      {can('answer') && job.pendingQuestionId && pendingQuestion?.questionId === job.pendingQuestionId && (
+      {can('answer') && job.pendingQuestionId && pendingQuestion?.questionId === job.pendingQuestionId && pendingQuestion.domain && (
+        <DomainRequest host={pendingQuestion.domain.host} question={pendingQuestion.question} repoName={repoName ?? 'this repo'}
+          allow={async scope => { await api.addAllowedDomain(pendingQuestion.domain!.host, scope === 'repo' ? job.repoId : undefined); }}
+          answer={answer => send({ type: 'answer', questionId: job.pendingQuestionId!, answer })} />
+      )}
+      {can('answer') && job.pendingQuestionId && pendingQuestion?.questionId === job.pendingQuestionId && !pendingQuestion.domain && (
         <AnswerBox question={pendingQuestion.question} options={pendingQuestion.options}
           onAnswer={answer => send({ type: 'answer', questionId: job.pendingQuestionId!, answer })} />
       )}
@@ -340,6 +351,10 @@ export function JobPage({ id }: { id: string }) {
     onDelete: commentId => commentAction(() => api.deleteComment(id, commentId))(),
     onSend: (commentIds, note) => commentAction(async () => { await api.command(id, { type: 'sendBackToFix', body: note, commentIds }); await refresh(); })(),
   };
+  const fixOffer: FixOffer = {
+    fix: can('sendBackToFix') ? change => commandOrThrow({ type: 'sendBackToFix', body: change }) : null,
+    plan: can('updatePlan') ? (change, then) => commandOrThrow({ type: 'updatePlan', body: change, then }) : null,
+  };
   const composer = (fixed: boolean) => (
     <Composer canSend={can('message')} onSend={(body, attachmentIds) => commandOrThrow({ type: 'message', body, ...(attachmentIds ? { attachmentIds } : {}) })}
       fixed={fixed} status={status} modelPill={modelPill} upload={uploadForChat} answersOnly={ended}
@@ -355,7 +370,7 @@ export function JobPage({ id }: { id: string }) {
         onRead={() => send({ type: 'readPrComments' })} />,
     } : {}),
     plan: plan
-      ? <PlanView content={plan.content} revision={plan.revision} approved={job.approvedPlanRevision === job.planRevision}
+      ? <PlanView content={plan.content} revision={plan.revision} approved={job.approvedPlanRevision === job.planRevision} {...(approvedWithoutBlockers ? { approvedBy: 'no_blockers' as const } : {})}
           canRevise={can('revisePlan')} onRevise={async c => { await api.revisePlan(id, c).catch(e => setError(String(e.message))); await refresh(); }}
           {...(can('message') ? { onAnswer: sendOrThrow } : {})}
           review={evidence.review ?? null} previous={previousPlan}
@@ -420,15 +435,17 @@ export function JobPage({ id }: { id: string }) {
         </ul>
         {view.lease && <p className="mt-1 text-xs text-ink-500">Lease: {view.lease.holderId} ({view.lease.driver}), generation {view.lease.generation}</p>}
       </Section>
-      <Section title="Events"><Timeline events={events} /></Section>
+      <Section title="Events" actions={<DownloadTimeline ticketKey={job.ticketKey} events={events} />}><Timeline events={events} /></Section>
     </div>,
   };
   const panelArea = (Object.keys(panels) as Array<Exclude<Tab, 'activity'>>).map(k => (
     <div key={k} role="tabpanel" aria-label={tabs.find(t => t.id === k)!.label} hidden={current !== k} className={wide ? 'p-4' : 'py-4'}>{panels[k]}</div>
   ));
 
+  const links: Links | null = view.links ? { ...view.links, branch: job.branch } : null;
   if (wide) {
     return (
+      <LinksContext.Provider value={links}>
       <div className="flex h-[calc(100dvh-3.5rem)]">
         {xl && (
           <JobSidebar jobs={jobs} cards={cards} currentId={job.id} />
@@ -444,7 +461,7 @@ export function JobPage({ id }: { id: string }) {
                   {attention}
                 </div>
               </div>
-              <ActivityStream items={activity} messages={messages} checks={checks} phaseLabel={phaseLabel} stoppedBy={stoppedBy} work={work} className="min-h-0 flex-1 px-6" />
+              <ActivityStream items={activity} messages={messages} checks={checks} phaseLabel={phaseLabel} stoppedBy={stoppedBy} work={work} fixOffer={fixOffer} className="min-h-0 flex-1 px-6" />
               {composer(false)}
             </main>
           </ResizablePanel>
@@ -461,6 +478,7 @@ export function JobPage({ id }: { id: string }) {
           </ResizablePanel>
         </ResizablePanelGroup>
       </div>
+      </LinksContext.Provider>
     );
   }
 
@@ -468,13 +486,14 @@ export function JobPage({ id }: { id: string }) {
   const bottomTabs = tabs.filter(t => ['activity', 'plan', 'changes', 'evidence'].includes(t.id));
   const inDrawer = ['comments', 'terminal', 'config', 'timeline'].includes(current);
   return (
+    <LinksContext.Provider value={links}>
     <div className="pb-[calc(8rem+env(safe-area-inset-bottom))]">
       <header className="sticky top-0 z-20 flex h-14 items-center gap-1 border-b border-ink-200 bg-white/95 px-1 backdrop-blur">
         <a href="#/" aria-label="Back to jobs" className="flex size-11 items-center justify-center text-ink-900"><Icon d="M15 6l-6 6 6 6" /></a>
         <div className="min-w-0 flex-1">
           <p className="truncate text-[15px] font-semibold text-ink-900">{title}</p>
           <p className="flex items-center gap-2 truncate text-xs text-ink-500">
-            <span className="font-mono">{job.ticketKey}</span><Diff diff={card.diff} /><span className={connected ? 'text-emerald-700' : ''}>{connected ? '● live' : '○ reconnecting'}</span>
+            <TicketKey links={links} ticketKey={job.ticketKey} /><Diff diff={card.diff} /><span className={connected ? 'text-emerald-700' : ''}>{connected ? '● live' : '○ reconnecting'}</span>
           </p>
         </div>
         <button aria-label="More" onClick={() => setSheet('more')} className="flex size-11 items-center justify-center text-ink-900"><Icon d="M5 12h.01M12 12h.01M19 12h.01" /></button>
@@ -497,7 +516,7 @@ export function JobPage({ id }: { id: string }) {
       </div>
       <div className="px-4">
         <div hidden={current !== 'activity'}>
-          <ActivityStream items={activity} messages={messages} checks={checks} phaseLabel={phaseLabel} stoppedBy={stoppedBy} work={work} className="" />
+          <ActivityStream items={activity} messages={messages} checks={checks} phaseLabel={phaseLabel} stoppedBy={stoppedBy} work={work} fixOffer={fixOffer} className="" />
           {current === 'activity' && composer(true)}
         </div>
         {panelArea}
@@ -561,6 +580,7 @@ export function JobPage({ id }: { id: string }) {
         </Sheet>
       )}
     </div>
+    </LinksContext.Provider>
   );
 }
 
@@ -759,6 +779,17 @@ export function PhaseStepper({ job }: { job: JobState }) {
   );
 }
 
+/** The ticket key, a link to the ticket when Jira is connected. */
+function TicketKey({ links, ticketKey }: { links: Links | null; ticketKey: string }) {
+  const href = links && ticketHref(links, ticketKey);
+  return href ? <a href={href} target="_blank" rel="noreferrer" className="font-mono text-brand-text hover:underline">{ticketKey} ↗</a> : <span className="font-mono">{ticketKey}</span>;
+}
+
+function Branch({ links, branch }: { links: Links | null; branch: string }) {
+  const href = links && branchHref(links);
+  return href ? <a href={href} target="_blank" rel="noreferrer" className="max-w-full truncate font-mono text-brand-text hover:underline">{branch} ↗</a> : <span className="max-w-full truncate font-mono">{branch}</span>;
+}
+
 function JobHeader({ view, title, card, connected, editor, onEditor }: { view: JobView; title: string; card: JobCard; connected: boolean; editor: Editor; onEditor: (e: Editor) => void }) {
   const { job } = view;
   return (
@@ -770,8 +801,8 @@ function JobHeader({ view, title, card, connected, editor, onEditor }: { view: J
       </div>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-ink-500">
         <span className={`flex items-center gap-1.5 ${connected ? 'text-emerald-700' : 'text-ink-500'}`}><span className={`size-1.5 rounded-full ${connected ? 'bg-emerald-500' : 'bg-ink-400'}`} />{connected ? 'Live' : 'Reconnecting'}</span>
-        <span className="font-mono">{job.ticketKey}</span>
-        {job.branch && <span className="max-w-full truncate font-mono">{job.branch}</span>}
+        <TicketKey links={view.links ? { ...view.links, branch: job.branch } : null} ticketKey={job.ticketKey} />
+        {job.branch && <Branch links={view.links ? { ...view.links, branch: job.branch } : null} branch={job.branch} />}
         {card.diff && <span>{card.diff.files} file{card.diff.files === 1 ? '' : 's'} <Diff diff={card.diff} /></span>}
         {job.prUrl && <a className="text-brand-text hover:underline" href={job.prUrl}>Pull request ↗</a>}
         {view.worktree && <EditorButton worktree={view.worktree} editor={editor} onEditor={onEditor} />}

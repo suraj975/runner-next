@@ -1,5 +1,6 @@
 import { BROWSER_CHECK_ACTOR, attachmentOrigin, lessonsForPhase, openPrCommentRound, type CommentAnswer, type FixComment, type JobState, type KeptLesson, type PhaseDef, type PrComment } from '@runner-next/core';
 import type { LocalAttachment } from './attachments.js';
+import { DESIGN_CRITERION, designGuide } from './design-check.js';
 import { OUTPUT_TOOLS } from './phase-tools.js';
 
 export interface PhaseContext {
@@ -24,8 +25,12 @@ export interface PhaseContext {
   handoff?: string | null;
   /** For the UI check phase: the running apps (name, address, the repo paths each serves), whether the runner has a test login, and the browser driving them. */
   uiCheck?: { apps: Array<{ name: string; url: string; changedPaths: string[] }>; login: boolean; tool: 'playwright' | 'chrome-devtools' } | null;
+  /** For the UI check phase: the job's images that may show how the screen should look (plan 43). */
+  designImages?: string[];
   /** The latest UI check's result: for the review only of the commit under review, for implementation of any commit. */
   uiCheckResult?: string | null;
+  /** For a browser check after a change (plan 48): what the operator asked for, the last check's result and the files changed since its commit. */
+  uiCheckRound?: { request: string | null; previous: string | null; changedFiles: string[] } | null;
   /** For a follow-up round after the push: what the last implementation reported. */
   implementationReport?: string | null;
   /** The files the operator sent with the fix request or the follow-up, downloaded: their paths, for the agent to read. */
@@ -164,9 +169,19 @@ export function buildSystemPrompt(ctx: PhaseContext): string {
     `Phase outputs are tool calls, not files: finish the phase by calling ${outputTools(ctx.phase) || 'nothing'}. Never write notes, plans or reports into the repository.`,
     'Never run git commit, git push, git remote or git config; the runner commits and pushes after the operator approves.',
     'Never link or copy anything from outside the working directory into it, and never run the dependency install (npm, pnpm or yarn install); the runner does that. '
-    + 'If dependencies are missing, say so in your report.',
+    + (ctx.phase.access === 'write'
+      ? 'To add or upgrade a package, call `install_packages`: the runner installs it and package.json and the lockfile change with your work. If dependencies are missing, say so in your report.'
+      : 'If dependencies are missing, say so in your report.'),
     'Use `ask_operator` only for a decision you cannot make from the code or the ticket.',
+    'Your commands reach only the sites the operator allowed. If one fails because a site cannot be reached (a download, a package lookup, git clone), '
+    + 'or the ticket links to a page the work needs, call `request_domain` with its host instead of working around it.',
     'The operator may send you messages while you work; follow them.',
+    'When the operator asks for the flow, or steps across screens, services or API calls are clearer as a picture, add a diagram in a ```mermaid block '
+    + '(at most about 15 boxes, labels in plain words); the page draws it. Never for a short answer.',
+    'In the chat after review, when the operator asks for a change and you agree what to change, call `offer_fix` with one line saying it: '
+    + 'only when the operator asks for a change, never for a question. The operator then sends it to Fix with one click. '
+    + 'Use kind `plan` when the plan or the analysis missed something the work needs (a case the ticket asks for, a screen, a rule): the plan is updated first. '
+    + 'Use kind `fix` when what was built is wrong. For work beyond the ticket, offer nothing and say in your reply that it is a new job.',
     ...(ctx.job.config.autoApprovePlan ? [
       'Autopilot: the operator is away and a ready plan is approved without them. Do not call `ask_operator` unless continuing would be unsafe; '
       + 'decide from the code and the ticket and record each choice in the plan or the report. If a decision truly needs product or operator '
@@ -180,6 +195,20 @@ export function buildSystemPrompt(ctx: PhaseContext): string {
       ...ctx.projectInstructions.map(i => `\n## ${i.path}\n\n${i.content.trim()}`),
     ] : []),
     ...lessonLines(ctx),
+  ].join('\n');
+}
+
+/** Analysis after the operator found something the plan missed (plan 48): the plan grows; what is built stays. */
+function planUpdatePrompt(ctx: PhaseContext, ticket: string, handoff: string): string {
+  return [
+    ticket,
+    handoff,
+    section('What the plan missed', `The operator found, after the work was built:\n\n${ctx.job.planUpdate!.body}`),
+    section(`Current plan (revision ${ctx.job.planRevision})`, pretty(ctx.plan)),
+    '## Task\n\nUpdate the plan with what the operator found missing. The work for the current plan is built in the working directory: '
+    + 'keep the steps already built as they are, and add the steps and acceptance criteria the change needs. Do not modify files. '
+    + 'Finish by calling `submit_plan` with the full updated plan; begin the summary with what changed from the last revision. '
+    + 'If the addition removes or changes work already built, or needs a decision, mark the plan `needs_decision` with the decisions: the operator decides before anything is built.',
   ].join('\n');
 }
 
@@ -207,6 +236,7 @@ export function buildPhasePrompt(ctx: PhaseContext): string {
     + (ctx.handoff && ctx.phase.access === 'write' ? section('Changes so far in the working directory', ctx.diff ? '```diff\n' + ctx.diff + '\n```' : null) : '');
   switch (ctx.phase.id) {
     case 'analysis':
+      if (ctx.job.planUpdate && ctx.plan) return planUpdatePrompt(ctx, ticket, handoff);
       return [
         ticket,
         handoff,
@@ -220,24 +250,32 @@ export function buildPhasePrompt(ctx: PhaseContext): string {
       ].join('\n');
     case 'implementation': {
       if (!ctx.job.fixRequest && ctx.job.followUpOpen) return followUpPrompt(ctx, ticket, handoff);
-      const feedback = ctx.job.fixRequest
+      const update = !ctx.job.fixRequest && ctx.job.planUpdate;
+      const feedback = update
+        ? section('The plan was updated', `The plan was updated after the work was built, because the operator asked:\n\n${ctx.job.planUpdate!.body}`)
+        : ctx.job.fixRequest
         ? section(`Sent back to fix by ${ctx.job.fixRequest.by === BROWSER_CHECK_ACTOR ? 'the browser check' : 'the operator'}`, sentBack(ctx))
         : ctx.feedbackKind === 'verification' ? section('Verification failed', pretty(ctx.verification))
         : ctx.feedbackKind === 'review' ? section('Review requested changes', `${UNTRUSTED_FINDINGS}\n\n${pretty(ctx.review)}`) : '';
       return [
         ticket,
         section('Approved plan', pretty(ctx.plan)),
-        feedback ? `${feedback}\nFix these and nothing else.\n` : '',
+        feedback && !update ? `${feedback}\nFix these and nothing else.\n` : feedback,
         section('Latest browser check', latestBrowserCheck(ctx)),
         handoff,
-        '## Task\n\n' + (feedback
+        '## Task\n\n' + (update
+          ? 'The work for the earlier revision of the plan is in the working directory. Build only what the updated plan adds. '
+          : feedback
           ? 'Address the problems above in the existing changes. '
           : 'Implement the approved plan. ') +
         REPORT_TASK + (ctx.job.fixRequest && ctx.job.fixComments ? ` ${COMMENTS_TASK}` : ''),
       ].join('\n');
     }
     case 'ui_check': {
-      const criteria = acceptanceCriteria(ctx.plan);
+      const design = ctx.designImages?.length ? ctx.designImages : null;
+      const planned = acceptanceCriteria(ctx.plan);
+      const criteria = [...planned, ...(design ? [DESIGN_CRITERION] : [])];
+      const none = 'The plan lists none; check what the ticket asks for, one criterion per behaviour';
       const devtools = ctx.uiCheck?.tool === 'chrome-devtools';
       const apps = ctx.uiCheck?.apps ?? [];
       const several = apps.length > 1;
@@ -254,9 +292,19 @@ export function buildPhasePrompt(ctx: PhaseContext): string {
           + 'The page\'s console and network are open to you: after checking each criterion, read list_console_messages and list_network_requests, and put errors that bear on a criterion '
           + '(an exception, a failed or 4xx/5xx request behind what it should show) in what you observed for it; ignore noise unrelated to the criteria. '
         : 'Take screenshots with browser_take_screenshot without a filename; it reports the file name. ' + shots;
+      const round = ctx.uiCheckRound;
+      const last = parsed<{ commit?: string; criteria?: Array<{ criterion: string; status: string }> }>(round?.previous ?? null);
+      const roundTask = !round ? ''
+        : (round.request ? 'Check what the operator asked for first, as its own criterion at the top of the list, with their words as the criterion. ' : '')
+        + (last ? 'Then check again every criterion that failed or was not checked last time. A criterion that passed last time: check it again only if the files changed since then '
+          + 'can change what it shows; otherwise report it `passed` with `carried: true` and say in observed why it was not checked again. ' : '');
       return [
         ticket,
-        section('Acceptance criteria to check', criteria.length ? criteria.map((c, i) => `${i + 1}. ${c}`).join('\n') : 'The plan lists none; check what the ticket asks for, one criterion per behaviour.'),
+        section('What the operator asked for this round', round?.request),
+        section(`The last browser check (commit ${last?.commit?.slice(0, 7) ?? 'unknown'})`, last?.criteria?.map(c => `- ${c.status}: ${c.criterion}`).join('\n')),
+        last ? section('Files changed since then', round!.changedFiles.length ? round!.changedFiles.map(f => `- ${f}`).join('\n') : '(none)') : '',
+        section('Acceptance criteria to check', (planned.length ? '' : design ? `${none}, and this one:\n` : `${none}.`) + criteria.map((c, i) => `${i + 1}. ${c}`).join('\n')),
+        section('Design', design && designGuide(design)),
         '## Task\n\n'
         + (several
           ? `The apps for this change are running:\n\n${apps.map(a => `- ${a.name} at ${a.url}${a.changedPaths.length ? ` (serves ${a.changedPaths.join(', ')})` : ''}`).join('\n')}\n\n`
@@ -265,6 +313,7 @@ export function buildPhasePrompt(ctx: PhaseContext): string {
           : `The app for this change is running at ${apps[0]?.url ?? '(no preview)'}. Use the browser tools to open it and check each criterion as a user would: navigate, click, type, read what the page shows. `
             + 'Stay on that address; other sites are blocked. Do not modify any file.\n\n')
         + `${login}\n\n`
+        + roundTask
         + 'Judge each criterion only from what you see in the browser, never from the code. ' + evidence
         + 'A criterion about the code itself (a library used, a test written) is `code_level`; one you could not reach is `not_checked`. '
         + `Finish by calling \`submit_ui_check\` once, with every criterion in order, what you observed${several ? ', and the name of the app you checked it on (give each criterion\'s `app`)' : ''}, and a summary that names any failed criterion.`,

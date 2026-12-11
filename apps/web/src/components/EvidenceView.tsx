@@ -10,7 +10,7 @@ interface Verification { status: 'pass' | 'fail'; failure: string | null; checks
 interface UiCheck {
   source: string; url: string; commit: string; summary: string; checkedAt: string; environment?: string;
   /** Screenshots are absent from checks stored before they were tied to criteria. */
-  criteria: Array<{ criterion: string; app?: string; status: string; observed: string; screenshots?: Array<{ fileId: string; name: string }> }>;
+  criteria: Array<{ criterion: string; app?: string; status: string; observed: string; carried?: boolean; screenshots?: Array<{ fileId: string; name: string }> }>;
   /** Screenshots no criterion names. */
   screenshots?: Array<{ fileId: string; name: string }>;
 }
@@ -26,10 +26,10 @@ const BAD = 'bg-rose-50 text-rose-700 border-rose-200';
 const NEUTRAL = 'bg-ink-100 text-ink-600 border-ink-300';
 const TONE: Record<string, string> = {
   met: OK, done: OK, partly: PART, partial: PART, not_met: BAD, skipped: BAD,
-  not_checked: NEUTRAL, none: NEUTRAL, ui_passed: OK, ui_failed: BAD, code_level: 'bg-white text-ink-500 border-ink-300',
+  not_checked: NEUTRAL, none: NEUTRAL, ui_passed: OK, ui_carried: OK, ui_failed: BAD, code_level: 'bg-white text-ink-500 border-ink-300',
   passed: OK, failed: BAD, note: NEUTRAL,
 };
-const LABEL: Record<string, string> = { not_met: 'not met', not_checked: 'not checked', none: 'no evidence', ui_passed: 'passed', ui_failed: 'failed', code_level: 'code-level' };
+const LABEL: Record<string, string> = { not_met: 'not met', not_checked: 'not checked', none: 'no evidence', ui_passed: 'passed', ui_carried: 'carried over', ui_failed: 'failed', code_level: 'code-level' };
 
 function Chip({ status }: { status: string }) {
   return <span className={`inline-block whitespace-nowrap rounded-full border px-1.5 text-[11px] font-medium leading-4 ${TONE[status] ?? TONE.none}`}>{LABEL[status] ?? status}</span>;
@@ -37,7 +37,7 @@ function Chip({ status }: { status: string }) {
 
 type Tone = 'ok' | 'part' | 'bad' | 'neutral';
 const toneOf = (status: string): Tone =>
-  ['met', 'done', 'passed', 'ui_passed'].includes(status) ? 'ok'
+  ['met', 'done', 'passed', 'ui_passed', 'ui_carried'].includes(status) ? 'ok'
     : ['partly', 'partial'].includes(status) ? 'part'
     : ['not_met', 'failed', 'ui_failed', 'skipped'].includes(status) ? 'bad' : 'neutral';
 const TEXT: Record<Tone, string> = { ok: 'text-emerald-700', part: 'text-amber-700', bad: 'text-rose-700', neutral: 'text-ink-500' };
@@ -58,7 +58,7 @@ function parse<T>(s: string | null): T | null {
   try { return s ? JSON.parse(s) as T : null; } catch { return null; }
 }
 
-const browserStatus = (b: UiCheck['criteria'][number] | undefined) => b ? (b.status === 'passed' ? 'ui_passed' : b.status === 'failed' ? 'ui_failed' : b.status === 'code_level' ? 'code_level' : 'not_checked') : 'none';
+const browserStatus = (b: UiCheck['criteria'][number] | undefined) => b ? (b.status === 'passed' ? (b.carried ? 'ui_carried' : 'ui_passed') : b.status === 'failed' ? 'ui_failed' : b.status === 'code_level' ? 'code_level' : 'not_checked') : 'none';
 
 interface Source { who: string; status: string; note: ReactNode }
 

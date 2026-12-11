@@ -1,8 +1,9 @@
 import { z } from 'zod';
-import { CommentAnswerSchema, LessonTextSchema, PlanSchema, type PhaseDef } from '@runner-next/core';
+import { CommentAnswerSchema, DomainSchema, LessonTextSchema, PlanSchema, type PhaseDef } from '@runner-next/core';
 
 export { PlanSchema };
 import type { PhaseTool } from '@runner-next/providers';
+import { InstallPackagesSchema, type InstallPackagesInput } from './install-packages.js';
 
 /** A submission the sink refuses for a reason the agent can fix; it goes back to the agent as the tool's answer. */
 export class SubmitRejected extends Error {}
@@ -13,7 +14,23 @@ export interface PhaseToolSink {
   validateFindings?(v: FindingValidation): Promise<void>;
   /** Sends a lesson proposal to the control plane; false when the same lesson is already there. */
   proposeLesson?(p: { text: string; source: 'answer' | 'sent_back'; why: string }): Promise<boolean>;
+  /** Asks the operator to allow a site and waits; `already` when the job may reach it now. */
+  /** Adds or upgrades packages with the repository's package manager; only write phases get it (plan 45). */
+  installPackages?(input: InstallPackagesInput): Promise<{ ok: boolean; text: string }>;
+  /** Offers the operator Send to fix with this line under the chat reply; the text says what came of it (plan 46). */
+  offerFix?(change: string, kind: 'fix' | 'plan'): Promise<string>;
+  requestDomain?(host: string, why: string): Promise<'allowed' | 'refused' | 'already' | 'in_reply'>;
 }
+
+export const OfferFixSchema = z.object({
+  change: z.string().trim().min(1).max(300).describe('One line: what to change, as you and the operator agreed it'),
+  kind: z.enum(['fix', 'plan']).default('fix').describe('fix: what was built is wrong. plan: the plan or the analysis missed something the work needs'),
+}).strict();
+
+export const RequestDomainSchema = z.object({
+  host: DomainSchema.describe('The host name only, such as registry.npmjs.org'),
+  why: z.string().min(1).max(500).describe('What failed or what you need from it, in one line'),
+}).strict();
 
 export const ProposeLessonSchema = z.object({
   lesson: LessonTextSchema.describe('The rule in one line, as later jobs on this repository should read it'),
@@ -74,6 +91,7 @@ export const UiCheckReportSchema = z.object({
     app: z.string().min(1).optional().describe('The name of the app you checked this criterion on, when the task lists several apps'),
     status: z.enum(['passed', 'failed', 'not_checked', 'code_level']),
     observed: z.string().describe('What you saw in the browser'),
+    carried: z.boolean().optional().describe('true when you did not check this criterion again and kept the last check\'s result; say why in observed'),
     screenshots: z.array(z.string().min(1)).default([]).describe('File names of the screenshots that show this criterion, as the screenshot tool reported them, for example page-2026-11-25T10-00-00-000Z.png'),
   }).strict()).min(1),
 }).strict();
@@ -152,6 +170,50 @@ export function buildPhaseTools(phase: PhaseDef, sink: PhaseToolSink): { tools: 
       return { ok: true, text: proposeLesson ? `${answer}\n\n${LESSON_HINT}` : answer };
     },
   });
+  const installPackages = sink.installPackages?.bind(sink);
+  if (installPackages && phase.access === 'write') {
+    tools.push({
+      name: 'install_packages',
+      description: 'Add or upgrade npm packages in the working copy, with the repository\'s package manager (npm, pnpm or yarn). The runner runs the install; package.json and the lockfile change with your work.',
+      schema: InstallPackagesSchema,
+      async handler(input) {
+        const parsed = InstallPackagesSchema.safeParse(input);
+        if (!parsed.success) return { ok: false, text: `Invalid input, correct it and call install_packages again:\n${issues(parsed.error)}` };
+        return installPackages(parsed.data);
+      },
+    });
+  }
+  const offerFix = sink.offerFix?.bind(sink);
+  if (offerFix) {
+    tools.push({
+      name: 'offer_fix',
+      description: 'In the chat after review: offer the operator a Send to fix button under your reply, with one line saying what to change. Only when the operator asked for a change, never for a question.',
+      schema: OfferFixSchema,
+      async handler(input) {
+        const parsed = OfferFixSchema.safeParse(input);
+        if (!parsed.success) return { ok: false, text: `Invalid input, correct it and call offer_fix again:\n${issues(parsed.error)}` };
+        return { ok: true, text: await offerFix(parsed.data.change, parsed.data.kind) };
+      },
+    });
+  }
+  const requestDomain = sink.requestDomain?.bind(sink);
+  if (requestDomain) {
+    tools.push({
+      name: 'request_domain',
+      description: 'Ask the operator to let your commands reach a site that is blocked: a failed download, package lookup or git clone, or a page the ticket links to. Blocks until they decide.',
+      schema: RequestDomainSchema,
+      async handler(input) {
+        const parsed = RequestDomainSchema.safeParse(input);
+        if (!parsed.success) return { ok: false, text: `Invalid input, correct it and call request_domain again:\n${issues(parsed.error)}` };
+        const { host, why } = parsed.data;
+        const decision = await requestDomain(host, why);
+        if (decision === 'already') return { ok: true, text: `${host} is already allowed, so the failure has another cause: read the error again.` };
+        if (decision === 'in_reply') return { ok: true, text: `Name ${host} and why you need it in your reply. The operator can allow it in Settings and ask you again.` };
+        if (decision === 'refused') return { ok: true, text: `${host} is not allowed. Go on without it, and say in what you submit what you could not do because of it.` };
+        return { ok: true, text: `${host} is allowed. The runner starts your session again so your commands can reach it: end your turn now, without running anything else.` };
+      },
+    });
+  }
   if (proposeLesson) {
     tools.push({
       name: 'propose_lesson',

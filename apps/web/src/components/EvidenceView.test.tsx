@@ -105,6 +105,17 @@ describe('EvidenceView', () => {
     expect(screen.getByText('Browser check of an earlier commit: nothing failed then. Not checked since the last change.')).toBeTruthy();
   });
 
+  it('a criterion the check carried over from the last round says so, with the reason (plan 48)', () => {
+    const content = JSON.stringify({ ...JSON.parse(uiContent()), criteria: [
+      { criterion: 'Search needs both dates', status: 'passed', carried: true, observed: 'Passed in round 1; useSearch.ts is untouched.', screenshots: [] },
+      { criterion: 'Reject asks for a reason', status: 'passed', observed: 'asks now', screenshots: [] }] });
+    render(<EvidenceView plan={plan} report={report} review={review} verification={verification} verifyCommands={['lint']} headCommit="old" uiCheck={{ artifactId: 'ui1', content }} />);
+    fireEvent.click(within(criterionRow(0)).getByRole('button', { name: /Search needs both dates/ }));
+    fireEvent.click(within(criterionRow(1)).getByRole('button', { name: /Reject asks for a reason/ }));
+    expect(within(criterionRow(0)).getByRole('group', { name: 'Browser' }).textContent).toMatch(/carried over.*useSearch\.ts is untouched/);
+    expect(within(criterionRow(1)).getByRole('group', { name: 'Browser' }).textContent).not.toMatch(/carried over/);
+  });
+
   it('names the app beside a criterion the check ran on one', () => {
     const content = JSON.stringify({ ...JSON.parse(uiContent()), criteria: [
       { criterion: 'Search needs both dates', app: 'admin', status: 'passed', observed: 'ok', screenshots: [] },

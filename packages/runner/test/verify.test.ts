@@ -11,7 +11,7 @@ function setup(verify: Array<{ name: string; command: string }>, setupCmds: stri
   const base = sh(repo, 'rev-parse', 'HEAD');
   const profile = RepoProfileSchema.parse({ path: repo, verify, setup: setupCmds, ...over });
   const spy = vi.fn(run);
-  const go = (setupDone = false) => runVerification({ run: spy }, { worktree: repo, jobDir: tempDir('rn-job-'), baseCommit: base, profile, ticketKey: 'ABC-1', setupDone });
+  const go = (lastSetup: string | null = null) => runVerification({ run: spy }, { worktree: repo, jobDir: tempDir('rn-job-'), baseCommit: base, profile, ticketKey: 'ABC-1', lastSetup });
   return { repo, base, profile, spy, go };
 }
 
@@ -24,7 +24,7 @@ describe('runVerification', () => {
   it('passes when every verify command exits 0 and returns the committed head', async () => {
     const { repo, base, go } = setup([{ name: 'exists', command: 'test -f src/b.txt' }, { name: 'echo', command: 'echo fine' }]);
     writeFileSync(join(repo, 'src/b.txt'), 'b\n');
-    const { result } = await go(true);
+    const { result } = await go();
     expect(result.status).toBe('pass');
     expect(result.failure).toBeNull();
     expect(result.changedFiles).toEqual(['src/b.txt']);
@@ -38,7 +38,7 @@ describe('runVerification', () => {
   it('a check can limit itself to the changed files through RUNNER_BASE_COMMIT', async () => {
     const { repo, go } = setup([{ name: 'changed', command: 'test "$(git diff --name-only "$RUNNER_BASE_COMMIT")" = src/b.txt' }]);
     writeFileSync(join(repo, 'src/b.txt'), 'b\n');
-    const { result } = await go(true);
+    const { result } = await go();
     expect(result.checks.map(c => [c.name, c.exitCode])).toEqual([['changed', 0]]);
   });
 
@@ -88,7 +88,7 @@ describe('runVerification', () => {
     mkdirSync(join(repo, 'node_modules/.pnpm/react@19/node_modules/react'), { recursive: true });
     dirLink('.pnpm/react@19/node_modules/react', join(repo, 'node_modules/react'));
     writeFileSync(join(repo, 'src/b.txt'), 'b');
-    const { result } = await go(true);
+    const { result } = await go();
     expect(result.status).toBe('pass');
   });
 
@@ -99,35 +99,47 @@ describe('runVerification', () => {
     dirLink(join(checkout, 'node_modules'), join(repo, 'node_modules'));
     writeFileSync(join(repo, '.gitignore'), '/node_modules\n');
     writeFileSync(join(repo, 'src/b.txt'), 'b');
-    const { result } = await go(true);
+    const { result } = await go();
     expect(result.status).toBe('pass');
   });
 
   it('stops at the first failing command', async () => {
     const { repo, go } = setup([{ name: 'one', command: 'true' }, { name: 'two', command: 'echo broken; exit 2' }, { name: 'three', command: 'true' }]);
     writeFileSync(join(repo, 'src/b.txt'), 'b');
-    const { result } = await go(true);
+    const { result } = await go();
     expect(result).toMatchObject({ status: 'fail', failure: 'check_failed' });
     expect(result.checks.map(c => c.name)).toEqual(['one', 'two']);
     expect(result.checks[1]).toMatchObject({ exitCode: 2, outputTail: expect.stringContaining('broken') });
     expect(fingerprint(result)).toMatch(/^[0-9a-f]{64}$/);
   });
 
-  it('runs setup only when setupDone is false', async () => {
+  it('runs setup again only when the package files changed since it last ran', async () => {
     const { repo, go, spy } = setup([{ name: 't', command: 'true' }], ['echo installing']);
     writeFileSync(join(repo, 'src/b.txt'), 'b');
-    expect((await go(false)).setupRan).toBe(true);
+    const first = await go(null);
+    expect(first.setupRan).toBe(true);
+    expect(first.setupHash).toMatch(/^[0-9a-f]{64}$/);
     expect(spy.mock.calls.map(c => c[0])).toEqual(['echo installing', 'true']);
     spy.mockClear();
     writeFileSync(join(repo, 'src/c.txt'), 'c');
-    expect((await go(true)).setupRan).toBe(false);
+    const same = await go(first.setupHash);
+    expect(same.setupRan).toBe(false);
+    expect(same.setupHash).toBe(first.setupHash);
     expect(spy.mock.calls.map(c => c[0])).toEqual(['true']);
+    spy.mockClear();
+    writeFileSync(join(repo, 'package.json'), '{"dependencies":{"kit":"2.3.0"}}');
+    const changed = await go(first.setupHash);
+    expect(changed.setupRan).toBe(true);
+    expect(changed.setupHash).not.toBe(first.setupHash);
+    spy.mockClear();
+    writeFileSync(join(repo, 'src/d.txt'), 'd');
+    expect((await go('2026-12-01T10:00:00.000Z')).setupRan).toBe(true);
   });
 
   it('a failing setup command is a failing check named setup', async () => {
     const { repo, go } = setup([{ name: 't', command: 'true' }], ['echo nope; exit 1']);
     writeFileSync(join(repo, 'src/b.txt'), 'b');
-    const { result } = await go(false);
+    const { result } = await go();
     expect(result).toMatchObject({ status: 'fail', failure: 'check_failed' });
     expect(result.checks.at(-1)).toMatchObject({ name: 'setup', exitCode: 1 });
   });
@@ -146,7 +158,7 @@ describe('runVerification', () => {
   it('output over the cap keeps the tail', async () => {
     const { repo, go } = setup([{ name: 'noisy', command: 'seq 1 100000; echo FINAL-LINE; exit 1' }]);
     writeFileSync(join(repo, 'src/b.txt'), 'b');
-    const { result } = await go(true);
+    const { result } = await go();
     const tail = result.checks[0]!.outputTail;
     expect(Buffer.byteLength(tail)).toBeLessThanOrEqual(200 * 1024);
     expect(tail.trimEnd().endsWith('FINAL-LINE')).toBe(true);
@@ -182,7 +194,7 @@ describe('trustedInputs', () => {
     const { repo, go } = setup([{ name: 't', command: 'true' }]);
     mkdirSync(join(repo, '.github/workflows'), { recursive: true });
     writeFileSync(join(repo, '.github/workflows/ci.yml'), 'on: push\n');
-    const { result } = await go(true);
+    const { result } = await go();
     expect(result).toMatchObject({ status: 'pass', trustedInputs: ['.github/workflows/ci.yml'] });
   });
 });
@@ -191,7 +203,7 @@ describe('verification leaves the verified commit clean', () => {
   it('fails when a check leaves files that are not ignored, so the verified commit is the worktree', async () => {
     const { repo, go } = setup([{ name: 'build', command: 'date > build-stamp.txt' }]);
     writeFileSync(join(repo, 'src/b.txt'), 'b\n');
-    const { result } = await go(true);
+    const { result } = await go();
     expect(result).toMatchObject({ status: 'fail', failure: 'checks_modified_worktree' });
     expect(result.checks.at(-1)).toMatchObject({ name: 'worktree_clean', exitCode: 1, outputTail: expect.stringContaining('build-stamp.txt') });
   });
@@ -215,7 +227,7 @@ describe('setup never changes the job', () => {
     const base = sh(repo, 'rev-parse', 'HEAD');
     const profile = RepoProfileSchema.parse({ path: repo, verify: [{ name: 't', command: 'test -f src/b.txt' }], setup: ['echo "synced_at: new" > .claude/source.yaml'] });
     writeFileSync(join(repo, 'src/b.txt'), 'b\n');
-    const { result } = await runVerification({ run }, { worktree: repo, jobDir: tempDir('rn-job-'), baseCommit: base, profile, ticketKey: 'ABC-1', setupDone: false });
+    const { result } = await runVerification({ run }, { worktree: repo, jobDir: tempDir('rn-job-'), baseCommit: base, profile, ticketKey: 'ABC-1', lastSetup: null });
     expect(result.status).toBe('pass');
     expect(sh(repo, 'diff', '--name-only', base, result.headCommit)).toBe('src/b.txt');
     expect(sh(repo, 'show', `${result.headCommit}:.claude/source.yaml`)).toBe('synced_at: old');

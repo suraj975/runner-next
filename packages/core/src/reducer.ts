@@ -57,7 +57,7 @@ export function reduce(state: JobState | null, event: JobEvent): JobState {
       spentUsd: 0, currentPhaseRunId: null,
       attempts: {}, lastFailureFingerprint: {},
       planRevision: 0, approvedPlanRevision: null, planReadiness: null,
-      pendingQuestionId: null, pausedFrom: null, worktreeResetPending: false, fixRequest: null, fixComments: null, replying: false, uiCheckFailed: 0, uiCheckSkippedBy: null, uiCheckAutoStart: null, uiCheckBlocked: null, uiCheckSubmitted: null, browserFixRounds: 0, followUps: [], followUpOpen: false, prCheckPending: false, prClosed: null, prGate, prState: null, prComments: [], prCommentsReadAt: null, prCommentsReadPending: false, prCommentRounds: [], trustedInputsChanged: [], terminal: null, previews: {},
+      pendingQuestionId: null, pausedFrom: null, worktreeResetPending: false, fixRequest: null, fixComments: null, planUpdate: null, checkRequest: null, replying: false, uiCheckFailed: 0, uiCheckSkippedBy: null, uiCheckAutoStart: null, uiCheckBlocked: null, uiCheckSubmitted: null, browserFixRounds: 0, followUps: [], followUpOpen: false, prCheckPending: false, prClosed: null, prGate, prState: null, prComments: [], prCommentsReadAt: null, prCommentsReadPending: false, prCommentRounds: [], trustedInputsChanged: [], terminal: null, previews: {},
       eventSeq: 1,
     };
   }
@@ -134,8 +134,10 @@ export function reduce(state: JobState | null, event: JobEvent): JobState {
       if (event.prUrl !== undefined) s.prUrl = event.prUrl;
       delete s.lastFailureFingerprint[event.phaseId];
       s.reason = null;
+      if (event.phaseId === 'ui_check') s.checkRequest = null;
       if (event.phaseId === 'implementation') {
         s.fixRequest = null;
+        s.planUpdate = null;
         s.followUpOpen = false;
       }
       advance(s, t, event.phaseId);
@@ -210,9 +212,19 @@ export function reduce(state: JobState | null, event: JobEvent): JobState {
     }
     case 'job.rewound':
       rewind(s, t, event.toPhase, event.worktree);
+      s.planUpdate = null;
+      break;
+    case 'job.plan_update_requested':
+      rewind(s, t, previousAgentPhase(t, 'plan')!, 'keep');
+      s.planUpdate = { body: event.body, by: event.actor.id, then: event.then };
+      s.checkRequest = event.body;
+      s.fixRequest = null;
+      s.fixComments = null;
       break;
     case 'job.sent_back':
       rewind(s, t, 'implementation', 'keep');
+      s.planUpdate = null;
+      if (!event.browserCheck && event.body.trim()) s.checkRequest = event.body;
       s.fixRequest = { body: event.body, by: event.actor.id, ...(event.attachments?.length ? { attachments: event.attachments } : {}) };
       s.fixComments = event.comments ? { comments: event.comments, answers: [] } : null;
       if (event.browserCheck) s.browserFixRounds = event.browserCheck.round;
@@ -223,6 +235,8 @@ export function reduce(state: JobState | null, event: JobEvent): JobState {
       if (event.prComments) s.prCommentRounds.push({ round: event.round, comments: event.prComments, reply: event.replyOnPr ?? true, answers: [], replies: null });
       s.followUpOpen = true;
       s.prCheckPending = true;
+      s.planUpdate = null;
+      s.checkRequest = event.body.trim() || null;
       s.fixRequest = null;
       s.fixComments = null;
       s.browserFixRounds = 0;

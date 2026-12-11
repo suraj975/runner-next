@@ -5,7 +5,7 @@ import { ImageThumb } from './ImageThumb';
 import { BrowserCheckCard, type LoadArtifact, type LoadFile } from './BrowserCheckCard';
 import { formatSize } from './Attachments';
 import { buildTranscript, category, describeCall, stepLabel, summarize, type Block, type BrowserCheckRef, type Category, type Stop, type ToolCall, type ToolGroup } from '../lib/transcript';
-import { Markdown } from './Markdown';
+import { LinkedText, Markdown } from './Markdown';
 
 function short(v: unknown, max = 300): string {
   const s = typeof v === 'string' ? v : JSON.stringify(v);
@@ -187,8 +187,68 @@ function MessageFiles({ jobId, files, load }: { jobId: string; files: MessageAtt
   );
 }
 
-function BlockView({ block, loadUpload, loadArtifact, loadFile }: { block: Block; loadUpload: LoadUpload; loadArtifact: LoadArtifact; loadFile: LoadFile }) {
+/** What the chips under an offer may do now: null where the job does not allow it. */
+export interface FixOffer {
+  fix: ((change: string) => Promise<void>) | null;
+  plan: ((change: string, then: 'approve' | 'fix') => Promise<void>) | null;
+}
+
+const chip = 'inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-[13px] font-semibold text-ink-900 disabled:opacity-50';
+const FIX_ICON = 'M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.5 2.5-2.4-.6-.6-2.4z';
+
+/**
+ * The chips under the reply that agreed a change, with the line they send: Send to fix, or for something the plan
+ * missed, Update the plan and Update the plan and fix (plan 48). Edit turns the line into a box in place.
+ */
+function FixOfferChip({ change, kind, offer }: { change: string; kind: 'fix' | 'plan'; offer: FixOffer }) {
+  const [busy, setBusy] = useState(false);
+  const [draft, setDraft] = useState<string | null>(null);
+  const text = (draft ?? change).trim();
+  const run = async (act: () => Promise<void>) => {
+    setBusy(true);
+    // The page shows a refusal; the chip stays for another try.
+    await act().catch(() => {});
+    setBusy(false);
+  };
+  const plan = offer.plan;
+  const fix = offer.fix;
+  if (kind === 'plan' ? !plan : !fix) return null;
+  const off = busy || !text;
+  return (
+    <div className="space-y-2">
+      {draft !== null && (
+        <label className="block text-xs text-ink-500">{kind === 'plan' ? 'Editing what will be added' : 'Editing what will be sent'}
+          <textarea aria-label={kind === 'plan' ? 'Editing what will be added' : 'Editing what will be sent'} rows={2} value={draft} onChange={e => setDraft(e.target.value)}
+            className="mt-1 block w-full resize-y rounded-lg border-2 border-sky-500 bg-white px-2.5 py-2 text-[13.5px] text-ink-900 outline-none" />
+        </label>
+      )}
+      <div className="flex flex-wrap items-center gap-2">
+        {kind === 'plan' ? (<>
+          <button type="button" disabled={off} onClick={() => void run(() => plan!(text, 'approve'))} className={`${chip} border-sky-300 bg-sky-50 hover:bg-sky-100`}>
+            <Icon d="M4 20h4L19 9l-4-4L4 16zM13 7l4 4" className="size-3.5 text-sky-700" />Update the plan
+          </button>
+          <button type="button" disabled={off} onClick={() => void run(() => plan!(text, 'fix'))} className={`${chip} border-amber-300 bg-amber-50 hover:bg-amber-100`}>
+            <Icon d="M5 12h12M13 6l6 6-6 6" className="size-3.5 text-amber-700" />Update the plan and fix
+          </button>
+        </>) : (
+          <button type="button" disabled={off} onClick={() => void run(() => fix!(text))} className={`${chip} border-amber-300 bg-amber-50 hover:bg-amber-100`}>
+            <Icon d={FIX_ICON} className="size-3.5 text-amber-700" />{busy ? 'Sending…' : 'Send to fix'}
+          </button>
+        )}
+        <button type="button" disabled={draft !== null} onClick={() => setDraft(change)} className="h-8 rounded-full px-2.5 text-[13px] text-ink-600 hover:bg-ink-100 disabled:cursor-not-allowed disabled:opacity-45">
+          {draft !== null ? 'Editing…' : 'Edit'}
+        </button>
+        {draft !== null && <button type="button" onClick={() => setDraft(null)} className="h-8 px-1 text-[13px] text-ink-600 underline">Cancel</button>}
+        {draft === null && <span className="min-w-0 text-xs text-ink-500">{kind === 'plan' ? 'Adds' : 'Sends'}: “{change}”</span>}
+      </div>
+    </div>
+  );
+}
+
+function BlockView({ block, offer, loadUpload, loadArtifact, loadFile }: { block: Block; offer: FixOffer | null; loadUpload: LoadUpload; loadArtifact: LoadArtifact; loadFile: LoadFile }) {
   switch (block.kind) {
+    case 'fix_offer':
+      return offer ? <FixOfferChip change={block.change} kind={block.offer} offer={offer} /> : null;
     case 'browser_check':
       return <BrowserCheckCard artifactId={block.artifactId} loadArtifact={loadArtifact} loadFile={loadFile} />;
     case 'phase':
@@ -210,13 +270,13 @@ function BlockView({ block, loadUpload, loadArtifact, loadFile }: { block: Block
             {m.comments.map(c => (
               <li key={c.id}>
                 <span className="font-mono text-ink-500">{c.file}:{c.startLine === c.endLine ? c.startLine : `${c.startLine}-${c.endLine}`}</span>
-                <p className="whitespace-pre-wrap text-ink-900">{c.body}</p>
+                <p className="whitespace-pre-wrap text-ink-900"><LinkedText text={c.body} /></p>
               </li>
             ))}
           </ul>}
           {m.round && <span className="mb-1 inline-block rounded-full bg-brand px-2 text-[11px] font-semibold leading-5 text-on-brand">Round {m.round} · {m.prComments ? `${m.prComments} review comment${m.prComments === 1 ? '' : 's'} from the pull request sent to Fix` : 'Changes sent to Fix'}</span>}
           {m.jobId && m.attachments && <MessageFiles jobId={m.jobId} files={m.attachments} load={loadUpload} />}
-          {m.body && <p className="whitespace-pre-wrap break-words text-sm leading-[22px] text-ink-900">{m.body}</p>}
+          {m.body && <p className="whitespace-pre-wrap break-words text-sm leading-[22px] text-ink-900"><LinkedText text={m.body} /></p>}
           <p className={`mt-1 text-xs ${m.delivered ? 'text-ink-500' : 'text-amber-700'}`}>
             {m.by} · {time(m.at)} · {m.delivered ? 'delivered to the agent' : 'waiting: the agent gets it at its next step, or when the job next runs'}
           </p>
@@ -249,7 +309,7 @@ function BlockView({ block, loadUpload, loadArtifact, loadFile }: { block: Block
  * The live transcript, read like the Claude Code and Codex apps: the agent's prose, the operator's messages as cards, and
  * each run of tool calls folded into one quiet line. It scrolls on its own and follows new output unless the reader scrolled up.
  */
-export function ActivityStream({ items, messages = [], checks = NO_CHECKS, phaseLabel, stoppedBy, work = null, className = 'max-h-[32rem]', loadUpload = uploadObjectUrl,
+export function ActivityStream({ items, messages = [], checks = NO_CHECKS, phaseLabel, stoppedBy, work = null, fixOffer = null, className = 'max-h-[32rem]', loadUpload = uploadObjectUrl,
   loadArtifact = loadArtifactContent, loadFile = fileObjectUrl }: {
   items: ActivityItem[]; messages?: OperatorMessage[]; phaseLabel?: (phaseRunId: string) => string;
   /** Browser checks, each shown as a card where it happened (see browserChecks). */
@@ -262,12 +322,22 @@ export function ActivityStream({ items, messages = [], checks = NO_CHECKS, phase
   stoppedBy?: (phaseRunId: string | null) => Stop | null;
   /** What the agent is doing now (see workState), with the tool in use while a phase runs. */
   work?: { label: string; since: string; tool?: string | null } | null;
+  /** Send to fix for the agent's newest offer (plan 46); null while Send back to fix is not allowed. */
+  fixOffer?: FixOffer | null;
   className?: string;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
   const [unseen, setUnseen] = useState(false);
   const blocks = useMemo(() => buildTranscript(items, messages, phaseLabel, stoppedBy, checks), [items, messages, phaseLabel, stoppedBy, checks]);
+  // Only the newest offer counts, and only until the operator writes again.
+  const live = useMemo(() => {
+    for (let i = blocks.length - 1; i >= 0; i--) {
+      if (blocks[i]!.kind === 'operator') return null;
+      if (blocks[i]!.kind === 'fix_offer') return blocks[i]!.key;
+    }
+    return null;
+  }, [blocks]);
   // Follows new output only while the reader is at the bottom; otherwise a pill says there is more (dembrandt scroll-areas).
   useLayoutEffect(() => {
     const el = scroller.current;
@@ -296,7 +366,7 @@ export function ActivityStream({ items, messages = [], checks = NO_CHECKS, phase
       <div className="mx-auto max-w-[800px]">
         {blocks.length === 0
           ? <p className="py-10 text-center text-sm text-ink-500">No agent activity yet.</p>
-          : <div className="space-y-3.5 py-3">{blocks.map(b => <BlockView key={b.key} block={b} loadUpload={loadUpload} loadArtifact={loadArtifact} loadFile={loadFile} />)}</div>}
+          : <div className="space-y-3.5 py-3">{blocks.map(b => <BlockView key={b.key} block={b} offer={b.key === live ? fixOffer : null} loadUpload={loadUpload} loadArtifact={loadArtifact} loadFile={loadFile} />)}</div>}
         {work && <WorkLine work={work} />}
       </div>
     </div>
@@ -337,6 +407,33 @@ function describe(e: StoredEvent['event']): string {
   if (e.type === 'job.configured') return `${e.config.provider} · ${e.config.model}`;
   if (e.type === 'job.created') return `${e.ticketKey} on ${e.repoId} (${e.templateId})`;
   return Object.keys(rest).length ? short(rest, 160) : '';
+}
+
+/** Saves the job's event log as <ticket>-timeline.json, oldest first, each event with the line the Timeline shows. */
+export function DownloadTimeline({ ticketKey, events }: { ticketKey: string; events: StoredEvent[] }) {
+  const download = () => {
+    const file = {
+      ticketKey,
+      exportedAt: new Date().toISOString(),
+      events: [...events].sort((a, b) => a.seq - b.seq).map(({ seq, event }) => ({
+        seq, at: event.at, type: event.type, actor: `${event.actor.kind}:${event.actor.id}`, summary: describe(event), event,
+      })),
+    };
+    const url = URL.createObjectURL(new Blob([JSON.stringify(file, null, 2)], { type: 'application/json' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${ticketKey}-timeline.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => revoke(url), 10_000);
+  };
+  return (
+    <button type="button" disabled={events.length === 0} onClick={download}
+      className="inline-flex items-center gap-1 text-[13px] font-medium text-brand-text hover:underline disabled:opacity-50 disabled:no-underline">
+      <Icon d="M12 4v11M7 10l5 5 5-5M5 20h14" />Download timeline
+    </button>
+  );
 }
 
 /** The event log: every state change with who made it. */

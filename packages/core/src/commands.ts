@@ -16,6 +16,7 @@ export type OperatorCommand =
   | { type: 'rewind'; toPhase: string; worktree: 'keep' | 'reset' }
   /** `comments`: the operator's comments on the change, snapshotted by the control plane from the drafts the operator sends. */
   | { type: 'sendBackToFix'; messageId: string; body: string; comments?: FixComment[]; attachments?: MessageAttachment[] }
+  | { type: 'updatePlan'; messageId: string; body: string; then: 'approve' | 'fix' }
   /** `prCommentIds`: review comments read from the pull request to send to Fix; `replyOnPr` (default true): reply in each once pushed. */
   | { type: 'continueJob'; body: string; attachments?: MessageAttachment[]; prCommentIds?: string[]; replyOnPr?: boolean }
   /** Read the pull request's review comments now rather than at the runner's next check. */
@@ -47,6 +48,7 @@ export const OperatorCommandSchema: z.ZodType<OperatorCommand> = z.discriminated
   c('configure', { config: JobConfigObject.partial() }),
   c('revisePlan', { artifactId: z.string().min(1) }),
   c('rewind', { toPhase: z.string().min(1), worktree: z.enum(['keep', 'reset']) }),
+  c('updatePlan', { messageId: z.string().min(1), body: z.string().trim().min(1).max(2000), then: z.enum(['approve', 'fix']) }),
   c('sendBackToFix', { messageId: z.string().min(1), body: z.string().default(''), comments: z.array(FixCommentSchema).max(100).optional(), attachments: MessageAttachmentsSchema.optional() }),
   c('continueJob', { body: z.string(), attachments: MessageAttachmentsSchema.optional(), prCommentIds: z.array(z.string().min(1)).max(100).optional(), replyOnPr: z.boolean().optional() }),
   c('readPrComments', {}),

@@ -12,6 +12,7 @@ export type Block =
   | { kind: 'step'; key: string; at: string; call: ToolCall }
   | { kind: 'files'; key: string; at: string; paths: string[] }
   | { kind: 'browser_check'; key: string; at: string; artifactId: string }
+  | { kind: 'fix_offer'; key: string; at: string; change: string; offer: 'fix' | 'plan' }
   | ToolGroup;
 
 /** A browser check recorded on the job, found in its events. */
@@ -68,6 +69,11 @@ export function buildTranscript(items: ActivityItem[], messages: OperatorMessage
       phase = item.phaseRunId;
       group = null;
       blocks.push({ kind: 'phase', key: `p${item.seq}`, at: item.at, label: phaseLabel(item.phaseRunId) });
+    }
+    if (item.kind === 'fix_offer') {
+      group = null;
+      blocks.push({ kind: 'fix_offer', key: `o${item.seq}`, at: item.at, change: String(item.payload.change ?? ''), offer: item.payload.kind === 'plan' ? 'plan' : 'fix' });
+      continue;
     }
     if (item.kind === 'text') {
       group = null;

@@ -44,6 +44,12 @@ export async function ensureAttachments(
   return out;
 }
 
+/** The attachments an earlier phase downloaded for the job; none when no phase has run. */
+export function savedAttachments(jobDir: string): LocalAttachment[] {
+  const index = join(jobDir, 'attachments.json');
+  return existsSync(index) ? JSON.parse(readFileSync(index, 'utf8')) as LocalAttachment[] : [];
+}
+
 /** The job's folder the agent session may read: the ticket's files, and under `messages/` the operator's. Never in the worktree. */
 export function attachmentsDir(jobDir: string): string {
   const dir = join(jobDir, 'attachments');

@@ -7,6 +7,7 @@ import type { ControlPlaneClient } from './client.js';
 import type { RunnerConfig } from './config.js';
 import { encodeHookConfig } from './policy-hook.js';
 import { win } from './windows/load.js';
+import { DESIGN_CRITERION, designGuide } from './design-check.js';
 
 export interface TerminalSpec { file: string; args: string[]; env: Record<string, string> }
 
@@ -21,7 +22,8 @@ export interface TerminalRequest {
   purpose?: 'session' | 'ui_check';
   /** Where the process starts; the worktree unless set. */
   cwd?: string;
-  uiCheck?: { mcpConfigPath: string; brief: string };
+  /** `readDir`: the job's attachments folder, which the session may read for the design images. */
+  uiCheck?: { mcpConfigPath: string; brief: string; readDir?: string };
 }
 
 const UI_CHECK_TOOLS = [
@@ -30,7 +32,9 @@ const UI_CHECK_TOOLS = [
 ];
 
 /** What the UI check session is told: the criteria, every running preview by name and address, how to log in, and how to report. */
-export function uiCheckBrief(a: { ticketKey: string; jobId: string; apps: Array<{ name: string; url: string }>; criteria: string[]; testLogin: boolean }): string {
+export function uiCheckBrief(a: { ticketKey: string; jobId: string; apps: Array<{ name: string; url: string }>; criteria: string[]; testLogin: boolean; designImages?: string[] }): string {
+  const design = a.designImages?.length ? a.designImages : null;
+  const criteria = [...a.criteria, ...(design ? [DESIGN_CRITERION] : [])];
   const shots = 'For each criterion you could see, take one screenshot with save_to_disk true and give the saved path the tool returns in that criterion\'s screenshots; send no image bytes.';
   const several = a.apps.length > 1;
   const origins = [...new Set(a.apps.map(p => new URL(p.url).origin))];
@@ -40,8 +44,9 @@ export function uiCheckBrief(a: { ticketKey: string; jobId: string; apps: Array<
       : [`Check ticket ${a.ticketKey} in the browser. The app for this job is running at ${a.apps[0]!.url} (job id ${a.jobId}).`]),
     '',
     'Acceptance criteria to check:',
-    ...a.criteria.map((c, i) => `${i + 1}. ${c}`),
+    ...criteria.map((c, i) => `${i + 1}. ${c}`),
     '',
+    ...(design ? [designGuide(design), `Read the ticket with job_artifact (jobId ${a.jobId}, kind ticket_context) to know what each image is for.`, ''] : []),
     'How:',
     `- Use Claude in Chrome. Open only ${origins.join(' and ')}; do not visit any other site.`,
     '- If you cannot check at all, do not call job_submit_ui_check: call job_ui_check_blocked once with jobId, a reason and one line of detail, then stop. The reasons:',
@@ -70,7 +75,7 @@ export function claudeUiCheck(r: TerminalRequest): TerminalSpec {
     args: [
       '--setting-sources', '', '--strict-mcp-config', '--mcp-config', r.uiCheck.mcpConfigPath,
       '--chrome', '--remote-control', `${r.job.ticketKey} UI check`,
-      '--permission-mode', 'dontAsk', '--allowedTools', UI_CHECK_TOOLS.join(','), '--disallowedTools', 'Edit,Write,NotebookEdit',
+      '--permission-mode', 'dontAsk', '--allowedTools', [...UI_CHECK_TOOLS, ...(r.uiCheck.readDir ? [`Read(/${r.uiCheck.readDir}/**)`] : [])].join(','), '--disallowedTools', 'Edit,Write,NotebookEdit',
       '--model', r.model,
       '--append-system-prompt', 'You are checking a running app against acceptance criteria for Runner Next. You never change code. You report through job_submit_ui_check, or through job_ui_check_blocked when you cannot check.',
       r.uiCheck.brief,

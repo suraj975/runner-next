@@ -181,7 +181,10 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     return { jobs, cards: Object.fromEntries(jobs.map(j => [j.id, jobCard(store, j)])) };
   });
 
-  app.get<{ Params: { id: string } }>('/jobs/:id', async (req) => jobView(deps, requireJob(store, req.params.id)));
+  app.get<{ Params: { id: string } }>('/jobs/:id', async (req) => {
+    const job = requireJob(store, req.params.id);
+    return { ...jobView(deps, job), links: { jira: deps.jira.baseUrl(), projects: store.ticketProjects(), code: store.repoWeb(job.repoId) } };
+  });
 
   app.post<{ Params: { id: string } }>('/jobs/:id/commands', async (req) => runCommand(ops, req.params.id, req.body, req.actor));
 

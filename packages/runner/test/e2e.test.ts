@@ -1652,6 +1652,27 @@ describe('runner end to end with the fake provider', { timeout: 120000 }, () => 
     expect(lists('review')).toEqual([['learn.microsoft.com']]);
   });
 
+  it('an agent asks for a site; the operator allows it for the repo and the phase goes on with it, in the same run', async () => {
+    env = await boot();
+    const adapter = new FakeAdapter(script({
+      analysis: (o, received) => o.resumeSessionId
+        ? (received.length === 1 ? [{ tool: 'submit_plan', input: plan }, { endTurn: { usd: 0.1 } }] : [])
+        : (received.length === 1 ? [{ tool: 'request_domain', input: { host: 'docs.example.com', why: 'the ticket links to the API spec there' } }, { endTurn: { usd: 0.1 } }] : []),
+    }));
+    env.runner(adapter);
+    const id = await createJob(env);
+    await waitFor(env, id, j => j.job?.status === 'needs_input' && j.job.reason === 'question', 'the domain question');
+    const question = (await events(env, id)).find(e => e.type === 'question.asked')!;
+    expect(question).toMatchObject({ domain: { host: 'docs.example.com' }, options: ['Allow for all repos', 'Allow for this repo', 'Not allowed'] });
+
+    expect((await env.op('POST', '/settings/allowed-domains', { host: 'docs.example.com', repoId: 'repo-1' })).status).toBe(201);
+    await env.op('POST', `/jobs/${id}/commands`, { type: 'answer', questionId: question.questionId, answer: 'Allow for this repo' });
+    await waitFor(env, id, at('waiting', 'plan'), 'plan gate');
+    const analysis = adapter.sessions.filter(s => phaseOf(s.opts) === 'analysis');
+    expect(analysis.map(s => s.opts.allowedDomains)).toEqual([[], ['docs.example.com']]);
+    expect(analysis[1]!.opts.resumeSessionId).toBe('fake-session-1');
+  });
+
   it('a Codex whose start check lets the other host through runs with the network off, and the runner says why', async () => {
     env = await boot();
     await env.op('POST', '/settings/allowed-domains', { host: 'registry.npmjs.org' });
