@@ -53,11 +53,13 @@ export async function createWorktree(a: { repoPath: string; jobDir: string; base
   // A removed worktree git still lists would keep the branch "checked out" there.
   if (branchExists) await gitOk(a.repoPath, ['worktree', 'prune']);
   await gitOk(a.repoPath, branchExists
-    ? ['worktree', 'add', '--quiet', path, a.branch]
-    : ['worktree', 'add', '--quiet', '-b', a.branch, path, a.baseCommit]);
-  // Per-worktree config keeps the setting out of the operator's main checkout.
+    ? ['worktree', 'add', '--quiet', '--no-checkout', path, a.branch]
+    : ['worktree', 'add', '--quiet', '--no-checkout', '-b', a.branch, path, a.baseCommit]);
+  // Per-worktree config keeps the setting out of the operator's main checkout. It is set before the files are
+  // written: Git for Windows turns LF into CRLF on checkout, and a formatter's check then fails on every file.
   await gitOk(a.repoPath, ['config', 'extensions.worktreeConfig', 'true']);
   await gitOk(path, ['config', '--worktree', 'core.autocrlf', 'input']);
+  await gitOk(path, ['reset', '--hard', '--quiet', 'HEAD']);
   return { path };
 }
 

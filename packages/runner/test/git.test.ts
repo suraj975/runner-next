@@ -39,6 +39,14 @@ describe('git helpers', () => {
     expect(sh(path, 'config', 'core.autocrlf')).toBe('input');
   });
 
+  it('checks the worktree out with the repository\'s LF endings, though the machine\'s git turns LF into CRLF', async () => {
+    const repo = tempRepo({ 'src/a.ts': 'one\ntwo\n' });
+    sh(repo, 'config', 'core.autocrlf', 'true');
+    const { path } = await createWorktree({ repoPath: repo, jobDir: tempDir('rn-job-'), baseCommit: sh(repo, 'rev-parse', 'HEAD'), branch: 'runner/lf' });
+    expect(readFileSync(join(path, 'src/a.ts'), 'utf8')).toBe('one\ntwo\n');
+    expect(sh(path, 'status', '--porcelain')).toBe('');
+  });
+
   it('changedFiles includes modified, deleted and untracked files', async () => {
     const repo = tempRepo({ 'a.txt': 'a\n', 'b.txt': 'b\n', 'c.txt': 'c\n' });
     const base = sh(repo, 'rev-parse', 'HEAD');

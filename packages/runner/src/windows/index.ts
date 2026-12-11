@@ -1,4 +1,5 @@
-import { cp } from 'node:fs/promises';
+import { copyFile, mkdir, readdir, readlink, stat, symlink } from 'node:fs/promises';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import { MXC_CONFIG } from './sandbox.js';
 
 export { windowsPolicy, SHELL_TOOL } from './policy.js';
@@ -22,5 +23,22 @@ export function refuseTerminal(): never {
 /** A shared dependency folder: a directory junction, which needs neither admin rights nor developer mode. */
 export const LINK_TYPE = 'junction';
 
-/** A dependency folder copied for the job; Windows has no `cp`, and no copy-on-write to ask for. */
-export const copyDir = (from: string, to: string) => cp(from, to, { recursive: true, verbatimSymlinks: true });
+/**
+ * A dependency folder copied for the job; Windows has no `cp`, and no copy-on-write to ask for. pnpm builds
+ * node_modules from junctions: Node's copy would remake them as symbolic links, which need admin rights, and keep
+ * their targets in the operator's checkout. Each becomes a junction to the same place inside the copy.
+ */
+export async function copyDir(from: string, to: string): Promise<void> {
+  await mkdir(to, { recursive: true });
+  await Promise.all((await readdir(from, { withFileTypes: true })).map(async entry => {
+    const src = join(from, entry.name);
+    const dest = join(to, entry.name);
+    if (entry.isDirectory()) return copyDir(src, dest);
+    if (!entry.isSymbolicLink()) return copyFile(src, dest);
+    const target = resolve(from, await readlink(src));
+    const r = relative(from, target);
+    const mapped = r === '' || r.startsWith('..') || isAbsolute(r) ? target : join(to, r);
+    if ((await stat(target)).isDirectory()) await symlink(mapped, dest, LINK_TYPE);
+    else await copyFile(target, dest);
+  }));
+}

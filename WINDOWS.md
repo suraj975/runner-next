@@ -169,6 +169,40 @@ does not ask, on every platform); after it was added in Settings, "try again" fe
 What this opens: the agent's commands can reach any program listening on this machine, such as the control plane
 (needs a token, which the agent cannot read), a local database or another dev server.
 
+## A React (pnpm) and a Python repo, end to end (11 December)
+
+Two more stacks, each from a ticket to the push approval with Claude, plan approved by hand, not pushed (their origins
+are the upstream projects):
+
+| | React: `vite-ts-react-template` (pnpm, Vite, Vitest, ESLint + Prettier) | Python: `pallets/itsdangerous` (venv, pytest) |
+|---|---|---|
+| setup | `pnpm install --frozen-lockfile --config.confirm-modules-purge=false`, `node_modules` cloned in | `python -m venv ../venv`, `../venv/Scripts/python -m pip install -e . pytest freezegun` |
+| checks | typecheck, lint, unit tests: all passed | pytest: 307 passed |
+| change | 4 files, a capped `+` button, a helper and its test | 3 files, `max_age` accepts a `timedelta` |
+
+Fixed on the way:
+
+- **CRLF in every file.** Git for Windows ships `core.autocrlf=true`, and the worktree was checked out before the
+  runner set `input` on it, so every file had CRLF and Prettier's lint failed 494 times. The worktree is now added
+  with `--no-checkout` and its files written after the setting.
+- **A cloned pnpm `node_modules` failed preflight** with EPERM: Node's copy remade pnpm's junctions as symbolic links,
+  which need admin rights, still pointing into the operator's checkout. The copy now makes junctions into the copy
+  (900 packages in about 20 s).
+- **Setup did not run again after its commands changed**, only after a package file changed, so a missing
+  `freezegun` kept failing. A change to the setup commands now runs it again.
+
+Worth knowing, not Windows-specific:
+
+- A cloned pnpm `node_modules` belongs to another folder, so pnpm wants to recreate it and, with no terminal, stops
+  with `ERR_PNPM_ABORTED_REMOVE_MODULES_DIR_NO_TTY`. Add `--config.confirm-modules-purge=false` to the setup command.
+- A repo that pins its pnpm version (`packageManager`) makes `pnpm` in the agent's sandbox download that version from
+  `registry.npmjs.org`, which the proxy refuses. The agent ran `node_modules\.bin\…` instead; allowing the registry
+  would also do.
+- The agent is not told the profile's check commands, nor where setup put a virtualenv, so it first ran the system
+  `python`. A profile edit reaches a job only when a runner next claims it (a restart, or a new job).
+- The runner's clean-up of a React worktree logged "Filename too long" from `git worktree remove`; its fallback
+  removed the folder.
+
 ## Intended Windows job flow
 
 - **Claude:** Claude's own `Bash` and `PowerShell` tools are switched off, since they have no sandbox on Windows. Claude

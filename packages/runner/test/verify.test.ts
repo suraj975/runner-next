@@ -136,6 +136,18 @@ describe('runVerification', () => {
     expect((await go('2026-12-01T10:00:00.000Z')).setupRan).toBe(true);
   });
 
+  it('runs setup again when the profile\'s setup commands change, though no package file did', async () => {
+    const first = setup([{ name: 't', command: 'true' }], ['echo one']);
+    writeFileSync(join(first.repo, 'src/b.txt'), 'b');
+    const done = await first.go(null);
+    const { result, setupRan } = await runVerification({ run: first.spy }, {
+      worktree: first.repo, jobDir: tempDir('rn-job-'), baseCommit: first.base, ticketKey: 'ABC-1', lastSetup: done.setupHash,
+      profile: { ...first.profile, setup: ['echo one', 'echo two'] },
+    });
+    expect(result.status).toBe('pass');
+    expect(setupRan).toBe(true);
+  });
+
   it('a failing setup command is a failing check named setup', async () => {
     const { repo, go } = setup([{ name: 't', command: 'true' }], ['echo nope; exit 1']);
     writeFileSync(join(repo, 'src/b.txt'), 'b');

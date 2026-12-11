@@ -70,10 +70,11 @@ export async function trustedInputs(worktree: string, baseCommit: string, change
 const DEPENDENCY_FILES = new Set(['package.json', 'package-lock.json', 'npm-shrinkwrap.json', 'pnpm-lock.yaml', 'yarn.lock']);
 
 /** A hash of the dependency files at a commit: setup runs again when it changes (plan 45). */
-export async function dependencyFilesHash(worktree: string, commit: string): Promise<string> {
+/** The package files at `commit` and the setup commands: a change to either means setup runs again. */
+export async function dependencyFilesHash(worktree: string, commit: string, setup: string[]): Promise<string> {
   const { stdout } = await execGit('git', ['ls-tree', '-r', commit], { cwd: worktree, maxBuffer: 64 * 1024 * 1024 });
   const lines = stdout.split('\n').filter(l => DEPENDENCY_FILES.has(basename(l.split('\t')[1] ?? '')));
-  return createHash('sha256').update(lines.join('\n')).digest('hex');
+  return createHash('sha256').update(lines.join('\n')).update('\0').update(JSON.stringify(setup)).digest('hex');
 }
 
 export function fingerprint(result: VerificationResult): string | null {
@@ -116,7 +117,7 @@ export async function runVerification(deps: { run: typeof runFn }, a: {
 
   // The agent's work is committed first, so setup (an install that also syncs files, say) cannot add to it.
   const { sha } = await commitAll(a.worktree, `${a.ticketKey}: work in progress`);
-  const setupHash = await dependencyFilesHash(a.worktree, sha);
+  const setupHash = await dependencyFilesHash(a.worktree, sha, a.profile.setup);
   let setupRan = false;
   if (a.lastSetup !== setupHash && a.profile.setup.length > 0) {
     setupRan = true;
