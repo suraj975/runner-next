@@ -83,6 +83,19 @@ describe('the MXC sandbox', () => {
     expect(srv.killed).toBe(true);
   });
 
+  it('starts the app-server with the command\'s environment, since Codex adds the server\'s own to every command', async () => {
+    let serverEnv: Record<string, string> = {};
+    const { spawn } = fake();
+    const sandbox = mxcSandbox({ codexHome: 'C:\\h', shell: 'ps.exe', spawn: (env, args) => { serverEnv = env; return spawn(env, args); } });
+    process.env.RN_TEST_RUNNER_ONLY = 'secret';
+    try {
+      await sandbox.run({ command: 'x', cwd: worktree, writable: [], deniedRead: [], env: { PATH: 'p' }, allowedDomains: [], timeoutMs: 1000, maxOutputBytes: 64 });
+    } finally {
+      delete process.env.RN_TEST_RUNNER_ONLY;
+    }
+    expect(serverEnv).toEqual({ PATH: 'p', CODEX_HOME: 'C:\\h' });
+  });
+
   it('with no allowed site, still goes through the proxy, which refuses every site but leaves this machine reachable', () => {
     expect(mxcShellConfig([])).toEqual(expect.arrayContaining(['features.network_proxy=true', 'permissions.runner-next.network.enabled=true', 'permissions.runner-next.network.domains={}']));
   });
@@ -156,6 +169,19 @@ describe('a Windows session', () => {
     expect(readFileSync(user, 'utf8')).toBe('mine');
   });
 
+  it('keeps tokens, keys and passwords out of the agent\'s commands, whatever their name, and leaves the rest', async () => {
+    const { runs, sandbox } = recorder();
+    const env = {
+      PATH: 'x', APPDATA: testAppData, GIT_AUTHOR_NAME: 'me', SESSIONNAME: 'Console', NODE_OPTIONS: '--max-old-space-size=4096',
+      NPM_TOKEN: 't', AWS_SECRET_ACCESS_KEY: 's', OPENAI_API_KEY: 'k', ANTHROPIC_API_KEY: 'k', DB_PASSWORD: 'p', AZURE_DEVOPS_PAT: 'p',
+      MY_APIKEY: 'k', SERVICE_CREDENTIALS: 'c', STRIPE_SECRET: 's', JFROG_AUTH: 'a', DOCKER_PASS: 'p', SSH_PRIVATE_KEY: 'k',
+    };
+    const o = windowsSession(opts({ env }), { ...deps, sandbox, provider: 'claude' });
+    await o.tools.find(t => t.name === 'shell')!.handler({ command: 'Get-ChildItem env:' });
+    expect(Object.keys(runs[0]!.env).filter(k => k in env).sort()).toEqual(['APPDATA', 'GIT_AUTHOR_NAME', 'NODE_OPTIONS', 'PATH', 'SESSIONNAME']);
+    expect(o.env).toEqual(env);
+  });
+
   it('writes nothing until a command runs', () => {
     const appData = mkdtempSync(join(tmpdir(), 'rn-appdata-'));
     const dataDir = join(mkdtempSync(join(tmpdir(), 'rn-dotnet-')), 'runner');
@@ -182,7 +208,7 @@ describe('Windows PowerShell for the agent\'s commands', () => {
     const script = args.at(-1)!;
     expect(script).toMatch(/OutputEncoding = \[System\.Text\.Encoding\]::UTF8/);
     expect(script).toContain('\nnpm test\n');
-    expect(script).toMatch(/if \(-not \$\?\) \{ if \(\$LASTEXITCODE\) \{ exit \$LASTEXITCODE \}; exit 1 \}$/);
+    expect(script).toMatch(/if \(\$global:RunnerErrors\) \{ exit 1 \}$/);
   });
 
   it('sends .NET web requests (Invoke-WebRequest) through the sandbox\'s proxy, since Windows PowerShell ignores HTTPS_PROXY', () => {

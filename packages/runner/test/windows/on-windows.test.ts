@@ -36,6 +36,28 @@ describe.runIf(process.platform === 'win32')('on Windows', () => {
     expect(ps('Get-Item no-such-file-here').status).toBe(1);
   });
 
+  it('fails a PowerShell command when a cmdlet error was shown, though a later statement succeeded', async () => {
+    const { spawnSync } = await import('node:child_process');
+    const { findPowerShell, powerShellArgs } = await import('../../src/windows/powershell.js');
+    const ps = (command: string) => spawnSync(findPowerShell(process.env), powerShellArgs(command), { encoding: 'utf8', cwd: tmpdir() });
+    const shown = ps('Copy-Item no-such-file-here x.txt; Write-Output done');
+    expect(shown).toMatchObject({ status: 1, stdout: expect.stringContaining('done'), stderr: expect.stringContaining('no-such-file-here') });
+    expect(ps('Write-Error bad; Write-Output done').status).toBe(1);
+    expect(ps('Get-Nothing-Xyz; Write-Output done').status).toBe(1);
+    expect(ps("'before'; throw 'boom'; 'after'")).toMatchObject({ status: 1, stdout: expect.not.stringContaining('after') });
+    expect(ps('Write-Output x; exit 4').status).toBe(4);
+    for (const quiet of [
+      'Get-Item no-such-file-here -ErrorAction SilentlyContinue; Write-Output ok',
+      'try { Get-Item no-such-file-here -ErrorAction Stop } catch { Write-Output caught }',
+      'Get-Item no-such-file-here 2>$null; Write-Output ok',
+      'Get-Item no-such-file-here 2>&1 | Out-Null; Write-Output ok',
+      "cmd /c 'echo warn 1>&2'; Write-Output ok",
+      "cmd /c 'echo warn 1>&2' 2>&1 | Select-Object -Last 1; Write-Output ok",
+      'Test-Path no-such-file-here',
+    ]) expect(ps(quiet), quiet).toMatchObject({ status: 0 });
+    expect(ps("cmd /c 'echo warn 1>&2'; Write-Output ok").stdout).toMatch(/warn[\s\S]*ok/);
+  });
+
   it('makes a junction for a shared dependency folder without admin rights', async () => {
     const w = (await initWindows())!;
     const { mkdirSync, symlinkSync } = await import('node:fs');

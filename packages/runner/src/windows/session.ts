@@ -32,6 +32,18 @@ function dotnetEnv(offlineConfig: string, writableTemp: string | undefined): Rec
   };
 }
 
+/**
+ * A name that says it holds a secret: a word of it (split at `_`) such as TOKEN, SECRET, PASSWORD, KEY after API or
+ * PRIVATE, or PAT. The runner strips a fixed list on every platform; on Windows the agent's commands also lose any
+ * variable named like a credential, since a token in the operator's environment (NPM_TOKEN, a cloud key) could be
+ * written into the change or sent to an allowed site.
+ */
+const SECRET_WORD = /(^|_)(TOKEN|SECRET|PASSWORD|PASSWD|PASS|PWD|APIKEY|PAT|AUTH|CREDENTIALS?|(API|ACCESS|PRIVATE|SECRET|SIGNING)_KEY)(_|$)/i;
+
+export function withoutSecrets(env: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(Object.entries(env).filter(([k]) => !SECRET_WORD.test(k)));
+}
+
 function writeNuGetConfigs(a: { offlineConfig: string; packages: string; appData: string }): void {
   const userConfig = win32.join(a.appData, 'NuGet', 'NuGet.Config');
   if (!existsSync(userConfig)) {
@@ -68,7 +80,7 @@ export function windowsSession(opts: SessionOptions, a: {
   };
   const tool = shellTool({
     sandbox, check: a.check, access: opts.access, cwd: opts.cwd, writable: opts.writablePaths, allowedDomains: opts.allowedDomains,
-    env: { ...opts.env, ...dotnetEnv(offlineConfig, opts.writablePaths.find(p => p !== opts.cwd)) },
+    env: { ...withoutSecrets(opts.env), ...dotnetEnv(offlineConfig, opts.writablePaths.find(p => p !== opts.cwd)) },
     deniedRead: [...new Set([...opts.deniedReadPaths, ...windowsDeniedPaths(homedir(), a.dataDir)])],
   });
   return { ...opts, runnerShell: true, tools: [...opts.tools, tool], systemPrompt: `${opts.systemPrompt}\n\n${SHELL_NOTE}` };

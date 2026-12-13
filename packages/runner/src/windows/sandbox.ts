@@ -43,7 +43,11 @@ export function ensureCodexHome(dataDir: string): string {
   return home;
 }
 
-/** A command through `codex.exe app-server` under MXC, in Windows PowerShell (`shell`). The Codex home is never readable to it. */
+/**
+ * A command through `codex.exe app-server` under MXC, in Windows PowerShell (`shell`). The Codex home is never readable
+ * to it. The app-server starts with the command's environment: Codex adds its own to each command, so a server started
+ * with the runner's would hand the command every token the runner holds, the push token too.
+ */
 export function mxcSandbox(o: { codexHome: string; shell: string; spawn?: SpawnCodex }): WindowsSandbox {
   return {
     async run(r) {
@@ -54,7 +58,7 @@ export function mxcSandbox(o: { codexHome: string; shell: string; spawn?: SpawnC
       }, 'win32');
       const result = await codexCommandExec({
         codexHome: o.codexHome, command: 'codex.exe', ...(o.spawn ? { spawn: o.spawn } : {}), configArgs: mxcShellConfig(r.allowedDomains), profileArgs,
-        argv: [o.shell, ...powerShellArgs(r.command)], cwd: r.cwd, env: r.env, timeoutMs: r.timeoutMs, maxOutputBytes: r.maxOutputBytes,
+        argv: [o.shell, ...powerShellArgs(r.command)], cwd: r.cwd, env: r.env, serverEnv: r.env, timeoutMs: r.timeoutMs, maxOutputBytes: r.maxOutputBytes,
       });
       return { ...result, durationMs: Date.now() - started };
     },

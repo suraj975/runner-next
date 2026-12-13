@@ -413,9 +413,11 @@ export class CodexAdapter implements ProviderAdapter {
 export async function codexCommandExec(o: {
   codexHome: string; command?: string; spawn?: SpawnCodex; configArgs: string[]; profileArgs: string[];
   argv: string[]; cwd: string; env?: Record<string, string>; timeoutMs: number; maxOutputBytes: number; graceMs?: number;
+  /** The app-server's own environment, this process's when not given. The command gets it too, under `env`. */
+  serverEnv?: Record<string, string>;
 }): Promise<{ exitCode: number; stdout: string; stderr: string; timedOut: boolean }> {
   const spawnCodex = o.spawn ?? defaultSpawn(o.command ?? 'codex');
-  const rpc = new CodexRpc(spawnCodex({ ...process.env as Record<string, string>, CODEX_HOME: o.codexHome }, [...o.configArgs, ...o.profileArgs]));
+  const rpc = new CodexRpc(spawnCodex({ ...(o.serverEnv ?? process.env as Record<string, string>), CODEX_HOME: o.codexHome }, [...o.configArgs, ...o.profileArgs]));
   let timer: NodeJS.Timeout | undefined;
   try {
     const result = await Promise.race([

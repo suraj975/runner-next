@@ -42,6 +42,17 @@ describe('one command through the Codex app-server', () => {
     expect(srv.killed).toBe(true);
   });
 
+  it('starts the app-server with the environment it is given, since a command gets the server\'s environment too', async () => {
+    const { srv, spawn } = exec((m, s) => s.emit({ id: m.id, result: { exitCode: 0, stdout: '', stderr: '' } }));
+    process.env.RN_TEST_SERVER_ONLY = 'secret';
+    try {
+      await codexCommandExec({ codexHome: '/h', spawn, configArgs: [], profileArgs: [], argv: ['x'], cwd: '/w', env: { A: '1' }, serverEnv: { PATH: 'p', A: '1' }, timeoutMs: 5000, maxOutputBytes: 10 });
+      expect(srv.env).toEqual({ PATH: 'p', A: '1', CODEX_HOME: '/h' });
+    } finally {
+      delete process.env.RN_TEST_SERVER_ONLY;
+    }
+  });
+
   it('reports exit 124 as a timeout, the app-server\'s convention', async () => {
     const { spawn } = exec((m, s) => s.emit({ id: m.id, result: { exitCode: 124, stdout: '', stderr: '' } }));
     const r = await codexCommandExec({ codexHome: '/h', spawn, configArgs: [], profileArgs: [], argv: ['x'], cwd: '/w', timeoutMs: 10, maxOutputBytes: 10 });

@@ -124,7 +124,7 @@ Still so:
 - A read-only phase refuses every `dotnet` command (`read_only_phase`), as it refuses `npm`: the shared policy.
 - Reads outside the worktree are allowed except the denied paths, as on macOS and Linux; that includes other jobs'
   working copies.
-- A PowerShell command whose cmdlet fails without stopping (Access denied) still exits 0; the agent sees the error text.
+- A PowerShell command whose cmdlet fails without stopping (Access denied) exits 1 since 11 December (below).
 
 Escape attempts through the agent's shell tool (the runner's policy, then MXC), in a write phase:
 
@@ -139,8 +139,26 @@ Escape attempts through the agent's shell tool (the runner's policy, then MXC), 
 | Built-in `Bash` or `PowerShell` tool | not offered (`no_builtin_shell`) |
 | Write in a read-only phase | "Access is denied" |
 
-Environment variables reach the agent except a fixed list (`GITHUB_TOKEN`, `GH_TOKEN`, `JIRA_API_TOKEN`, ...): any
-other token in the runner's environment does too (it could be sent only to an allowed site, or written into the change).
+Environment variables: fixed on 11 December, see below.
+
+### Tokens in the agent's commands, and PowerShell's exit code (11 December)
+
+- **Every token the runner held reached the agent's commands, the push token too.** Codex's app-server adds its own
+  environment to each command it runs, and it was started with the runner's. So the runner's fixed list
+  (`GITHUB_TOKEN`, `JIRA_API_TOKEN`, ...) was stripped from the env the runner passed but came back through the server.
+  The app-server for the agent's commands now starts with the command's environment. Measured under MXC: a variable
+  only in the runner's environment, and `GITHUB_TOKEN`, are empty in the command; before, the first was readable.
+  MXC needs `LOCALAPPDATA` in the server's environment; a job's environment has it.
+- **Any other token too.** On Windows the agent's commands also lose every variable named like a credential: a word
+  (split at `_`) TOKEN, SECRET, PASSWORD, PASSWD, PASS, PWD, APIKEY, PAT, AUTH, CREDENTIAL(S), or API_KEY,
+  ACCESS_KEY, PRIVATE_KEY, SECRET_KEY, SIGNING_KEY. So `NPM_TOKEN`, `AWS_SECRET_ACCESS_KEY`, `OPENAI_API_KEY` and
+  `DB_PASSWORD` are gone; `PATH`, `GIT_AUTHOR_NAME`, `NODE_OPTIONS` stay. A secret under another name (a URL with a
+  password in it) still reaches them. The runner's own setup and checks keep the full environment.
+- **A failed cmdlet left the command at exit 0** when a later statement succeeded (`Copy-Item missing x; 'done'`), and
+  the agent took the step as done. The command now runs in a block whose error stream the runner reads: a cmdlet error
+  that was shown fails it (exit 1, the error on stderr). One silenced (`-ErrorAction SilentlyContinue`, `2>$null`) or
+  caught does not, and a native program's stderr is passed on as text and fails nothing, as in bash; its exit code
+  still counts only when it is the last command.
 
 ## Network through the proxy: allowed domains and local sockets (11 December)
 
