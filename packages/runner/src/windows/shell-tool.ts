@@ -24,7 +24,10 @@ export function shellTool(a: {
       timeout_seconds: z.number().int().positive().optional().describe('Up to 1200; 600 when not given'),
     }),
     async handler(input) {
-      const { command, timeout_seconds } = input as { command: string; timeout_seconds?: number };
+      const { command: requested, timeout_seconds } = input as { command: string; timeout_seconds?: number };
+      // Newer SDKs attempt to restore even for a package listing.
+      const command = a.access === 'read' && /^dotnet(?:\.exe)?[ \t]+list[ \t]+package$/i.test(requested.trim())
+        ? 'dotnet list package --no-restore' : requested;
       const decision = a.check({ name: `mcp__${RUNNER_SERVER}__${SHELL_TOOL}`, input: { command } });
       if (!decision.allow) return { ok: false, text: `refused: ${decision.reason}` };
       const r = await a.sandbox.run({

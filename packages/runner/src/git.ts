@@ -115,7 +115,8 @@ export async function commitAll(worktree: string, message: string): Promise<{ sh
 }
 
 export async function removeWorktree(repoPath: string, worktree: string): Promise<void> {
-  await gitOk(repoPath, ['worktree', 'remove', '--force', worktree]);
+  const options = process.platform === 'win32' ? ['-c', 'core.longpaths=true'] : [];
+  await gitOk(repoPath, [...options, 'worktree', 'remove', '--force', worktree]);
 }
 
 /** Forgets worktrees whose folders are gone. */

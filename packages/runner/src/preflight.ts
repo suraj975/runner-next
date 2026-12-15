@@ -32,6 +32,10 @@ export async function runPreflight(deps: PreflightDeps, profile: RepoProfile, cf
   const repo = await exec(`test -d ${shellQuote(profile.path)} && git -C ${shellQuote(profile.path)} rev-parse --git-dir`);
   if (repo.exitCode !== 0) return { ok: false, check: 'repo_path', output: `${profile.path}: ${output(repo)}` };
 
+  if (deps.platform === 'win32' && [...profile.setup, ...profile.verify.map(c => c.command)].some(c => /\bdotnet\b/i.test(c))) {
+    const sdk = await win()?.checkSdk(profile.path);
+    if (sdk) return sdk;
+  }
   const windowsSandbox = deps.platform === 'win32' ? await win()?.checkSandbox({ dataDir: deps.dataDir ?? '', repoPath: profile.path }) : undefined;
   if (windowsSandbox && !windowsSandbox.ok) return windowsSandbox;
   const sandboxCheck = windowsSandbox ? 'true' : deps.platform === 'darwin' ? 'command -v sandbox-exec'

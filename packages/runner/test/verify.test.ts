@@ -20,6 +20,12 @@ const failing = (name: string, outputTail: string): VerificationResult => ({
   checks: [{ name: 'build', exitCode: 0, durationMs: 1, timedOut: false, outputTail: 'ok' }, { name, exitCode: 1, durationMs: 1, timedOut: false, outputTail }],
 });
 
+it.runIf(process.platform === 'win32')('explains Windows path limits and locked .NET builds in the chat', () => {
+  expect(verificationSummary(failing('setup', 'Path: tests/obj/Debug/ exceeds the OS max path limit.'))).toContain('shorter');
+  expect(verificationSummary(failing('build', 'error MSB3027: file is locked by Api'))).toContain('Stop the preview');
+  expect(verificationSummary(failing('build', 'error CS0103: unresolved name'))).not.toContain('Stop the preview');
+});
+
 describe('runVerification', () => {
   it('passes when every verify command exits 0 and returns the committed head', async () => {
     const { repo, base, go } = setup([{ name: 'exists', command: 'test -f src/b.txt' }, { name: 'echo', command: 'echo fine' }]);

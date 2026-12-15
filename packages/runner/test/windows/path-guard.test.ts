@@ -12,6 +12,11 @@ const DENIED = { allow: false, reason: 'denied_path' };
 const ALLOW = { allow: true };
 
 describe('windows path guard: shell commands', () => {
+  it('denies .NET user secrets, browser state and the desktop control file', () => {
+    for (const file_path of [home + '\\AppData\\Roaming\\Microsoft\\UserSecrets\\id\\secrets.json', 'C:\\desktop.json', 'C:\\desktop\\shell\\Cookies']) {
+      expect(guard({ name: 'Read', input: { file_path } })).toEqual(DENIED);
+    }
+  });
   it('allows commands that name no path, or paths inside the working copy', () => {
     expect(bash('pnpm test')).toEqual(ALLOW);
     expect(bash('cat src/a.ts')).toEqual(ALLOW);

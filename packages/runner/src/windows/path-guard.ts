@@ -9,6 +9,7 @@ import type { ToolDecision } from '@runner-next/providers';
 export interface WindowsGuardConfig { worktree: string; tempDir: string; home: string; deniedPaths: string[] }
 
 const DENIED_UNDER_HOME = [
+  'AppData\\Roaming\\Microsoft\\UserSecrets', '.runner-next\\desktop.json', '.runner-next\\desktop',
   '.ssh', '.aws', '.azure', '.config\\gcloud', '.codex', '.claude', '.docker', '.kube', '.npmrc', '.git-credentials',
   'AppData\\Roaming\\gh', 'AppData\\Roaming\\Microsoft\\Credentials', 'AppData\\Local\\Microsoft\\Credentials',
 ];
@@ -17,7 +18,7 @@ const DENIED_UNDER_DATA = ['config', 'codex-home', 'secrets.json'];
  * `npm start` puts these beside the runner's data folder: runner.json holds the runner's token, and `data` is the
  * control plane's database. MXC lets a command read any path not denied, so a nested shell could read them.
  */
-const DENIED_BESIDE_DATA = ['runner.json', 'control-plane.json', 'running.json', 'data'];
+const DENIED_BESIDE_DATA = ['runner.json', 'control-plane.json', 'running.json', 'desktop.json', 'desktop', 'data'];
 
 export function windowsDeniedPaths(home: string, dataDir: string): string[] {
   return [

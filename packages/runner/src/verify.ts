@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import type { RepoProfile } from '@runner-next/core';
 import type { run as runFn } from './exec.js';
 import { dependenciesOutsideWorktree } from './dependency-dirs.js';
+import { win } from './windows/load.js';
 import { changedFiles, commitAll, headSha, porcelainStatus, restoreTracked } from './git.js';
 
 export interface VerificationCheck { name: string; exitCode: number; durationMs: number; timedOut: boolean; outputTail: string }
@@ -49,7 +50,8 @@ export function verificationSummary(r: VerificationResult): string {
   const why = NO_CHECK_RAN[r.failure ?? ''];
   if (why) return `No check ran: ${why}\n\n${block(r.failure === 'forbidden_paths' ? out : out.split('\n').slice(1).join('\n'))}`;
   const tail = out.trimEnd().split('\n').slice(-SUMMARY_LINES).join('\n');
-  return `\`${last?.name ?? 'A check'}\` ${last?.timedOut ? 'timed out' : `failed (exit ${last?.exitCode ?? 1})`}. Its last lines:\n\n${block(tail)}\n\nThe full output is on the Evidence tab.`;
+  const hint = win()?.verificationHint(out) ?? '';
+  return `\`${last?.name ?? 'A check'}\` ${last?.timedOut ? 'timed out' : `failed (exit ${last?.exitCode ?? 1})`}.${hint} Its last lines:\n\n${block(tail)}\n\nThe full output is on the Evidence tab.`;
 }
 
 const OUTPUT_CAP = 200 * 1024;
@@ -105,7 +107,12 @@ const DEPENDENCY_FILES = new Set(['package.json', 'package-lock.json', 'npm-shri
 /** The package files at `commit` and the setup commands: a change to either means setup runs again. */
 export async function dependencyFilesHash(worktree: string, commit: string, setup: string[]): Promise<string> {
   const { stdout } = await execGit('git', ['ls-tree', '-r', commit], { cwd: worktree, maxBuffer: 64 * 1024 * 1024 });
-  const lines = stdout.split('\n').filter(l => DEPENDENCY_FILES.has(basename(l.split('\t')[1] ?? '')));
+  const windowsRestore = process.platform === 'win32' && setup.some(cmd => /\bdotnet\b/i.test(cmd));
+  const lines = stdout.split('\n').filter(line => {
+    const name = basename(line.split('\t')[1] ?? '');
+    return DEPENDENCY_FILES.has(name) || (windowsRestore &&
+      /(?:\.(?:csproj|fsproj|vbproj|slnx?|slnf|props|targets)|^(?:global\.json|nuget\.config|packages\.lock\.json|packages\.config))"?$/i.test(name));
+  });
   return createHash('sha256').update(lines.join('\n')).update('\0').update(JSON.stringify(setup)).digest('hex');
 }
 

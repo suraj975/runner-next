@@ -26,7 +26,11 @@ export function windowsPolicy(base: Policy, a: { access: 'read' | 'write'; workt
     if (BUILTIN_SHELLS.has(call.name)) return { allow: false, reason: 'no_builtin_shell' };
     const asCalled = call.name === SHELL_TOOL_CALL ? { name: 'Bash', input: call.input } : call;
     const own = base(asCalled);
-    if (!own.allow) return own;
+    if (!own.allow) {
+      const command = (call.input as { command?: string } | undefined)?.command;
+      if (call.name !== SHELL_TOOL_CALL || own.reason !== 'read_only_phase' || !command ||
+          !/^dotnet(?:\.exe)?[ \t]+(?:--info|--version|--list-sdks|list[ \t]+(?:package(?:[ \t]+--no-restore)?|reference))$/i.test(command.trim())) return own;
+    }
     if (EDIT_TOOLS.has(call.name)) {
       const input = (call.input ?? {}) as Record<string, unknown>;
       if (isForbidden(String(input.file_path ?? input.notebook_path ?? input.path ?? ''))) return { allow: false, reason: 'forbidden_path' };

@@ -20,8 +20,8 @@ describe('the UI check session', () => {
     expect(flag('--remote-control')).toBe('ABC-1 UI check');
     expect(flag('--mcp-config')).toBe('/jobs/j1/ui-check/mcp.json');
     expect(flag('--allowedTools')!.split(',')).toEqual(['mcp__runner-next__job_get', 'mcp__runner-next__job_artifact', 'mcp__runner-next__job_submit_ui_check', 'mcp__runner-next__job_ui_check_blocked',
-      'mcp__claude-in-chrome', 'Bash(printenv PREVIEW_LOGIN_EMAIL)', 'Bash(printenv PREVIEW_LOGIN_PASSWORD)']);
-    expect(flag('--disallowedTools')).toBe('Edit,Write,NotebookEdit');
+      'mcp__claude-in-chrome', ...(process.platform === 'win32' ? [] : ['Bash(printenv PREVIEW_LOGIN_EMAIL)', 'Bash(printenv PREVIEW_LOGIN_PASSWORD)'])]);
+    expect(flag('--disallowedTools')).toBe(process.platform === 'win32' ? 'Edit,Write,NotebookEdit,Bash,PowerShell' : 'Edit,Write,NotebookEdit');
     expect(spec.args).not.toContain('--resume');
     expect(spec.args.at(-1)).toBe('BRIEF');
   });
@@ -79,7 +79,7 @@ describe('the UI check session', () => {
     expect(spec.args).not.toContain('--chrome');
     expect(spec.args).toEqual(expect.arrayContaining(['--strict-mcp-config', '--permission-mode', 'dontAsk']));
     expect(flag('--allowedTools')!.split(',')).toEqual(['mcp__runner-next__job_get', 'mcp__runner-next__job_artifact', 'mcp__runner-next__job_submit_ui_check', 'mcp__runner-next__job_ui_check_blocked', 'mcp__browser']);
-    expect(flag('--disallowedTools')).toBe('Edit,Write,NotebookEdit');
+    expect(flag('--disallowedTools')).toBe(process.platform === 'win32' ? 'Edit,Write,NotebookEdit,Bash,PowerShell' : 'Edit,Write,NotebookEdit');
   });
 
   // The browser server saves a screenshot and answers with its path; a session that tried to look at one was refused.

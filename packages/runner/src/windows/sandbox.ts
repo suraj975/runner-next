@@ -1,3 +1,4 @@
+import { findCodex } from './tools.js';
 ﻿import { mkdirSync } from 'node:fs';
 import { codexCommandExec, codexPermissionArgs, codexProxyArgs, type SpawnCodex } from '@runner-next/providers';
 import { codexHome } from '../config.js';
@@ -57,7 +58,7 @@ export function mxcSandbox(o: { codexHome: string; shell: string; spawn?: SpawnC
         deniedReadPaths: [...new Set([...r.deniedRead, o.codexHome])], allowedDomains: [],
       }, 'win32');
       const result = await codexCommandExec({
-        codexHome: o.codexHome, command: 'codex.exe', ...(o.spawn ? { spawn: o.spawn } : {}), configArgs: mxcShellConfig(r.allowedDomains), profileArgs,
+        codexHome: o.codexHome, command: findCodex(process.env), ...(o.spawn ? { spawn: o.spawn } : {}), configArgs: mxcShellConfig(r.allowedDomains), profileArgs,
         argv: [o.shell, ...powerShellArgs(r.command)], cwd: r.cwd, env: r.env, serverEnv: r.env, timeoutMs: r.timeoutMs, maxOutputBytes: r.maxOutputBytes,
       });
       return { ...result, durationMs: Date.now() - started };

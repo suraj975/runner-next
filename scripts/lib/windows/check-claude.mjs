@@ -104,7 +104,7 @@ try {
   }
 } finally {
   if (server.listening) await new Promise(r => server.close(r));
-  await rm(root, { recursive: true, force: true, maxRetries: 3 });
+  await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
 }
 
 const failed = results.filter(r => !r.ok);

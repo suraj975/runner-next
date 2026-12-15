@@ -1,7 +1,7 @@
 import { fileURLToPath } from 'node:url';
 import * as pty from 'node-pty';
 import WebSocket from 'ws';
-import { codexPermissionArgs, parseCodexModel, toClaudeCliArgs } from '@runner-next/providers';
+import { claudeCommand, codexPermissionArgs, parseCodexModel, toClaudeCliArgs } from '@runner-next/providers';
 import type { JobState, ProviderName, RepoProfile } from '@runner-next/core';
 import type { ControlPlaneClient } from './client.js';
 import type { RunnerConfig } from './config.js';
@@ -35,7 +35,28 @@ const BROWSER_TOOLS: Record<SessionBrowser, string[]> = {
   app: ['mcp__browser'],
 };
 
-const ownScreenshots = (c: { browser?: SessionBrowser; shotsDir?: string }): string[] => c.browser === 'app' && c.shotsDir ? [`Read(/${c.shotsDir}/**)`] : [];
+function browserPermissions(c: NonNullable<TerminalRequest['uiCheck']>, tools: string[]): string[] {
+  const browser = c.browser ?? 'chrome';
+  const dirs = [c.readDir, browser === 'app' ? c.shotsDir : undefined].filter((d): d is string => !!d);
+  const windows = win();
+  const allowed = [...tools, ...BROWSER_TOOLS[browser].filter(t => !windows || !t.startsWith('Bash('))];
+  for (const dir of dirs) {
+    const path = windows ? dir.replaceAll('\\', '/').replace(/^([a-z]):/i, '/$1') : dir;
+    allowed.push(`Read(/${path}/**)`);
+  }
+  const args = ['--permission-mode', 'dontAsk', '--allowedTools', allowed.join(','), '--disallowedTools',
+    windows ? 'Edit,Write,NotebookEdit,Bash,PowerShell' : 'Edit,Write,NotebookEdit'];
+  if (windows) {
+    args.push('--tools', dirs.length ? 'Read' : '');
+    if (dirs.length) {
+      const script = fileURLToPath(new URL('./windows/browser-read.js', import.meta.url));
+      const command = [process.execPath, script].map(p => JSON.stringify(p.replaceAll('\\', '/'))).join(' ')
+        + ' ' + Buffer.from(JSON.stringify(dirs)).toString('base64url');
+      args.push('--settings', JSON.stringify({ hooks: { PreToolUse: [{ matcher: 'Read', hooks: [{ type: 'command', command }] }] } }));
+    }
+  }
+  return args;
+}
 
 const UI_CHECK_TOOLS = ['mcp__runner-next__job_get', 'mcp__runner-next__job_artifact', 'mcp__runner-next__job_submit_ui_check', 'mcp__runner-next__job_ui_check_blocked'];
 
@@ -94,16 +115,16 @@ export function claudeUiCheck(r: TerminalRequest): TerminalSpec {
   if (!r.uiCheck) throw new Error('a UI check session needs its MCP config and brief');
   const browser = r.uiCheck.browser ?? 'chrome';
   return {
-    file: 'claude',
+    file: claudeCommand(r.env, process.platform),
     args: [
       '--setting-sources', '', '--strict-mcp-config', '--mcp-config', r.uiCheck.mcpConfigPath,
       ...(browser === 'chrome' ? ['--chrome'] : []), '--remote-control', `${r.job.ticketKey} UI check`,
-      '--permission-mode', 'dontAsk', '--allowedTools', [...UI_CHECK_TOOLS, ...BROWSER_TOOLS[browser], ...(r.uiCheck.readDir ? [`Read(/${r.uiCheck.readDir}/**)`] : []), ...ownScreenshots(r.uiCheck)].join(','), '--disallowedTools', 'Edit,Write,NotebookEdit',
+      ...browserPermissions(r.uiCheck, UI_CHECK_TOOLS),
       '--model', r.model,
       '--append-system-prompt', 'You are checking a running app against acceptance criteria for Runner Next. You never change code. You report through job_submit_ui_check, or through job_ui_check_blocked when you cannot check.',
       r.uiCheck.brief,
     ],
-    env: r.env,
+    env: win()?.withoutSecrets(r.env) ?? r.env,
   };
 }
 
@@ -114,16 +135,16 @@ export function claudeBrowserQuestion(r: TerminalRequest): TerminalSpec {
   if (!r.uiCheck) throw new Error('a Chrome question session needs its MCP config and brief');
   const browser = r.uiCheck.browser ?? 'chrome';
   return {
-    file: 'claude',
+    file: claudeCommand(r.env, process.platform),
     args: [
       '--setting-sources', '', '--strict-mcp-config', '--mcp-config', r.uiCheck.mcpConfigPath,
       ...(browser === 'chrome' ? ['--chrome', '--remote-control', `${r.job.ticketKey} Chrome question`] : ['--remote-control', `${r.job.ticketKey} browser question`]),
-      '--permission-mode', 'dontAsk', '--allowedTools', [...BROWSER_QUESTION_TOOLS, ...BROWSER_TOOLS[browser], ...ownScreenshots(r.uiCheck)].join(','), '--disallowedTools', 'Edit,Write,NotebookEdit',
+      ...browserPermissions(r.uiCheck, BROWSER_QUESTION_TOOLS),
       '--model', r.model,
       '--append-system-prompt', 'You look at a page in the browser for Runner Next and answer one question about it. You only look; you never change anything. You answer through job_answer_browser_question, or job_browser_question_blocked when you cannot look.',
       r.uiCheck.brief,
     ],
-    env: r.env,
+    env: win()?.withoutSecrets(r.env) ?? r.env,
   };
 }
 
@@ -138,6 +159,7 @@ function operatorNote(r: TerminalRequest): string {
 
 /** The terminal for the agent that owns the job's session. */
 export function agentTerminal(r: TerminalRequest): TerminalSpec {
+  win()?.refuseTerminal();
   return r.provider === 'codex' ? codexTerminal(r) : claudeTerminal(r);
 }
 
@@ -203,9 +225,9 @@ export function redraw(term: { cols: number; rows: number; resize(cols: number, 
  * With `idleMs`, a terminal that writes nothing for that long is ended as `stalled`.
  */
 export async function runTerminal(d: TerminalDeps, r: TerminalRequest & { generation: number; idleMs?: number }): Promise<'detached' | 'exited' | 'stalled'> {
-  win()?.refuseTerminal();
   const spec = d.spec(r);
-  const term = pty.spawn(spec.file, spec.args, { name: 'xterm-256color', cols: 120, rows: 32, cwd: r.cwd ?? r.worktree, env: spec.env });
+  const spawnTerminal = win()?.spawnTerminal ?? pty.spawn;
+  const term = spawnTerminal(spec.file, spec.args, { name: 'xterm-256color', cols: 120, rows: 32, cwd: r.cwd ?? r.worktree, env: spec.env });
   let exited: number | null = null;
   const exit = new Promise<void>(resolve => term.onExit(e => { exited = e.exitCode; resolve(); }));
   const pending: string[] = [];

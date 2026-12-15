@@ -626,7 +626,7 @@ export async function driveJob(deps: RunnerDeps, claim: Claim, signal?: AbortSig
         env: { ...uiCheckEnv(withoutMcpEnv(sessionEnv(cfg.allowApiKey), await client.mcpServers()), tab ? {} : login), TMPDIR: shotsDir }, purpose: 'ui_check', cwd: workspace,
         uiCheck: {
           mcpConfigPath, readDir: attachmentsDir(jobDir), browser: tab ? 'app' : 'chrome', shotsDir,
-          brief: uiCheckBrief({ ticketKey: job.ticketKey, jobId, criteria, designImages: designImages(jobDir, savedAttachments(jobDir)), testLogin: Boolean(login.PREVIEW_LOGIN_EMAIL && login.PREVIEW_LOGIN_PASSWORD), apps, browser: tab ? 'app' : 'chrome' }),
+          brief: uiCheckBrief({ ticketKey: job.ticketKey, jobId, criteria, designImages: designImages(jobDir, savedAttachments(jobDir)), testLogin: Boolean((tab || process.platform !== 'win32') && login.PREVIEW_LOGIN_EMAIL && login.PREVIEW_LOGIN_PASSWORD), apps, browser: tab ? 'app' : 'chrome' }),
         },
         ...(cfg.stallMinutes > 0 ? { idleMs: cfg.stallMinutes * 60_000 } : {}),
       });

@@ -1,23 +1,27 @@
 import { copyFile, mkdir, readdir, readlink, stat, symlink } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve } from 'node:path';
+import { findCodex } from './tools.js';
 import { MXC_CONFIG } from './sandbox.js';
 
+export { checkSdk, verificationHint } from './tools.js';
 export { windowsPolicy, SHELL_TOOL } from './policy.js';
 export { createWindowsPathGuard, guardConfigFor, windowsDeniedPaths } from './path-guard.js';
 export { windowsSession } from './session.js';
 export { mxcSandbox, MXC_CONFIG } from './sandbox.js';
 export { findGitBash, gitBash } from './git-bash.js';
 export { findPowerShell, powerShellArgs } from './powershell.js';
+export { portHolder } from './port.js';
+export { spawnTerminal } from './terminal.js';
+export { withoutSecrets } from './session.js';
 export { killTree, spawnShell } from './shell.js';
 
 /** Codex on Windows: the native CLI, with every app-server under MXC and command network off. */
-export const codexOptions = { command: 'codex.exe', configArgs: MXC_CONFIG };
+export const codexOptions = { command: findCodex(process.env), configArgs: MXC_CONFIG };
 export { checkSandbox } from './preflight.js';
 
 /** An interactive agent would bring its own unsandboxed shell; plan 42 keeps the terminal off on Windows for now. */
 export function refuseTerminal(): never {
-  throw Object.assign(new Error('windows_no_terminal: terminal sessions are not available on native Windows yet: the attach terminal, '
-    + 'and a browser check that runs in a terminal (the operator\'s Chrome check, Check UI with Claude). The headless browser check works.'), { code: 'windows_no_terminal' });
+  throw Object.assign(new Error('windows_no_terminal: interactive attach is unavailable on Windows. Open the desktop app for a browser check instead.'), { code: 'windows_no_terminal' });
 }
 
 /** A shared dependency folder: a directory junction, which needs neither admin rights nor developer mode. */

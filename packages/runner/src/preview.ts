@@ -29,8 +29,10 @@ async function pageAnswers(url: string, withinMs: number): Promise<boolean> {
   }
 }
 
-/** Who listens on the port, from lsof, for a message the operator can act on. */
+/** Identify the listening process so the operator can resolve a preview conflict. */
 export function portHolder(port: number): Promise<string> {
+  const windows = win();
+  if (windows) return windows.portHolder(port);
   return new Promise(resolve => {
     execFile('lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-Fpc'], { timeout: 5000 }, (_err, stdout) => {
       const pid = /^p(\d+)/m.exec(stdout)?.[1];

@@ -11,6 +11,20 @@ const request = (over: Partial<TerminalRequest> = {}): TerminalRequest => ({
 });
 
 describe('the attach terminal', () => {
+  it.runIf(process.platform === 'win32')('gives Windows browser sessions only their MCP tools and scoped reads', () => {
+    for (const purpose of ['ui_check', 'browser_question'] as const) {
+      const spec = claudeTerminal(request({ provider: 'claude', purpose, env: { PATH: '', NPM_TOKEN: 'canary' },
+        uiCheck: { browser: 'app', mcpConfigPath: 'mcp.json', brief: 'look', shotsDir: 'C:\\A B\\shots' } }));
+      const flag = (name: string) => spec.args[spec.args.indexOf(name) + 1];
+      expect(spec.file).toMatch(/claude\.exe$/i);
+      expect(flag('--allowedTools')).toContain('mcp__browser');
+      expect(flag('--allowedTools')).not.toMatch(/Bash|PowerShell|shell/);
+      expect(flag('--disallowedTools')).toContain('Bash,PowerShell');
+      expect(flag('--tools')).toBe('Read');
+      expect(flag('--settings')).toContain('PreToolUse');
+      expect(spec.env.NPM_TOKEN).toBeUndefined();
+    }
+  });
   it('opens the Codex thread with codex resume, in the worktree, under the same permission profile as the phase', () => {
     const spec = codexTerminal(request());
     expect(spec.file).toBe('codex');
@@ -48,6 +62,12 @@ describe('the attach terminal', () => {
   });
 
   it('picks the terminal of the agent that owns the session', () => {
+    if (process.platform === 'win32') {
+      for (const provider of ['claude', 'codex'] as const) {
+        expect(() => agentTerminal(request({ provider }))).toThrow(/windows_no_terminal/);
+      }
+      return;
+    }
     expect(agentTerminal(request({ provider: 'codex' })).file).toBe('codex');
     expect(agentTerminal(request({ provider: 'claude', model: 'sonnet' }))).toEqual(claudeTerminal(request({ provider: 'claude', model: 'sonnet' })));
   });

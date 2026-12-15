@@ -111,7 +111,7 @@ export async function askInChrome(d: AskInChromeDeps, q: { job: JobState; genera
       ended = await d.runSession({
         mcpConfigPath, env: { ...env, TMPDIR: d.shotsDir }, signal: d.signal ? AbortSignal.any([d.signal, limit]) : limit,
         browser: tab ? 'app' : 'chrome', shotsDir: d.shotsDir,
-        brief: browserQuestionBrief({ ticketKey: q.job.ticketKey, jobId, questionId, url: q.url, question: q.question, testLogin: d.testLogin, browser: tab ? 'app' : 'chrome' }),
+        brief: browserQuestionBrief({ ticketKey: q.job.ticketKey, jobId, questionId, url: q.url, question: q.question, testLogin: d.testLogin && (!!tab || process.platform !== 'win32'), browser: tab ? 'app' : 'chrome' }),
       });
     } finally {
       rmSync(mcpConfigPath, { force: true });

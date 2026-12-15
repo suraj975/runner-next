@@ -57,12 +57,14 @@ function writeNuGetConfigs(a: { offlineConfig: string; packages: string; appData
 
 /**
  * Claude's own shell has no sandbox on Windows, so a Claude session gets the runner's shell tool instead. Codex runs
- * its commands under MXC itself (its adapter is given `MXC_CONFIG`), so its session is left as it is. Files the
- * commands need are made at the first command, not when the session is built.
+ * its commands under MXC itself (its adapter is given `MXC_CONFIG`), so it needs only the path and environment restrictions.
+ * Files the commands need are made at the first command.
  */
 export function windowsSession(opts: SessionOptions, a: {
   provider: string; dataDir: string; check: (call: { name: string; input: unknown }) => ToolDecision; sandbox?: WindowsSandbox;
 }): SessionOptions {
+  const deniedRead = [...new Set([...opts.deniedReadPaths, ...windowsDeniedPaths(homedir(), a.dataDir)])];
+  if (a.provider === 'codex') return { ...opts, deniedReadPaths: deniedRead, env: withoutSecrets(opts.env) };
   if (a.provider !== 'claude') return opts;
   const offlineConfig = join(a.dataDir, 'nuget-offline.config');
   let ready: WindowsSandbox | null = null;
@@ -81,7 +83,7 @@ export function windowsSession(opts: SessionOptions, a: {
   const tool = shellTool({
     sandbox, check: a.check, access: opts.access, cwd: opts.cwd, writable: opts.writablePaths, allowedDomains: opts.allowedDomains,
     env: { ...withoutSecrets(opts.env), ...dotnetEnv(offlineConfig, opts.writablePaths.find(p => p !== opts.cwd)) },
-    deniedRead: [...new Set([...opts.deniedReadPaths, ...windowsDeniedPaths(homedir(), a.dataDir)])],
+    deniedRead,
   });
   return { ...opts, runnerShell: true, tools: [...opts.tools, tool], systemPrompt: `${opts.systemPrompt}\n\n${SHELL_NOTE}` };
 }

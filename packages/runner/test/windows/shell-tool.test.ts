@@ -190,9 +190,11 @@ describe('a Windows session', () => {
     expect(existsSync(join(appData, 'NuGet'))).toBe(false);
   });
 
-  it('leaves a Codex session alone, since Codex runs its commands under MXC itself', () => {
+  it('protects Windows credential paths in Codex without adding the Claude shell', () => {
     const o = opts();
-    expect(windowsSession(o, { ...deps, provider: 'codex' })).toBe(o);
+    const session = windowsSession(o, { ...deps, provider: 'codex' });
+    expect(session.tools).toEqual(o.tools);
+    expect(session.deniedReadPaths).toEqual(expect.arrayContaining([expect.stringMatching(/UserSecrets$/), expect.stringMatching(/desktop\.json$/)]));
   });
 });
 
