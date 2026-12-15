@@ -1,7 +1,7 @@
 import type { SessionOptions, ToolDecision } from '@runner-next/providers';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { win32 } from 'node:path';
+import { dirname, join } from 'node:path';
 import { findPowerShell } from './powershell.js';
 import { windowsDeniedPaths } from './path-guard.js';
 import { ensureCodexHome, mxcSandbox, type WindowsSandbox } from './sandbox.js';
@@ -45,12 +45,12 @@ export function withoutSecrets(env: Record<string, string>): Record<string, stri
 }
 
 function writeNuGetConfigs(a: { offlineConfig: string; packages: string; appData: string }): void {
-  const userConfig = win32.join(a.appData, 'NuGet', 'NuGet.Config');
+  const userConfig = join(a.appData, 'NuGet', 'NuGet.Config');
   if (!existsSync(userConfig)) {
-    mkdirSync(win32.dirname(userConfig), { recursive: true });
+    mkdirSync(dirname(userConfig), { recursive: true });
     writeFileSync(userConfig, '<?xml version="1.0" encoding="utf-8"?>\n<configuration>\n  <packageSources>\n    <add key="nuget.org" value="https://api.nuget.org/v3/index.json" protocolVersion="3" />\n  </packageSources>\n</configuration>\n', { flag: 'wx' });
   }
-  mkdirSync(win32.dirname(a.offlineConfig), { recursive: true });
+  mkdirSync(dirname(a.offlineConfig), { recursive: true });
   const source = a.packages.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
   writeFileSync(a.offlineConfig, `<?xml version="1.0" encoding="utf-8"?>\n<configuration>\n  <packageSources>\n    <clear />\n    <add key="machine-cache" value="${source}" />\n  </packageSources>\n</configuration>\n`);
 }
@@ -64,14 +64,14 @@ export function windowsSession(opts: SessionOptions, a: {
   provider: string; dataDir: string; check: (call: { name: string; input: unknown }) => ToolDecision; sandbox?: WindowsSandbox;
 }): SessionOptions {
   if (a.provider !== 'claude') return opts;
-  const offlineConfig = win32.join(a.dataDir, 'nuget-offline.config');
+  const offlineConfig = join(a.dataDir, 'nuget-offline.config');
   let ready: WindowsSandbox | null = null;
   const sandbox: WindowsSandbox = {
     run(r) {
       if (!ready) {
         writeNuGetConfigs({
-          offlineConfig, packages: opts.env.NUGET_PACKAGES ?? win32.join(homedir(), '.nuget', 'packages'),
-          appData: opts.env.APPDATA ?? win32.join(homedir(), 'AppData', 'Roaming'),
+          offlineConfig, packages: opts.env.NUGET_PACKAGES ?? join(homedir(), '.nuget', 'packages'),
+          appData: opts.env.APPDATA ?? join(homedir(), 'AppData', 'Roaming'),
         });
         ready = a.sandbox ?? mxcSandbox({ codexHome: ensureCodexHome(a.dataDir), shell: findPowerShell(process.env) });
       }
