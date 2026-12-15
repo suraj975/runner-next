@@ -99,11 +99,11 @@ describe('the Chrome DevTools guard', () => {
 
   it('saves every screenshot into the job folder, under the name the agent gave or a numbered one', () => {
     const g = guard();
-    expect(forwarded(g(call('take_screenshot', { filePath: '/Users/me/worktree/criterion-1.png' }))).params.arguments).toEqual({ filePath: '/out/criterion-1.png', format: 'png' });
-    expect(forwarded(g(call('take_screenshot', {}))).params.arguments).toEqual({ filePath: '/out/screenshot-1.png', format: 'png' });
-    expect(forwarded(g(call('take_screenshot', { format: 'webp' }))).params.arguments).toEqual({ filePath: '/out/screenshot-2.png', format: 'png' });
-    expect(forwarded(g(call('take_screenshot', { filePath: 'dialog.jpg', format: 'png' }))).params.arguments).toEqual({ filePath: '/out/dialog.jpg', format: 'jpeg' });
-    expect(forwarded(g(call('take_screenshot', { filePath: 'dialog', uid: '4' }))).params.arguments).toEqual({ filePath: '/out/dialog.png', format: 'png', uid: '4' });
+    expect(forwarded(g(call('take_screenshot', { filePath: '/Users/me/worktree/criterion-1.png' }))).params.arguments).toEqual({ filePath: join('/out', 'criterion-1.png'), format: 'png' });
+    expect(forwarded(g(call('take_screenshot', {}))).params.arguments).toEqual({ filePath: join('/out', 'screenshot-1.png'), format: 'png' });
+    expect(forwarded(g(call('take_screenshot', { format: 'webp' }))).params.arguments).toEqual({ filePath: join('/out', 'screenshot-2.png'), format: 'png' });
+    expect(forwarded(g(call('take_screenshot', { filePath: 'dialog.jpg', format: 'png' }))).params.arguments).toEqual({ filePath: join('/out', 'dialog.jpg'), format: 'jpeg' });
+    expect(forwarded(g(call('take_screenshot', { filePath: 'dialog', uid: '4' }))).params.arguments).toEqual({ filePath: join('/out', 'dialog.png'), format: 'png', uid: '4' });
   });
 
   it('keeps the client\'s workspace roots from the browser, so files go only to the job folder', () => {

@@ -1,8 +1,14 @@
-import { basename, extname, join } from 'node:path';
+import { basename, extname, join, posix } from 'node:path';
 
 /** A download's own name, with no folder in it; a page chooses the name, so it is never trusted as a path. */
 export function safeName(filename: string): string {
-  const name = basename(filename.replace(/\\/g, '/')).replace(/^\.+/, '');
+  const name = posix.basename(filename.replace(/\\/g, '/')).replace(/^\.+/, '');
+  if (process.platform === 'win32') {
+    const clean = name.replace(/[<>:"|?*\x00-\x1f]/g, '_').replace(/^[. ]+|[. ]+$/g, '');
+    const safe = /^(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[1-9¹²³]) *(?:\.|$)/i.test(clean) ? '_' + clean : clean;
+    const ext = extname(safe).slice(0, 20);
+    return safe.length > 190 ? safe.slice(0, 190 - ext.length) + ext : safe || 'download';
+  }
   return name || 'download';
 }
 

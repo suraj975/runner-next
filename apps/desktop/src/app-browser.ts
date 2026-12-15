@@ -31,13 +31,17 @@ export function run(home: string): void {
     return;
   }
   app.setName('Runner Next App Browser');
-  app.commandLine.appendSwitch('remote-debugging-port', String(cdpPort));
-  app.commandLine.appendSwitch('remote-debugging-address', '127.0.0.1');
+  const pipe = process.platform === 'win32';
+  if (!pipe) {
+    app.commandLine.appendSwitch('remote-debugging-port', String(cdpPort));
+    app.commandLine.appendSwitch('remote-debugging-address', '127.0.0.1');
+  }
 
   const tabs = new Tabs(randomUUID);
   const views = new Map<string, WebContentsView>();
   /** A session's tab saves what it downloads in the session's own folder; a tab with no entry saves to Downloads. */
   const downloadDirs = new Map<string, string>();
+  const saving = new Set<string>();
   let win: BaseWindow | null = null;
   let toolbar: WebContentsView | null = null;
   let controlPort = 0;
@@ -144,18 +148,30 @@ export function run(home: string): void {
   app.on('window-all-closed', () => {});
 
   void app.whenReady().then(async () => {
+    if (process.platform === 'win32') {
+      process.on('message', message => {
+        if (message !== 'quit') return;
+        void session.defaultSession.cookies.flushStore()
+          .catch(() => process.stderr.write('Windows app browser could not save the latest sign-in.\n'))
+          .finally(() => app.quit());
+      });
+      session.defaultSession.setPermissionCheckHandler((_wc, permission) => ALLOWED_PERMISSIONS.includes(permission));
+    }
     session.defaultSession.setPermissionRequestHandler((_wc, permission, allow) => allow(ALLOWED_PERMISSIONS.includes(permission)));
     // Electron would ask where to save with the system's file dialog, which no agent can see or click (plan 53).
     session.defaultSession.on('will-download', (_e, item, wc) => {
       const tab = [...views].find(([, view]) => view.webContents === wc)?.[0];
       const dir = (tab && downloadDirs.get(tab)) ?? app.getPath('downloads');
       mkdirSync(dir, { recursive: true });
-      const final = freePath(dir, safeName(item.getFilename()), existsSync);
+      // Chromium may announce another transfer before the first .part file exists.
+      const final = freePath(dir, safeName(item.getFilename()), p => existsSync(p) || (pipe && saving.has(p.toLowerCase())));
+      if (pipe) saving.add(final.toLowerCase());
       const part = partPath(final);
       item.setSavePath(part);
       // A tab a page opened only for this file never shows a page; it goes when the file is in.
       const emptyTab = tab && !wc.getURL() ? tab : null;
       item.once('done', (_done, state) => {
+        if (pipe) saving.delete(final.toLowerCase());
         if (state === 'completed') renameSync(part, final);
         else rmSync(part, { force: true });
         if (emptyTab && views.size > 1) closeTab(emptyTab);
@@ -181,7 +197,8 @@ export function run(home: string): void {
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
     controlPort = (server.address() as { port: number }).port;
     // Chromium takes the DevTools port without saying whether it got it; a port another program holds would send agents there.
-    const ours = await fetch(`http://127.0.0.1:${cdpPort}/json/version`).then(r => r.json() as Promise<{ Browser?: string }>).then(v => /electron|chrome/i.test(v.Browser ?? ''), () => false);
+    const ours = pipe ? process.argv.includes('--remote-debugging-pipe')
+      : await fetch(`http://127.0.0.1:${cdpPort}/json/version`).then(r => r.json() as Promise<{ Browser?: string }>).then(v => /electron|chrome/i.test(v.Browser ?? ''), () => false);
     if (ours) writeDesktopFile(home, { pid: process.pid, cdpPort, controlPort, token });
     else process.stderr.write(`the DevTools port ${cdpPort} did not open; checks and questions keep using Chrome\n`);
     app.on('will-quit', () => { removeDesktopFile(home, process.pid); server.close(); });

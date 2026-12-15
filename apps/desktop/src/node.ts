@@ -36,14 +36,22 @@ export function findNode22(p: NodeProbe): string | null {
   const windows = p.platform === 'win32';
   const path = windows ? win32 : posix;
   const exe = windows ? 'node.exe' : 'node';
-  const onPath = (p.env.PATH ?? p.env.Path ?? '').split(path.delimiter).filter(Boolean).map(dir => path.join(dir, exe));
+  const onPath = (p.env.PATH ?? p.env.Path ?? '').split(path.delimiter)
+    .map(dir => windows ? dir.trim().replace(/^"|"$/g, '') : dir).filter(Boolean).map(dir => path.join(dir, exe));
   const nvm = windows
     ? [...(p.env.NVM_HOME ? nvmVersions(p.list(p.env.NVM_HOME)).map(v => path.join(p.env.NVM_HOME!, v, exe)) : []), ...(p.env.NVM_SYMLINK ? [path.join(p.env.NVM_SYMLINK, exe)] : [])]
     : (dir => nvmVersions(p.list(dir)).map(v => path.join(dir, v, 'bin', exe)))(path.join(p.env.NVM_DIR ?? path.join(p.home, '.nvm'), 'versions', 'node'));
   const usual = windows
     ? [path.join(p.env.ProgramFiles ?? 'C:\\Program Files', 'nodejs', exe)]
     : ['/opt/homebrew/bin/node', '/usr/local/bin/node', '/usr/bin/node', path.join(p.home, '.volta', 'bin', 'node')];
+  if (windows) {
+    const local = p.env.LOCALAPPDATA ?? path.join(p.home, 'AppData', 'Local');
+    const fnm = path.join(p.env.FNM_DIR ?? path.join(p.env.APPDATA ?? path.join(p.home, 'AppData', 'Roaming'), 'fnm'), 'node-versions');
+    usual.push(path.join(p.env.VOLTA_HOME ?? path.join(local, 'Volta'), 'bin', exe),
+      ...nvmVersions(p.list(fnm)).map(v => path.join(fnm, v, 'installation', exe)));
+  }
   const newEnough = [...new Set([...(p.preferred ? [p.preferred] : []), ...onPath, ...nvm, ...usual])].filter(file => major(p.version(file)) >= 22);
+  if (windows && p.loads) return newEnough.find(p.loads) ?? null;
   return newEnough.find(file => p.loads?.(file)) ?? newEnough[0] ?? null;
 }
 

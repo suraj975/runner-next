@@ -1,3 +1,4 @@
+import { waitingIcon } from './windows-badge.js';
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, session, shell, Tray, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron';
 import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, openSync, readdirSync, readFileSync } from 'node:fs';
@@ -22,7 +23,7 @@ const START_WAIT_MS = 180_000;
 /** Opens a database in memory: better-sqlite3 loads its native part only then, and that part fits one Node version. */
 const NATIVE_CHECK = 'new (require("better-sqlite3"))(":memory:").close()';
 
-type StartView = { kind: 'stopped' } | { kind: 'no_node' } | { kind: 'starting' } | { kind: 'failed'; detail: string };
+type StartView = { kind: 'stopped' } | { kind: 'no_node'; detail?: string } | { kind: 'starting' } | { kind: 'failed'; detail: string };
 
 const originOf = (url: string | undefined) => { try { return new URL(url ?? '').origin; } catch { return null; } };
 
@@ -135,7 +136,9 @@ export function run(home: string): void {
     const state = await startState({ healthy: () => healthy(), findNode: () => findNode22(probe) });
     if (state.kind === 'running') return openBoard();
     startNode = state.kind === 'stopped' ? state.node : null;
-    startView = { kind: state.kind };
+    startView = state.kind === 'no_node' && process.platform === 'win32'
+      ? { kind: 'no_node', detail: 'Install Node 22, run npm.cmd ci in the Runner Next folder using that Node, then reopen the app.' }
+      : { kind: state.kind };
     await win?.loadFile(START_PAGE).catch(() => {});
   }
 
@@ -166,13 +169,29 @@ export function run(home: string): void {
     if (!appBrowser || appBrowser.exitCode !== null) {
       const cdpPort = await freePort();
       // Its errors come out with this app's own: it has no window to show them in.
-      const child = spawn(process.execPath, [...(app.isPackaged ? [] : [app.getAppPath()]), '--app-browser', `--cdp-port=${cdpPort}`, `--parent-pid=${process.pid}`], { stdio: ['ignore', 'ignore', 'inherit'] });
+      const pipe = process.platform === 'win32';
+      const child = spawn(process.execPath, [...(app.isPackaged ? [] : [app.getAppPath()]), '--app-browser', `--cdp-port=${cdpPort}`, `--parent-pid=${process.pid}`, ...(pipe ? ['--remote-debugging-pipe'] : [])],
+        { stdio: pipe ? ['ignore', 'ignore', 'inherit', 'pipe', 'pipe', 'ipc'] : ['ignore', 'ignore', 'inherit'] });
       const started = Date.now();
       child.on('exit', () => {
         if (appBrowser === child) appBrowser = null;
         if (restartsAppBrowser(Date.now() - started, quitting)) void ensureAppBrowser();
       });
       appBrowser = child;
+      if (pipe) {
+        const { servePipe } = await import('./windows-pipe.js');
+        try {
+          const bridge = await servePipe(child.stdio[3] as import('node:stream').Writable, child.stdio[4] as import('node:stream').Readable, () => {
+            const file = readDesktopFile(home);
+            return file?.pid === child.pid && file?.cdpPort === cdpPort ? file.token : undefined;
+          }, cdpPort);
+          child.once('exit', bridge.close);
+        } catch {
+          child.kill();
+          process.stderr.write('Windows app browser could not open its private connection. Restart Runner Next.\n');
+          return null;
+        }
+      }
     }
     for (let i = 0; i < 100; i++) {
       const file = readDesktopFile(home);
@@ -238,7 +257,10 @@ export function run(home: string): void {
   });
   ipcMain.on('desktop:set-waiting', (e, n: unknown) => {
     if (!fromBoard(e) || typeof n !== 'number' || !Number.isInteger(n) || n < 0) return;
-    app.setBadgeCount(n);
+    if (process.platform === 'win32') {
+      const pixels = waitingIcon(n);
+      win?.setOverlayIcon(pixels ? nativeImage.createFromBitmap(pixels, { width: 16, height: 16 }) : null, n ? `${n} waiting` : '');
+    } else app.setBadgeCount(n);
     tray?.setToolTip(n ? `Runner Next: ${n} waiting for you` : 'Runner Next');
     if (process.platform === 'darwin') tray?.setTitle(n ? String(n) : '');
   });
@@ -251,7 +273,22 @@ export function run(home: string): void {
     if (link) openLink(link);
   });
   app.on('activate', show);
-  app.on('before-quit', () => { quitting = true; appBrowser?.kill(); });
+  app.on('before-quit', event => {
+    const child = appBrowser;
+    if (process.platform !== 'win32' || !child || child.exitCode !== null) {
+      quitting = true;
+      child?.kill();
+      return;
+    }
+    event.preventDefault();
+    if (quitting) return;
+    quitting = true;
+    // On Windows kill() is immediate. Let Chromium persist the new sign-in first.
+    const fallback = setTimeout(() => child.kill(), 4000);
+    child.once('exit', () => { clearTimeout(fallback); app.quit(); });
+    if (child.connected) child.send('quit', error => { if (error) child.kill(); });
+    else child.kill();
+  });
   // The app browser serves agents while the board's window is closed, so the app stays wherever it has a Dock or a tray.
   app.on('window-all-closed', () => { if (!staysWithoutWindows(process.platform, tray !== null) && !quitting) app.quit(); });
 

@@ -7,6 +7,16 @@ const probe = (over: Partial<NodeProbe> & { versions: Record<string, string> }):
 });
 
 describe('finding Node 22 for Runner Next (plan 53)', () => {
+  it('finds quoted Windows paths, Volta and fnm without selecting an incompatible native build', () => {
+    const windows = { platform: 'win32' as const, home: 'C:\\Users\\A B' };
+    const node = 'D:\\Node 22\\node.exe';
+    const versions = { [node]: 'v22.8.0' };
+    expect(findNode22(probe({ ...windows, env: { Path: '"D:\\Node 22"' }, versions }))).toBe(node);
+    expect(findNode22(probe({ ...windows, preferred: node, versions, loads: () => false }))).toBeNull();
+    for (const [name, file] of [['VOLTA_HOME', 'D:\\tools\\bin\\node.exe'], ['FNM_DIR', 'D:\\tools\\node-versions\\v22.8.0\\installation\\node.exe']] as const) {
+      expect(findNode22(probe({ ...windows, env: { [name]: 'D:\\tools' }, list: () => ['v22.8.0'], versions: { [file]: 'v22.8.0' } }))).toBe(file);
+    }
+  });
   it('takes the Node that last ran Runner Next when it still works', () => {
     expect(findNode22(probe({ preferred: '/opt/n/bin/node', env: { PATH: '/usr/local/bin' }, versions: { '/opt/n/bin/node': 'v22.4.0', '/usr/local/bin/node': 'v22.9.0' } }))).toBe('/opt/n/bin/node');
   });
