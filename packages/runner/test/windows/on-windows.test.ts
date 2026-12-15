@@ -85,6 +85,25 @@ describe.runIf(process.platform === 'win32')('on Windows', () => {
     expect(ps("cmd /c 'echo warn 1>&2'; Write-Output ok").stdout).toMatch(/warn[\s\S]*ok/);
   }, 45000);
 
+  it('keeps a native exit code when Windows PowerShell redirects stderr', async () => {
+    const { spawnSync } = await import('node:child_process');
+    const { findPowerShell, powerShellArgs } = await import('../../src/windows/powershell.js');
+    const ps = (command: string) => spawnSync(findPowerShell(process.env), powerShellArgs(command), { encoding: 'utf8', cwd: tmpdir() });
+    const warning = "cmd /c 'echo warning 1>&2 & echo result & exit /b 0'";
+    expect(ps(warning)).toMatchObject({ status: 0, stdout: expect.stringContaining('warning') });
+    expect(ps("cmd /c 'echo warning 1>&2 & exit /b 7'").status).toBe(7);
+    expect(ps(`Write-Error failure; ${warning}`).status).toBe(1);
+    expect(ps(`${warning}; Get-Item no-such-file-here`).status).toBe(1);
+    expect(ps(`${warning}; throw 'stop'`).status).toBe(1);
+    expect(ps(`${warning}; Get-Item no-such-file-here -ErrorAction SilentlyContinue`).status).toBe(1);
+    expect(ps(`${warning}; Get-Item no-such-file-here -ErrorAction Ignore`).status).toBe(1);
+    expect(ps(`Write-Output before; ${warning}`).status).toBe(0);
+    expect(ps(`${warning} | Select-Object -First 2`)).toMatchObject({ status: 0, stdout: expect.stringContaining('result') });
+    expect(ps(`${warning} | Get-Item no-such-file-here -ErrorAction SilentlyContinue`).status).toBe(1);
+    expect(ps("cmd /c 'echo warning 1>&2 & exit /b 7' | Out-Null").status).toBe(7);
+    expect(ps("cmd /c 'echo one 1>&2 & echo two 1>&2 & exit /b 0'").status).toBe(0);
+  }, 45000);
+
   it('makes a junction for a shared dependency folder without admin rights', async () => {
     const w = (await initWindows())!;
     const { mkdirSync, symlinkSync } = await import('node:fs');

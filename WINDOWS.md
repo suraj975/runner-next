@@ -72,6 +72,27 @@ and changed files before approving a local push. A live job uses the selected pr
   complete a local restore with your credential provider first. Keep credentials out of the profile.
 - [Windows limitations](#not-on-windows-yet) and the test record below cover what remains unverified.
 
+## Jellyfin and native exit codes, 15 December 2026
+
+On the first `dotnet test` in a fresh MXC home, the SDK printed startup warnings to stderr.
+Windows PowerShell 5.1 set `$?` to false while `$LASTEXITCODE` was zero and all 22 playlist
+regression tests passed. The runner incorrectly returned 1. Rerunning in the same home hid the bug.
+
+The shell now matches redirected native warnings to the last command in the pipeline using their
+source position. A successful native exit is respected there. A warning from an earlier command
+cannot override a later failed cmdlet, and surfaced cmdlet errors still fail the command.
+
+Retested on [Jellyfin 27d2979](https://github.com/jellyfin/jellyfin/commit/27d2979675cb06fb4a456ffd319f8ad414297892)
+with .NET SDK 10.0.405 and local playlist changes. Four runs of the 22 tests in fresh MXC homes
+returned 0, including output piped to `Select-Object`. All 144 Live TV tests also passed inside MXC.
+A missing project and a failed cmdlet returned 1. All 45 sandbox checks passed.
+
+The desktop run used a scripted provider, real Git and the full Jellyfin solution. Host verification
+passed 4,524 tests with 21 skipped. Nothing was pushed. Seven messages typed into Electron reached
+the provider exactly once. During verification two messages waited until review started, then arrived
+in order. Drafts kept their text and focus across analysis to plan approval, implementation to
+verification, and review to push approval. Asking questions at either approval left it pending.
+
 ## The desktop app and a .NET API, 15 December 2026
 
 Windows 11 x64 build 26300, Node 22.24.0, Git for Windows 2.55.0, Electron 45.7.0,
