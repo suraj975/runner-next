@@ -8,7 +8,7 @@ const fresh = () => mkdtempSync(join(tmpdir(), 'rn-home-'));
 
 describe('npm start setup', () => {
   it('lives in ~/.runner-next unless RUNNER_NEXT_HOME says otherwise', () => {
-    expect(homeFor({}, '/Users/me')).toBe('/Users/me/.runner-next');
+    expect(homeFor({}, '/Users/me')).toBe(join('/Users/me', '.runner-next'));
     expect(homeFor({ RUNNER_NEXT_HOME: '/tmp/rn' }, '/Users/me')).toBe('/tmp/rn');
   });
 
@@ -31,8 +31,8 @@ describe('npm start setup', () => {
     expect(JSON.parse(readFileSync(r.runnerConfig, 'utf8'))).toEqual({
       controlPlaneUrl: 'http://127.0.0.1:4100', token: 'rn_r_x', name: 'laptop-local', dataDir: join(home, 'runner'), repoIds: [],
     });
-    expect(statSync(r.runnerConfig).mode & 0o777).toBe(0o600);
-    expect(statSync(home).mode & 0o777).toBe(0o700);
+    if (process.platform !== 'win32') expect(statSync(r.runnerConfig).mode & 0o777).toBe(0o600);
+    if (process.platform !== 'win32') expect(statSync(home).mode & 0o777).toBe(0o700);
     expect(r.created).toEqual(['control-plane.json', 'runner.json']);
   });
 

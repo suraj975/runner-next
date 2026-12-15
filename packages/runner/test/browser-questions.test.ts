@@ -20,8 +20,8 @@ describe('the Chrome question session (plan 52)', () => {
     expect(spec.args).toEqual(expect.arrayContaining(['--chrome', '--strict-mcp-config', '--permission-mode', 'dontAsk']));
     expect(flag('--remote-control')).toBe('ABC-1 Chrome question');
     expect(flag('--allowedTools')!.split(',')).toEqual(['mcp__runner-next__job_get', 'mcp__runner-next__job_artifact', 'mcp__runner-next__job_answer_browser_question',
-      'mcp__runner-next__job_browser_question_blocked', 'mcp__claude-in-chrome', 'Bash(printenv PREVIEW_LOGIN_EMAIL)', 'Bash(printenv PREVIEW_LOGIN_PASSWORD)']);
-    expect(flag('--disallowedTools')).toBe('Edit,Write,NotebookEdit');
+      'mcp__runner-next__job_browser_question_blocked', 'mcp__claude-in-chrome', ...(process.platform === 'win32' ? [] : ['Bash(printenv PREVIEW_LOGIN_EMAIL)', 'Bash(printenv PREVIEW_LOGIN_PASSWORD)'])]);
+    expect(flag('--disallowedTools')).toBe(process.platform === 'win32' ? 'Edit,Write,NotebookEdit,Bash,PowerShell' : 'Edit,Write,NotebookEdit');
     expect(spec.args.at(-1)).toBe('BRIEF');
   });
 

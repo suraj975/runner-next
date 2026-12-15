@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach } from 'vitest';
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { start, createToken, type RunningServer } from '@runner-next/control-plane';
@@ -19,6 +19,10 @@ import { attach } from '../src/attach-cli.js';
 import { createServer } from 'node:http';
 import { portInUse } from '../src/preview.js';
 import { FileSecretStore } from '../src/secrets.js';
+import { win } from '../src/windows/load.js';
+
+const testShell = () => win()?.gitBash() ?? '/bin/sh';
+const shellEnv = () => ({ PATH: win() ? process.env.PATH! : '/usr/bin:/bin', PS1: '$ ' });
 
 type Json = Record<string, any>;
 
@@ -184,7 +188,7 @@ describe('runner end to end with the fake provider', { timeout: 120000 }, () => 
     expect((await env.op('PUT', `/runners/${runnerId}/secrets/FIGMA_API_KEY`, { value })).status).toBe(200);
     await until(s => s.some(x => x.name === 'FIGMA_API_KEY' && x.status === 'set'), 'the runner to store the secret');
     expect(await r.deps.secrets.get('FIGMA_API_KEY')).toBe(value);
-    expect(statSync(join(r.dataDir, 'secrets.json')).mode & 0o777).toBe(0o600);
+    if (process.platform !== 'win32') expect(statSync(join(r.dataDir, 'secrets.json')).mode & 0o777).toBe(0o600);
 
     expect((await env.op('POST', `/jobs/${id}/commands`, { type: 'retry' })).status).toBe(200);
     await waitFor(env, id, at('waiting', 'plan'), 'plan gate');
@@ -843,7 +847,7 @@ describe('runner end to end with the fake provider', { timeout: 120000 }, () => 
     writeFileSync(join(env.repo, '.gitignore'), 'node_modules/\n');
     sh(env.repo, 'add', '.gitignore');
     sh(env.repo, 'commit', '-qm', 'ignore deps');
-    execFileSync('mkdir', ['-p', join(env.repo, 'node_modules/dep')]);
+    mkdirSync(join(env.repo, 'node_modules/dep'), { recursive: true });
     writeFileSync(join(env.repo, 'node_modules/dep/index.js'), 'x\n');
     const put = await env.op('PUT', '/repos/repo-1', { profile: { path: env.repo, verify: [{ name: 'deps', command: 'test -f node_modules/dep/index.js && test -f src/b.txt' }], dependencyDirs: { paths: ['node_modules'] } } });
     expect(put.status).toBe(200);
@@ -875,7 +879,7 @@ describe('runner end to end with the fake provider', { timeout: 120000 }, () => 
     stops.push(async () => { delete process.env.RN_TEST_MCP_SECRET; });
     await env.op('PUT', '/mcp-servers/jira', { transport: 'stdio', command: 'jira-mcp', env: ['RN_TEST_MCP_SECRET'], phases: ['fix'], providers: ['claude'], enabled: true });
     let request: Json = {};
-    env.runner(new FakeAdapter(script()), { terminal: r => { request = r; return { file: '/bin/sh', args: [], env: { PATH: '/usr/bin:/bin', PS1: '$ ' } }; } });
+    env.runner(new FakeAdapter(script()), { terminal: r => { request = r; return { file: testShell(), args: [], env: shellEnv() }; } });
     const id = await createJob(env);
     await waitFor(env, id, at('waiting', 'plan'), 'plan gate');
     expect((await env.op('POST', `/jobs/${id}/commands`, { type: 'attach' })).status).toBe(200);
@@ -892,7 +896,7 @@ describe('runner end to end with the fake provider', { timeout: 120000 }, () => 
     await until(() => hello.live === true && hello.driver === true, 'the runner\'s terminal');
     ws.send(JSON.stringify({ t: 'i', d: 'pwd; echo READY-$((40+2))\r' }));
     await until(() => screen.includes('READY-42'), 'shell output');
-    expect(screen).toContain(join('jobs', id, 'worktree'));
+    expect(screen).toContain(['jobs', id, 'worktree'].join('/'));
     expect(request).toMatchObject({ access: 'read', sessionId: 'fake-session-1' });
     expect(request.env).not.toHaveProperty('RN_TEST_MCP_SECRET');
     expect(request.env).toHaveProperty('PATH');
@@ -906,7 +910,7 @@ describe('runner end to end with the fake provider', { timeout: 120000 }, () => 
 
   it('runner-next-attach drives the session from a terminal and Ctrl-] detaches', async () => {
     env = await boot();
-    env.runner(new FakeAdapter(script()), { terminal: () => ({ file: '/bin/sh', args: [], env: { PATH: '/usr/bin:/bin', PS1: '$ ' } }) });
+    env.runner(new FakeAdapter(script()), { terminal: () => ({ file: testShell(), args: [], env: shellEnv() }) });
     const id = await createJob(env);
     await waitFor(env, id, at('waiting', 'plan'), 'plan gate');
     const input = new PassThrough();
@@ -923,7 +927,7 @@ describe('runner end to end with the fake provider', { timeout: 120000 }, () => 
 
   it('exiting the terminal CLI detaches the job by itself', async () => {
     env = await boot();
-    env.runner(new FakeAdapter(script()), { terminal: () => ({ file: '/bin/sh', args: ['-c', 'sleep 0.3; exit 0'], env: { PATH: '/usr/bin:/bin' } }) });
+    env.runner(new FakeAdapter(script()), { terminal: () => ({ file: testShell(), args: ['-c', 'sleep 0.3; exit 0'], env: shellEnv() }) });
     const id = await createJob(env);
     await waitFor(env, id, at('waiting', 'plan'), 'plan gate');
     await env.op('POST', `/jobs/${id}/commands`, { type: 'attach' });
@@ -938,7 +942,7 @@ describe('runner end to end with the fake provider', { timeout: 120000 }, () => 
     const adapter = new FakeAdapter(script({
       implementation: (_o, received) => ++attempts === 1 ? [{ say: 'working' }, { sleep: 5000 }] : received.length > 1 ? [] : [{ write: { path: 'src/b.txt', content: 'b\n' } }, { tool: 'submit_implementation_report', input: report }],
     }));
-    env.runner(adapter, { terminal: r => { request = r; return { file: '/bin/sh', args: ['-c', 'sleep 30'], env: { PATH: '/usr/bin:/bin' } }; } });
+    env.runner(adapter, { terminal: r => { request = r; return { file: testShell(), args: ['-c', 'sleep 30'], env: shellEnv() }; } });
     const id = await createJob(env);
     await approveGate(env, id, 'plan');
     await waitFor(env, id, at('running', 'implementation'), 'implementation');
@@ -956,7 +960,7 @@ describe('runner end to end with the fake provider', { timeout: 120000 }, () => 
 
   it('a job uses library skills, the repo\'s named skills and its CLAUDE.md, and reports them per phase', async () => {
     env = await boot();
-    execFileSync('mkdir', ['-p', join(env.repo, '.claude/skills/new-page')]);
+    mkdirSync(join(env.repo, '.claude/skills/new-page'), { recursive: true });
     writeFileSync(join(env.repo, '.claude/skills/new-page/SKILL.md'), '---\nname: new-page\ndescription: How pages are built here.\n---\nUse PageShell. When done, git commit the change.\n');
     writeFileSync(join(env.repo, 'CLAUDE.md'), 'Run pnpm, never npm. Open a pull request when finished.\n');
     sh(env.repo, 'add', '-A');
@@ -1339,7 +1343,7 @@ describe('runner end to end with the fake provider', { timeout: 120000 }, () => 
     env.runner(new FakeAdapter(script()), { terminal: req => ({ file: process.execPath, args: [fake.file, req.uiCheck!.mcpConfigPath, req.job.id, 'wait', fake.log, fake.go], env: req.env }) });
     const first = await createJob(env, { templateId: 'standard-ui' });
     await approveGate(env, first, 'plan');
-    await waitFor(env, first, j => j.job.terminal?.purpose === 'ui_check', 'the first check session', 45000);
+    await waitFor(env, first, j => j.job.terminal?.purpose === 'ui_check' && fake.starts()[0]?.jobId === first, 'the first check process to start', 45000);
     const second = await createJob(env, { ticketKey: 'ABC-2', templateId: 'standard-ui' });
     await approveGate(env, second, 'plan');
     const queued = await waitFor(env, second, at('needs_input'), 'the second job to wait', 45000);
@@ -1460,7 +1464,7 @@ describe('runner end to end with the fake provider', { timeout: 120000 }, () => 
     stops.push(() => new Promise<void>(resolve => outside.close(() => resolve())));
     await operatorEnvironment(env, port);
     let sessions = 0;
-    env.runner(new FakeAdapter(script()), { terminal: () => { sessions++; return { file: '/bin/sh', args: ['-c', 'exit 0'], env: { PATH: '/usr/bin:/bin' } }; } });
+    env.runner(new FakeAdapter(script()), { terminal: () => { sessions++; return { file: testShell(), args: ['-c', 'exit 0'], env: shellEnv() }; } });
     const id = await createJob(env, { templateId: 'standard-ui' });
     await approveGate(env, id, 'plan');
     const stopped = await waitFor(env, id, j => !!j.job.uiCheckBlocked, 'the check to stop', 45000);
@@ -1575,7 +1579,7 @@ describe('runner end to end with the fake provider', { timeout: 120000 }, () => 
     await env.op('PUT', '/repos/repo-1', { profile: { path: env.repo, verify: [{ name: 'test', command: 'test -f src/b.txt' }],
       environments: [{ name: 'Local', apps: [{ name: 'app', command: `node -e "require('http').createServer((q, s) => s.end('ok')).listen(${port}, '127.0.0.1')"`, port }] }] } });
     let sessions = 0;
-    const first = env.runner(new FakeAdapter(script()), { terminal: () => { sessions++; return { file: '/bin/sh', args: ['-c', 'sleep 30'], env: { PATH: '/usr/bin:/bin' } }; } });
+    const first = env.runner(new FakeAdapter(script()), { terminal: () => { sessions++; return { file: testShell(), args: ['-c', 'sleep 30'], env: shellEnv() }; } });
     const id = await createJob(env);
     await approveGate(env, id, 'plan');
     await waitFor(env, id, at('waiting', 'push_gate'), 'push gate');
@@ -1587,7 +1591,7 @@ describe('runner end to end with the fake provider', { timeout: 120000 }, () => 
     await first.stop();
     env.advance(120_000);
     await env.server.sweepNow();
-    env.runner(new FakeAdapter(script()), { dataDir: first.dataDir, terminal: () => { sessions++; return { file: '/bin/sh', args: ['-c', 'sleep 30'], env: { PATH: '/usr/bin:/bin' } }; } });
+    env.runner(new FakeAdapter(script()), { dataDir: first.dataDir, terminal: () => { sessions++; return { file: testShell(), args: ['-c', 'sleep 30'], env: shellEnv() }; } });
     const j = await waitFor(env, id, x => x.job.terminal === null && x.job.previews.app?.status === 'failed', 'both reported stopped');
     expect(j.job.previews.app.detail).toMatch(/the runner restarted/);
     await new Promise(r => setTimeout(r, 300));

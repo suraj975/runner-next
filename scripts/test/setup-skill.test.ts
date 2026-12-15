@@ -9,7 +9,7 @@ describe('the setup skill an agent finds in a clone', () => {
   it('is the same for Claude Code and Codex, and sends the agent to the setup guide', () => {
     const claude = read('.claude/skills/set-up-runner-next/SKILL.md');
     expect(read('.agents/skills/set-up-runner-next/SKILL.md')).toBe(claude);
-    expect(claude).toMatch(/^---\nname: set-up-runner-next\ndescription: .+\n---\n/);
+    expect(claude.replaceAll('\r\n', '\n')).toMatch(/^---\nname: set-up-runner-next\ndescription: .+\n---\n/);
     expect(claude).toContain('guide/agent-setup.md');
     expect(existsSync(join(root, 'guide/agent-setup.md'))).toBe(true);
   });

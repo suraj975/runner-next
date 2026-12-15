@@ -1,5 +1,6 @@
+import { dirLink } from './gitutil.js';
 import { describe, it, expect } from 'vitest';
-import { mkdirSync, mkdtempSync, realpathSync, symlinkSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createPolicy } from '../src/policy.js';
@@ -80,7 +81,7 @@ describe('policy on real paths', () => {
     const real = join(base, 'real-worktree');
     mkdirSync(join(real, 'src'), { recursive: true });
     const link = join(base, 'linked-worktree');
-    symlinkSync(real, link);
+    dirLink(real, link);
     const p = createPolicy({ access: 'write', worktree: link, forbiddenPaths });
     expect(p({ name: 'Edit', input: { file_path: join(realpathSync(real), 'src/a.ts') } })).toEqual({ allow: true });
     expect(p({ name: 'Write', input: { file_path: join(link, 'src/new/b.ts') } })).toEqual({ allow: true });
@@ -92,7 +93,7 @@ describe('policy on real paths', () => {
     const wtree = join(base, 'wt');
     mkdirSync(wtree);
     mkdirSync(join(base, 'secrets'));
-    symlinkSync(join(base, 'secrets'), join(wtree, 'escape'));
+    dirLink(join(base, 'secrets'), join(wtree, 'escape'));
     const p = createPolicy({ access: 'write', worktree: wtree, forbiddenPaths });
     expect(p({ name: 'Write', input: { file_path: join(wtree, 'escape/key.txt') } })).toEqual({ allow: false, reason: 'outside_worktree' });
   });

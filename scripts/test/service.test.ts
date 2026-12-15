@@ -22,7 +22,7 @@ describe('npm start arguments', () => {
   });
 });
 
-describe('the login service', () => {
+describe.skipIf(process.platform === 'win32')('the login service', () => {
   it('on macOS runs npm start without opening a browser, with the PATH, restarting only after a failure', () => {
     const plist = launchAgentPlist(base);
     expect(plist).toContain('<string>dev.runner-next</string>');

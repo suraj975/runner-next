@@ -41,7 +41,7 @@ describe('ensureAttachments', () => {
       ['spec.pdf', 'document', 'ticket', 'ABC-7'], ['api.md', 'text', 'child', 'ABC-8'], ['ABC-1-flow.png', 'image', 'parent', 'ABC-1'],
     ]);
     for (const f of files) {
-      expect(f.path.startsWith(join(jobDir, 'attachments') + '/')).toBe(true);
+      expect(f.path.startsWith(join(jobDir, 'attachments', '/'))).toBe(true);
       expect(existsSync(f.path)).toBe(true);
     }
     expect(readFileSync(files[0]!.path, 'utf8')).toBe('bytes of 1');

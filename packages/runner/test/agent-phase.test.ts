@@ -111,7 +111,7 @@ describe('deniedReadPaths', () => {
   it('keeps every agent away from cloud keys, the runner\'s config and both agents\' sign-ins', () => {
     const home = homedir();
     expect(deniedReadPaths('/data')).toEqual([
-      `${home}/.ssh`, `${home}/.aws`, `${home}/.config/gcloud`, '/data/config', '/data/codex-home', `${home}/.codex`,
+      join(home, '.ssh'), join(home, '.aws'), join(home, '.config', 'gcloud'), join('/data', 'config'), join('/data', 'codex-home'), join(home, '.codex'),
     ]);
   });
 });
@@ -588,14 +588,15 @@ describe('runAgentPhase', () => {
     await runPhase('analysis', 'pr1');
     const o = adapter.sessions[0]!.opts;
     expect(o).toMatchObject({ access: 'read', writablePaths: [], cwd: worktree, model: 'sonnet' });
-    expect(o.deniedReadPaths).toEqual(expect.arrayContaining([expect.stringMatching(/\.ssh$/), '/data/runner/config']));
+    expect(o.deniedReadPaths).toEqual(expect.arrayContaining([expect.stringMatching(/\.ssh$/), join('/data/runner', 'config')]));
   });
 
   it('session options for a write phase allow the worktree and the job tmp dir', async () => {
     const { adapter, runPhase, worktree } = setup(jobs.implementationRunning(), once([{ tool: 'submit_implementation_report', input: report }]));
     await runPhase('implementation', 'pr2');
     expect(adapter.sessions[0]!.opts.writablePaths).toEqual([worktree, join(worktree, '..', 'tmp')]);
-    expect(adapter.sessions[0]!.opts.beforeTool({ name: 'Bash', input: { command: 'git push' } })).toEqual({ allow: false, reason: 'git_write_reserved' });
+    const shell = process.platform === 'win32' ? 'mcp__runner__shell' : 'Bash';
+    expect(adapter.sessions[0]!.opts.beforeTool({ name: shell, input: { command: 'git push' } })).toEqual({ allow: false, reason: 'git_write_reserved' });
   });
 
   it('the session env never contains code-host, tracker or preview-login credentials, even with allowApiKey', async () => {

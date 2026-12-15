@@ -89,6 +89,12 @@ describe('git helpers', () => {
     const repo = tempRepo();
     const jobDir = tempDir('rn-job-');
     const { path } = await createWorktree({ repoPath: repo, jobDir, baseCommit: sh(repo, 'rev-parse', 'HEAD'), branch: 'runner/rm' });
+    if (process.platform === 'win32') {
+      const { mkdirSync, writeFileSync } = await import('node:fs');
+      const deep = join(path, ...Array(6).fill('dependency-name-that-makes-a-long-directory'));
+      mkdirSync(deep, { recursive: true });
+      writeFileSync(join(deep, 'package.json'), '{}');
+    }
     await removeWorktree(repo, path);
     expect(existsSync(path)).toBe(false);
   });
