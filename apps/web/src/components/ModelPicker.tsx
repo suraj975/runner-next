@@ -15,7 +15,7 @@ const AGENT_NAMES: Record<ProviderName, string> = { claude: 'Claude', codex: 'Co
 const TOP = 4;
 const SAME = '__same';
 
-function describe(agents: AgentModels[], choice: PhaseAgent): string {
+export function describeAgent(agents: AgentModels[], choice: PhaseAgent): string {
   const { id, effort } = splitEffort(choice.provider, choice.model);
   const model = agents.find(a => a.provider === choice.provider)?.models.find(m => m.id === id);
   const name = model?.label ?? (id || 'its default model');
@@ -66,7 +66,7 @@ export function ModelPicker({ label, agents, value, sameAs, liveProvider, onChan
     <DropdownMenu>
       <DropdownMenuTrigger aria-label={label}
         className={cn('inline-flex h-8 max-w-full items-center gap-1.5 rounded-md border border-ink-300 bg-white px-2.5 text-[13px] text-ink-900 hover:border-ink-400 focus-visible:border-brand focus-visible:ring-2 focus-visible:ring-brand-soft focus-visible:outline-none', className)}>
-        <span className="truncate">{value ? describe(agents, value) : `Same as the job${sameAs ? ` · ${describe(agents, sameAs)}` : ''}`}</span>
+        <span className="truncate">{value ? describeAgent(agents, value) : `Same as the job${sameAs ? ` · ${describeAgent(agents, sameAs)}` : ''}`}</span>
         <ChevronDownIcon className="ml-auto size-3.5 shrink-0 text-ink-500" aria-hidden />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="max-h-[70vh] w-80 overflow-y-auto">

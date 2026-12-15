@@ -35,7 +35,8 @@ export type JobEventBody =
   | { type: 'phase.context'; skills: Array<{ name: string; source: string }>; instructions: string[];
       clashes?: Array<{ name: string; source: string; code: string; quote: string; fix: string }>; replaces?: Array<{ name: string; source: string }> }
   /** Which of the planned ticket attachments the runner downloaded for the agent, by attachment id, and which failed and why. */
-  | { type: 'attachments.downloaded'; downloaded: string[]; failed: Array<{ id: string; reason: string }> }
+  /** `noText`: documents downloaded whose text could not be read (plan 49). */
+  | { type: 'attachments.downloaded'; downloaded: string[]; failed: Array<{ id: string; reason: string }>; noText?: string[] }
   | { type: 'turn.started'; phaseId: string; purpose: 'discussion' }
   | { type: 'turn.ended' }
   | { type: 'gate.decided'; gate: string; decision: 'approve' | 'reject'; subject: string; note: string }
@@ -79,7 +80,14 @@ export type JobEventBody =
   | { type: 'preview.ready'; app?: string; url: string }
   | { type: 'preview.failed'; app?: string; reason: string; detail: string; holder?: PortHolder }
   | { type: 'preview.stopped'; app?: string; reason: 'operator' | 'exited'; detail: string }
-  | { type: 'terminal.attached'; by: string; purpose?: 'session' | 'ui_check' }
+  | { type: 'terminal.attached'; by: string; purpose?: 'session' | 'ui_check' | 'browser_question' }
+  /** A phase asks for a look in the operator's Chrome (plan 52); `started` when its turn comes and the session opens. */
+  | { type: 'browser_question.asked'; questionId: string; url: string; question: string }
+  | { type: 'browser_question.started'; questionId: string }
+  | { type: 'browser_question.answered'; questionId: string; answer: string; screenshots: string[] }
+  | { type: 'browser_question.blocked'; questionId: string; reason: BrowserQuestionBlockedReason; detail: string }
+  /** The screenshots of the answer, stored as an artifact of kind `browser_question`. */
+  | { type: 'browser_question.files'; questionId: string; artifactId: string }
   | { type: 'terminal.detached'; reason: 'operator' | 'exited' }
   | { type: 'event.rejected'; rejectedType: string; code: string };
 
@@ -87,6 +95,9 @@ export type JobEventBody =
 export const UI_CHECK_SESSION_BLOCKS = ['chrome_not_connected', 'sign_in_needed', 'app_did_not_load'] as const;
 /** The runner adds its own: an app's port is held, or the session ended or went quiet without a result. */
 export const UI_CHECK_BLOCKS = [...UI_CHECK_SESSION_BLOCKS, 'port_in_use', 'no_result'] as const;
+/** Why a look in Chrome gave no answer: the session's own reasons, `no_result` when it ended silent, `timed_out` after the wait (plan 52). */
+export const BROWSER_QUESTION_BLOCKS = ['chrome_not_connected', 'sign_in_needed', 'app_did_not_load', 'no_result', 'timed_out', 'stopped'] as const;
+export type BrowserQuestionBlockedReason = typeof BROWSER_QUESTION_BLOCKS[number];
 export type UiCheckBlockedReason = typeof UI_CHECK_BLOCKS[number];
 
 /** The app name migration 018 gave each environment's one app; preview events stored before it carry no name. */
@@ -130,7 +141,7 @@ export const JobEventSchema: z.ZodType<JobEvent> = z.discriminatedUnion('type', 
     clashes: z.array(z.object({ name: str, source: str, code: str, quote: str, fix: str }).strict()).optional(),
     replaces: z.array(z.object({ name: str, source: str }).strict()).optional(),
   }),
-  e('attachments.downloaded', { downloaded: z.array(str), failed: z.array(z.object({ id: str, reason: str }).strict()) }),
+  e('attachments.downloaded', { downloaded: z.array(str), failed: z.array(z.object({ id: str, reason: str }).strict()), noText: z.array(str).optional() }),
   e('turn.started', { phaseId: str, purpose: z.literal('discussion') }),
   e('turn.ended', {}),
   e('gate.decided', { gate: str, decision: z.enum(['approve', 'reject']), subject: str, note: str }),
@@ -164,7 +175,12 @@ export const JobEventSchema: z.ZodType<JobEvent> = z.discriminatedUnion('type', 
   e('preview.ready', { app: str.min(1).optional(), url: str.min(1) }),
   e('preview.failed', { app: str.min(1).optional(), reason: str.min(1), detail: str, holder }),
   e('preview.stopped', { app: str.min(1).optional(), reason: z.enum(['operator', 'exited']), detail: str }),
-  e('terminal.attached', { by: str.min(1), purpose: z.enum(['session', 'ui_check']).optional() }),
+  e('terminal.attached', { by: str.min(1), purpose: z.enum(['session', 'ui_check', 'browser_question']).optional() }),
+  e('browser_question.asked', { questionId: str.min(1), url: str.min(1).max(2000), question: str.min(1).max(1000) }),
+  e('browser_question.started', { questionId: str.min(1) }),
+  e('browser_question.answered', { questionId: str.min(1), answer: str.min(1).max(4000), screenshots: z.array(str.min(1).max(1024)).max(10) }),
+  e('browser_question.blocked', { questionId: str.min(1), reason: z.enum(BROWSER_QUESTION_BLOCKS), detail: str.max(2000) }),
+  e('browser_question.files', { questionId: str.min(1), artifactId: str.min(1) }),
   e('terminal.detached', { reason: z.enum(['operator', 'exited']) }),
   e('event.rejected', { rejectedType: str, code: str }),
 ]) as unknown as z.ZodType<JobEvent>;

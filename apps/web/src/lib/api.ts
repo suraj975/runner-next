@@ -1,4 +1,7 @@
 import type { Links } from './links';
+import type { LinkRule } from '@runner-next/core';
+
+export interface LinkRuleListing { rules: LinkRule[]; updatedBy: string | null; updatedAt: string | null }
 import type { ActionName, JobConfig, JobEvent, JobState, Lesson, LessonPhase, McpServer, MessageAttachment, ModelInfo, OperatorCommand, ProviderName, RepoProfile, Skill, SkillPhase, Template } from '@runner-next/core';
 import type { AttentionEntry, NotificationSettings, NotificationsView } from './attention';
 
@@ -182,6 +185,7 @@ export const api = {
   removeNotificationWebhook: () => request<NotificationsView>('DELETE', '/me/notifications/webhook'),
   testNotification: () => request<{ sent: true }>('POST', '/me/notifications/test', {}),
   jobs: () => request<{ jobs: JobState[]; cards: Record<string, JobCard> }>('GET', '/jobs'),
+  jobsByKey: (key: string) => request<{ jobs: JobState[]; cards: Record<string, JobCard> }>('GET', `/jobs?ticketKey=${encodeURIComponent(key)}`),
   job: (id: string) => request<JobView>('GET', `/jobs/${id}`),
   events: (id: string) => request<{ events: StoredEvent[] }>('GET', `/jobs/${id}/events?limit=1000`).then(r => r.events),
   activity: (id: string) => request<{ items: ActivityItem[] }>('GET', `/jobs/${id}/activity?limit=1000`).then(r => r.items),
@@ -218,6 +222,8 @@ export const api = {
   removeLesson: (id: string) => request<Lesson>('DELETE', `/lessons/${encodeURIComponent(id)}`),
   writeLesson: (body: { text: string; repoId: string | null; phases: LessonPhase[] }) => request<Lesson>('POST', '/lessons', body),
   allowedDomains: () => request<AllowedDomainListing>('GET', '/settings/allowed-domains'),
+  linkRules: () => request<LinkRuleListing>('GET', '/settings/link-rules'),
+  saveLinkRules: (rules: LinkRule[]) => request<LinkRuleListing>('PUT', '/settings/link-rules', { rules }),
   addAllowedDomain: (host: string, repoId?: string) => request<{ host: string; repoId: string | null }>('POST', '/settings/allowed-domains', { host, ...(repoId ? { repoId } : {}) }),
   removeAllowedDomain: (host: string, repoId?: string) =>
     request<{ removed: string; repoId: string | null; stillAllowedIn: string[] }>('DELETE', '/settings/allowed-domains', { host, ...(repoId ? { repoId } : {}) }),

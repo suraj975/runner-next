@@ -23,6 +23,11 @@ describe('parseRoute', () => {
     expect(parseRoute('#/mcp-servers')).toEqual({ page: 'mcp' });
   });
 
+  it('a job key and a changed file of a job have their own links (plan 51)', () => {
+    expect(parseRoute('#/key/MANUAL-60')).toEqual({ page: 'key', key: 'MANUAL-60' });
+    expect(parseRoute('#/jobs/j1?file=src%2Fa.ts')).toEqual({ page: 'job', id: 'j1', file: 'src/a.ts' });
+  });
+
   it('an encoded query survives a round trip', () => {
     for (const q of ['shop 4432', 'runner/shop-4432', 'a+b & c=d?#%', 'trailing ', 'تقرير']) {
       expect(parseRoute(`#${boardPath(q)}`), q).toEqual({ page: 'board', q });

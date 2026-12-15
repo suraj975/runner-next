@@ -33,6 +33,7 @@ vi.mock('../lib/api', () => ({
     removeAllowedDomain: (host: string, repoId?: string) => removeAllowedDomain(host, repoId),
     repos: vi.fn(async () => repos),
     jobs: vi.fn(async () => ({ jobs, cards: {} })),
+    linkRules: vi.fn(async () => ({ rules: [], updatedBy: null, updatedAt: null })),
   },
 }));
 

@@ -243,4 +243,20 @@ describe('browser screenshots on Evidence', () => {
     render(<EvidenceView plan={plan} report={report} review={review} verification={verification} verifyCommands={['lint']} headCommit="new" />);
     expect(screen.queryByRole('note', { name: 'Browser check' })).toBeNull();
   });
+
+  it('shows the tests the implementation added and ran, or why it added none, and the skills it set aside', () => {
+    const withTests = JSON.stringify({ ...JSON.parse(report), tests: { added: ['src/a.test.ts', 'src/b.test.ts'], ran: ['npm test'] }, setAside: [{ skill: 'tdd-vertical-slices', why: 'no test setup' }] });
+    render(<EvidenceView plan={plan} report={withTests} review={review} verification={verification} verifyCommands={['lint']} />);
+    const tests = screen.getByRole('region', { name: 'Tests' });
+    expect(tests.textContent).toContain('Added 2 · src/a.test.ts, src/b.test.ts');
+    expect(tests.textContent).toContain('Ran npm test');
+    expect(tests.textContent).toContain('Set aside tdd-vertical-slices: no test setup');
+    cleanup();
+    const none = JSON.stringify({ ...JSON.parse(report), tests: { added: [], ran: [], noneAddedBecause: 'Only a label changed.' } });
+    render(<EvidenceView plan={plan} report={none} review={review} verification={verification} verifyCommands={['lint']} />);
+    expect(screen.getByRole('region', { name: 'Tests' }).textContent).toContain('No test added: Only a label changed.');
+    cleanup();
+    render(<EvidenceView plan={plan} report={report} review={review} verification={verification} verifyCommands={['lint']} />);
+    expect(screen.queryByRole('region', { name: 'Tests' })).toBeNull();
+  });
 });

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { CommandError, OperatorCommandSchema, allowedActions, planAttachments, resolveEnvironment, type ListedAttachment, type Actor, type JobConfig, type JobId, type JobState } from '@runner-next/core';
+import { CommandError, OperatorCommandSchema, allowedActions, normalizeTicketKey, parseEntry, planAttachments, resolveEnvironment, type ListedAttachment, type Actor, type JobConfig, type JobId, type JobState, type RepoProfile } from '@runner-next/core';
 import type { Dispatcher } from './dispatch.js';
 import type { EventStore } from './store.js';
 import type { ControlPlaneConfig } from './config.js';
@@ -43,6 +43,22 @@ function requireEnvironment(repos: RepoStore, repoId: string, name: unknown): vo
   throw new HttpError(409, `repo ${repoId} has no environment ${String(name)}; it has ${known}`, 'unknown_environment');
 }
 
+const BUILT_IN_CONFIG: JobConfig = {
+  provider: 'claude', model: DEFAULT_MODEL, reviewProvider: 'same', skills: [], capabilities: [],
+  autoPush: false, autoApprovePlan: false, phaseModels: {}, subagents: false,
+};
+
+/** The repo's defaults for a new job (plan 49), each part only where the request does not set that part itself. */
+function repoDefaults(d: RepoProfile['jobDefaults'], asked: Record<string, unknown>): Partial<JobConfig> {
+  if (!d) return {};
+  const out: Partial<JobConfig> = {};
+  if (d.agent && asked.provider === undefined && asked.model === undefined) Object.assign(out, parseEntry(BUILT_IN_CONFIG.provider, d.agent));
+  if (d.review && asked.phaseModels === undefined) out.phaseModels = { review: d.review };
+  if (d.autopilot !== undefined && asked.autoApprovePlan === undefined && asked.autoPush === undefined) out.autoApprovePlan = out.autoPush = d.autopilot;
+  if (d.subagents !== undefined && asked.subagents === undefined) out.subagents = d.subagents;
+  return out;
+}
+
 /** A task that is not in Jira: the operator's description is the whole task. */
 function manualTask(key: string, description: string): string {
   return `${description}\n\n_${key} is not a Jira ticket: this description is the whole task._\n`;
@@ -55,14 +71,11 @@ const listedOnly = ({ id, ticket, source, filename, mimeType, size }: ListedAtta
  * operator's files (`{ attachments }`), so the runner and the Ticket tab find them in the same place.
  */
 export async function createJob(deps: OperationDeps, input: unknown, actor: Actor): Promise<{ job: JobState; allowedActions: ReturnType<typeof allowedActions> }> {
-  const body = CreateJobBody.parse(input);
-  const defaults: JobConfig = {
-    provider: 'claude', model: DEFAULT_MODEL, reviewProvider: 'same', skills: [], capabilities: [],
-    autoPush: false, autoApprovePlan: false, phaseModels: {}, subagents: false,
-  };
-  const merged = { ...defaults, ...body.config } as JobConfig;
+  const parsed = CreateJobBody.parse(input);
+  const body = { ...parsed, ticketKey: normalizeTicketKey(parsed.ticketKey) };
   const repo = deps.repos.get(body.repoId);
   if (!repo) throw new HttpError(409, `repo ${body.repoId} is not registered`, 'unknown_repo');
+  const merged = { ...BUILT_IN_CONFIG, ...repoDefaults(repo.profile.jobDefaults, body.config ?? {}), ...body.config } as JobConfig;
   const templateId = body.templateId ?? repo.profile.defaultTemplate ?? DEFAULT_TEMPLATE;
   requireEnvironment(deps.repos, body.repoId, merged.environment);
   // A Jira ticket is the task and a description is extra context on top of it; a key Jira does not have is a manual
@@ -81,6 +94,7 @@ export async function createJob(deps: OperationDeps, input: unknown, actor: Acto
       ticket = { text: note ? `${rendered}\n\n## Additional notes from the operator\n\n${note}\n` : rendered, context: JSON.stringify(ctx) };
     } catch (e) {
       if (!(e instanceof TrackerError)) throw e;
+      if (e.code === 'issue_not_found') throw new HttpError(409, e.message, 'ticket_not_found');
       if (e.code !== 'ticket_not_found') throw new HttpError(409, e.message, e.code);
       if (!note) throw new HttpError(409, `${e.message}; for a task that is not in Jira, add a description of what to do`, e.code);
     }
@@ -141,12 +155,12 @@ function previewCommand(deps: OperationDeps, jobId: string, raw: Record<string, 
   if (!job) throw new HttpError(404, `job ${jobId} not found`, 'job_not_found');
   const environment = jobEnvironment(deps.repos, job);
   if (raw.type === 'previewStop') {
-    const app = raw.app ?? environment?.apps[0]!.name ?? Object.keys(job.previews)[0];
+    const app = raw.app ?? environment?.apps[0]?.name ?? Object.keys(job.previews)[0];
     if (app === undefined) throw new HttpError(409, 'no preview is running', 'not_allowed_in_status');
     return { ...raw, app };
   }
-  if (!environment) {
-    throw new HttpError(409, `repo ${job.repoId} has no environment to run the app in; add one under environments in its profile`, 'preview_not_configured');
+  if (!environment?.apps.length) {
+    throw new HttpError(409, `repo ${job.repoId} has no environment with an app to run; add one under environments in its profile`, 'preview_not_configured');
   }
   if (raw.app !== undefined && !environment.apps.some(a => a.name === raw.app)) {
     throw new HttpError(409, `environment ${environment.name} has no app ${String(raw.app)}; it has ${environment.apps.map(a => a.name).join(', ')}`, 'preview_app_unknown');

@@ -15,8 +15,8 @@ function agentName(job: JobState): string {
 }
 
 /**
- * What the agent is doing now, for the end of the conversation: a running phase, a reply turn to the operator's
- * message, or a message still on its way. Null when nothing is in flight.
+ * What is being done now, for the end of the conversation: a running phase (an agent's or the runner's own), a reply
+ * turn to the operator's message, or a message still on its way. Null when nothing is in flight.
  */
 export function workState(job: JobState, events: StoredEvent[]): WorkState | null {
   if (TERMINAL.has(job.status)) return null;
@@ -25,6 +25,12 @@ export function workState(job: JobState, events: StoredEvent[]): WorkState | nul
   if (job.status === 'running' && job.phase && getPhase(templateFor(job), job.phase).kind === 'agent') {
     const started = [...events].reverse().find(e => e.event.type === 'phase.started' && (e.event as { phaseId: string }).phaseId === job.phase);
     return { label: `${agent} is working · ${TITLES[job.phase] ?? job.phase}`, since: started?.event.at ?? new Date().toISOString() };
+  }
+  // Verification and the push are the runner's own work: no agent is running, and the row says so (plan 54).
+  if (job.status === 'running' && job.phase && getPhase(templateFor(job), job.phase).kind === 'runner') {
+    const started = [...events].reverse().find(e => e.event.type === 'phase.started' && (e.event as { phaseId: string }).phaseId === job.phase);
+    const what = job.phase === 'verification' ? 'Running the project\'s checks' : 'The runner is working';
+    return { label: `${what} · ${TITLES[job.phase] ?? job.phase}`, since: started?.event.at ?? new Date().toISOString() };
   }
   const turn = last('turn.started');
   const ended = last('turn.ended');

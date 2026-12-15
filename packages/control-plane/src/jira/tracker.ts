@@ -10,7 +10,10 @@ export interface TicketContext {
   key: string; url: string; summary: string; type: string; status: string; priority: string; labels: string[];
   featureType: string | null; description: string; acceptanceCriteria: string;
   comments: TicketComment[];
-  parent: { key: string; summary: string; type: string; description: string; comments: TicketComment[] } | null;
+  /** `acceptanceCriteria` and `links` are absent on a job created before they were read. */
+  parent: { key: string; summary: string; type: string; description: string; acceptanceCriteria?: string; comments: TicketComment[] } | null;
+  /** Tickets linked to this one, by name: the agent knows they exist and the operator can add what matters. */
+  links?: Array<{ key: string; relation: string; summary: string; type: string; status: string }>;
   siblings: Array<{ key: string; summary: string; status: string }>;
   children: TicketChild[];
   /** Sub-tasks past the cap of the ones read in full, named so the agent and the operator know they exist. */
@@ -30,7 +33,8 @@ export interface TrackerSource {
   current(): Promise<Tracker | null>;
 }
 
-export type TrackerErrorCode = 'ticket_not_found' | 'tracker_unauthorized' | 'tracker_unreachable' | 'tracker_error';
+/** `issue_not_found`: Jira has the key's project but not the issue, so the key is a typo rather than a task outside Jira. */
+export type TrackerErrorCode = 'ticket_not_found' | 'issue_not_found' | 'tracker_unauthorized' | 'tracker_unreachable' | 'tracker_error';
 
 export class TrackerError extends Error {
   constructor(public readonly code: TrackerErrorCode, message: string) {
@@ -55,8 +59,11 @@ interface RawIssue {
   fields: Record<string, unknown> & {
     summary?: string; description?: unknown; issuetype?: { name?: string }; status?: { name?: string }; priority?: { name?: string };
     labels?: string[]; parent?: { key: string }; attachment?: Array<{ id: string; filename: string; mimeType: string; size: number }>;
+    issuelinks?: Array<{ type?: { inward?: string; outward?: string }; inwardIssue?: RawLinked; outwardIssue?: RawLinked }>;
   };
 }
+
+interface RawLinked { key: string; fields?: { summary?: string; status?: { name?: string }; issuetype?: { name?: string } } }
 
 interface RawComment { author?: { displayName?: string }; created?: string; body?: unknown }
 
@@ -102,7 +109,7 @@ export class JiraTracker implements Tracker {
   }
 
   private issue(key: string): Promise<RawIssue> {
-    const fields = [...this.issueFields(), 'priority', 'labels', 'parent', ...(this.f.featureType ? [this.f.featureType] : [])];
+    const fields = [...this.issueFields(), 'priority', 'labels', 'parent', 'issuelinks', ...(this.f.featureType ? [this.f.featureType] : [])];
     return this.json<RawIssue>(`/rest/api/3/issue/${encodeURIComponent(key)}?fields=${fields.join(',')}`);
   }
 
@@ -141,6 +148,17 @@ export class JiraTracker implements Tracker {
   }
 
   /** Who the token belongs to, to show that the site, email and token work together. */
+  private async whyMissing(key: string, notFound: TrackerError): Promise<TrackerError> {
+    const project = key.slice(0, key.lastIndexOf('-'));
+    try {
+      await this.raw(`/rest/api/3/project/${encodeURIComponent(project)}`);
+    } catch (e) {
+      if (e instanceof TrackerError && e.code === 'ticket_not_found') return notFound;
+      throw e;
+    }
+    return new TrackerError('issue_not_found', `${project} has no issue ${key}; check the key`);
+  }
+
   async whoAmI(): Promise<string> {
     const me = await this.json<{ displayName?: string; emailAddress?: string }>('/rest/api/3/myself');
     return me.displayName ?? me.emailAddress ?? this.s.email;
@@ -148,7 +166,8 @@ export class JiraTracker implements Tracker {
 
   async fetchTicket(key: string): Promise<TicketContext> {
     if (!KEY.test(key)) throw new TrackerError('ticket_not_found', `${key} is not a Jira issue key`);
-    const [issue, rawComments, { read: rawChildren, more: moreChildren }] = await Promise.all([this.issue(key), this.comments(key), this.children(key)]);
+    const [issue, rawComments, { read: rawChildren, more: moreChildren }] = await Promise.all([this.issue(key), this.comments(key), this.children(key)])
+      .catch(async e => { throw e instanceof TrackerError && e.code === 'ticket_not_found' ? await this.whyMissing(key, e) : e; });
     const f = issue.fields;
     const type = f.issuetype?.name ?? '';
     const isBug = type.toLowerCase() === 'bug';
@@ -178,8 +197,16 @@ export class JiraTracker implements Tracker {
 
     const parent: TicketContext['parent'] = rawParent && {
       key: rawParent.issue.key, summary: rawParent.issue.fields.summary ?? '', type: rawParent.issue.fields.issuetype?.name ?? '',
-      description: md(rawParent.issue.key, rawParent.issue.fields.description), comments: comments(rawParent.issue.key, rawParent.comments),
+      description: md(rawParent.issue.key, rawParent.issue.fields.description), acceptanceCriteria: criteria(rawParent.issue),
+      comments: comments(rawParent.issue.key, rawParent.comments),
     };
+    const links = (f.issuelinks ?? []).flatMap(l => {
+      const other = l.outwardIssue ?? l.inwardIssue;
+      return other ? [{
+        key: other.key, relation: (l.outwardIssue ? l.type?.outward : l.type?.inward) ?? 'linked to', summary: other.fields?.summary ?? '',
+        type: other.fields?.issuetype?.name ?? '', status: other.fields?.status?.name ?? '',
+      }] : [];
+    });
     const children = rawChildren.map(({ issue: c, comments: cc }) => ({
       key: c.key, summary: c.fields.summary ?? '', type: c.fields.issuetype?.name ?? '', status: c.fields.status?.name ?? '',
       description: md(c.key, c.fields.description), acceptanceCriteria: criteria(c), comments: comments(c.key, cc),
@@ -190,7 +217,7 @@ export class JiraTracker implements Tracker {
       status: f.status?.name ?? '', priority: f.priority?.name ?? '', labels: f.labels ?? [],
       featureType: feature ? [feature.value, feature.child?.value].filter(Boolean).join(' > ') || null : null,
       description: md(issue.key, f.description), acceptanceCriteria: criteria(issue),
-      comments: comments(issue.key, rawComments), parent, siblings, children, moreChildren, attachments,
+      comments: comments(issue.key, rawComments), parent, links, siblings, children, moreChildren, attachments,
     };
   }
 
@@ -234,11 +261,13 @@ export function renderTicket(t: TicketContext): string {
   if (t.parent) {
     section(`Parent ${t.parent.key}: ${t.parent.summary}`, [
       `${t.parent.type}. Use the parent to check alignment, not to widen scope.`, '', t.parent.description,
+      ...(t.parent.acceptanceCriteria?.trim() ? ['', '### Acceptance criteria', '', t.parent.acceptanceCriteria.trim()] : []),
       ...t.parent.comments.map(c => `\n**${c.author}**: ${c.body}`),
     ].join('\n'));
   }
   for (const c of t.children) section(`Sub-task ${c.key}: ${c.summary}`, childSection(c));
   if (t.moreChildren.length) out.push('', moreChildrenLine(t.moreChildren));
+  section('Linked tickets', (t.links ?? []).map(l => `- ${l.key} (${[l.relation, l.type, l.status].filter(Boolean).join(' · ')}): ${l.summary}`).join('\n'));
   section('Sibling tickets', t.siblings.map(s => `- ${s.key} (${s.status}): ${s.summary}`).join('\n'));
   section('Attachments', t.attachments.map(attachmentLine).join('\n'));
   return out.join('\n');

@@ -58,6 +58,14 @@ export const StoredJobConfigSchema: z.ZodType<JobConfig, unknown> = JobConfigObj
 /** `holder`: on a start that failed because another job's app holds the port. */
 export interface Preview { status: 'starting' | 'ready' | 'failed'; url: string | null; detail: string | null; holder?: import('./events.js').PortHolder }
 
+export interface BrowserQuestion {
+  questionId: string; phaseRunId: string | null; url: string; question: string;
+  status: 'asked' | 'started' | 'answered' | 'blocked';
+  answer: string | null; reason: string | null; detail: string | null;
+  /** The paths the session saved its screenshots at, on the runner's machine; `artifactId` holds them once sent. */
+  screenshots: string[]; artifactId: string | null;
+}
+
 export interface JobState {
   id: JobId; ticketKey: string; repoId: string; templateId: string;
   status: JobStatus; phase: string | null; gate: string | null; reason: string | null;
@@ -81,7 +89,9 @@ export interface JobState {
   /** The job's apps running for the operator to look at, on the runner's machine, by app name; an app with no entry is stopped. */
   previews: Record<string, Preview>;
   /** `session`: the job's own agent session; `ui_check`: a Claude session checking the preview in the operator's Chrome. */
-  terminal: { by: string; purpose: 'session' | 'ui_check' } | null;
+  terminal: { by: string; purpose: 'session' | 'ui_check' | 'browser_question' } | null;
+  /** The phases' looks in the operator's Chrome (plan 52), in the order asked. */
+  browserQuestions: BrowserQuestion[];
   /** Changed files that can change what verification proves (CI files, verify scripts); autopush waits for a person. */
   trustedInputsChanged: string[];
   /** Set by a rewind with worktree 'reset'; the runner resets the worktree before the next phase starts. */
@@ -96,6 +106,8 @@ export interface JobState {
   fixComments: { comments: import('./comments.js').FixComment[]; answers: import('./comments.js').CommentAnswer[] } | null;
   /** The agent is answering a chat message; a plan approval waits, since the reply may revise the plan. */
   replying: boolean;
+  /** The looks in the browser asked for in the chat turn that is running; a phase's are counted by its phase run. */
+  chatLooks: number;
   /** Failed criteria in the unattended browser check of the current commit. */
   uiCheckFailed: number;
   /** Who went on without a browser check of the current commit, where the environment leaves the check to the operator. */

@@ -5,6 +5,7 @@ export function stopNotice(job: Pick<JobState, 'status' | 'phase' | 'reason' | '
   if (job.status !== 'needs_input' || !job.reasonDetail || job.reason === 'ui_check_by_operator') return null;
   if (job.reason === 'branch_moved') return `The PR branch has commits from elsewhere (${job.reasonDetail.slice(0, 7)}); pull them into the job or start a new job`;
   const why = job.reasonDetail.split('\n')[0]!;
+  if (job.reason === 'usage_limit') return `The agent's account hit its usage limit. Retry when it has reset. (${why})`;
   return job.phase === 'ui_check' ? `The browser check could not start: ${why}` : why;
 }
 

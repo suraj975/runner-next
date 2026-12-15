@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { DEFAULT_SKILL_TEMPLATE, SKILL_PHASES, type SkillPhase } from './skills.js';
 import { TEMPLATES } from './templates.js';
 import { DomainSchema } from './domains.js';
+import { PROVIDERS } from './schemas.js';
 
 /** One app of the repository that can run against an environment's backend. */
 export interface EnvironmentApp {
@@ -18,7 +19,10 @@ export interface EnvironmentApp {
  * A backend (UAT, Dev) and the apps that can run against it. `browserCheck`: `automatic` runs the browser check phase in a
  * headless browser; `operator` leaves it to the operator's own Chrome, for a backend whose sign-in the headless browser cannot reach.
  */
-export interface Environment { name: string; apps: EnvironmentApp[]; browserCheck: 'automatic' | 'operator' }
+/** Where an environment lives, for the agent to look at (plan 52). `signIn`: a person must sign in to see it. */
+export interface EnvironmentSite { name: string; url: string; signIn: boolean }
+
+export interface Environment { name: string; apps: EnvironmentApp[]; sites: EnvironmentSite[]; browserCheck: 'automatic' | 'operator' }
 
 export interface RepoProfile {
   path: string;
@@ -60,9 +64,16 @@ export interface RepoProfile {
   browserCheck: { tool: 'playwright' | 'chrome-devtools'; onFail: 'report' | 'fix'; maxFixRounds: number; everyRound: 'changed' | 'all' };
   /** The pipeline New job preselects, and `POST /jobs` uses when it names none. */
   defaultTemplate?: string;
+  /**
+   * What a new job on this repo starts with unless it says otherwise (plan 49). `agent` and `review` are
+   * `provider:model`; `review: null` reviews with the job's agent.
+   */
+  jobDefaults?: { agent?: string; review?: string | null; autopilot?: boolean; subagents?: boolean };
 }
 
 export type BrowserCheckPolicy = Pick<RepoProfile['browserCheck'], 'onFail' | 'maxFixRounds'>;
+
+const AgentEntry = z.string().regex(new RegExp(`^(${PROVIDERS.join('|')}):\\S+$`), `provider:model, the provider one of ${PROVIDERS.join(', ')}`);
 
 const isAbsolute = (p: string) => p.startsWith('/') || /^[A-Za-z]:[\\/]/.test(p);
 const isRegex = (s: string) => {
@@ -74,6 +85,15 @@ const isRegex = (s: string) => {
   }
 };
 const port = z.number().int().min(1).max(65535);
+
+function siteUrl(u: string): boolean {
+  try {
+    const url = new URL(u);
+    return url.protocol === 'https:' && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}
 
 export const RepoProfileSchema = z.object({
   path: z.string().refine(isAbsolute, 'must be an absolute path'),
@@ -109,9 +129,14 @@ export const RepoProfileSchema = z.object({
       path: z.string().startsWith('/').default('/'),
       startTimeoutSeconds: z.number().int().positive().max(900).default(120),
       changedPaths: z.array(z.string().min(1)).default([]),
-    }).strict()).min(1),
+    }).strict()),
+    sites: z.array(z.object({
+      name: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9 _-]{0,31}$/, 'letters, digits, space, - and _'),
+      url: z.string().max(300).refine(siteUrl, 'an https address with no user or password in it'),
+      signIn: z.boolean(),
+    }).strict()).max(10).default([]),
     browserCheck: z.enum(['automatic', 'operator']).default('automatic'),
-  }).strict()).default([]),
+  }).strict().refine(e => e.apps.length + e.sites.length > 0, 'an environment needs an app to run or a site to visit')).default([]),
   defaultEnvironment: z.string().min(1).optional(),
   skillTemplate: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/, 'a template name').default(DEFAULT_SKILL_TEMPLATE),
   instructionFiles: z.array(z.string().min(1).refine(p => !p.startsWith('/') && !p.split('/').includes('..'), 'must be a path inside the repository')).default(['CLAUDE.md', 'AGENTS.md']),
@@ -129,6 +154,12 @@ export const RepoProfileSchema = z.object({
     everyRound: z.enum(['changed', 'all']).default('changed'),
   }).strict().prefault({}),
   defaultTemplate: z.string().refine(t => t in TEMPLATES, `must be one of the pipelines: ${Object.keys(TEMPLATES).join(', ')}`).optional(),
+  jobDefaults: z.object({
+    agent: AgentEntry.optional(),
+    review: AgentEntry.nullable().optional(),
+    autopilot: z.boolean().optional(),
+    subagents: z.boolean().optional(),
+  }).strict().optional(),
 }).strict().superRefine((p, ctx) => {
   const names = p.environments.map(e => e.name);
   if (new Set(names).size !== names.length) ctx.addIssue({ code: 'custom', path: ['environments'], message: 'each environment name may appear once' });
@@ -151,4 +182,9 @@ export function resolveEnvironment(profile: Pick<RepoProfile, 'environments' | '
 export function touchedApps(environment: Environment, changedFiles: string[]): EnvironmentApp[] {
   const touched = environment.apps.filter(a => a.changedPaths.some(prefix => changedFiles.some(f => f.startsWith(prefix))));
   return touched.length > 0 ? touched : environment.apps.slice(0, 1);
+}
+
+/** The hosts of the sites that need no sign-in: a job on the repo may fetch them (plan 52). */
+export function openSiteHosts(profile: Pick<RepoProfile, 'environments'>): string[] {
+  return [...new Set(profile.environments.flatMap(e => e.sites.filter(x => !x.signIn).map(x => new URL(x.url).hostname)))];
 }

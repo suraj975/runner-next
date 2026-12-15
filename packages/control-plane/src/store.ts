@@ -162,11 +162,12 @@ export class EventStore {
       Array<{ seq: number; payload_json: string }>).map(r => ({ seq: r.seq, event: JSON.parse(r.payload_json) as JobEvent }));
   }
 
-  listJobs(filter: { status?: JobStatus; repoId?: string }): JobState[] {
+  listJobs(filter: { status?: JobStatus; repoId?: string; ticketKey?: string }): JobState[] {
     const where: string[] = [];
     const args: string[] = [];
     if (filter.status) { where.push('status = ?'); args.push(filter.status); }
     if (filter.repoId) { where.push('repo_id = ?'); args.push(filter.repoId); }
+    if (filter.ticketKey) { where.push('ticket_key = ?'); args.push(filter.ticketKey); }
     const sql = `SELECT state_json FROM jobs ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY created_at, id`;
     return (this.db.prepare(sql).all(...args) as Array<{ state_json: string }>).map(r => JSON.parse(r.state_json) as JobState);
   }
@@ -253,7 +254,18 @@ export class EventStore {
 
   /** The Jira projects of the jobs here, so a key of another project is not taken for a ticket. */
   ticketProjects(): string[] {
-    const rows = this.db.prepare(`SELECT DISTINCT substr(ticket_key, 1, instr(ticket_key, '-') - 1) AS p FROM jobs WHERE instr(ticket_key, '-') > 1 ORDER BY p`).all() as Array<{ p: string }>;
+    // Only a ticket read from Jira proves its project is there; a task that is not in Jira has no key in its context.
+    const rows = this.db.prepare(`
+      SELECT DISTINCT substr(j.ticket_key, 1, instr(j.ticket_key, '-') - 1) AS p FROM jobs j
+      JOIN artifacts a ON a.job_id = j.id AND a.kind = 'ticket_context' AND json_extract(a.content, '$.key') IS NOT NULL
+      WHERE instr(j.ticket_key, '-') > 1 ORDER BY p`).all() as Array<{ p: string }>;
+    return rows.map(r => r.p);
+  }
+
+  /** The key projects of every job here, so a key of a task that is not in Jira can open its job (plan 51). */
+  jobProjects(): string[] {
+    const rows = this.db.prepare(`
+      SELECT DISTINCT substr(ticket_key, 1, instr(ticket_key, '-') - 1) AS p FROM jobs WHERE instr(ticket_key, '-') > 1 ORDER BY p`).all() as Array<{ p: string }>;
     return rows.map(r => r.p);
   }
 

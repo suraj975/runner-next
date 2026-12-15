@@ -93,7 +93,7 @@ function waitFor(deps: McpDeps, jobId: JobId, until: JobStatus[], seconds: numbe
 }
 
 /** The only tools a UI check session's job token sees, each limited to that job. */
-const JOB_SCOPED_TOOLS = new Set(['job_get', 'job_artifact', 'job_submit_ui_check', 'job_ui_check_blocked']);
+const JOB_SCOPED_TOOLS = new Set(['job_get', 'job_artifact', 'job_submit_ui_check', 'job_ui_check_blocked', 'job_answer_browser_question', 'job_browser_question_blocked']);
 
 export function buildMcpServer(deps: McpDeps, actor: Actor, jobScope: string | null = null): McpServer {
   const server = new McpServer({ name: 'runner-next', version: '0.1.0' });
@@ -119,15 +119,15 @@ export function buildMcpServer(deps: McpDeps, actor: Actor, jobScope: string | n
       repoId: z.string().min(1).describe('A repo id from repo_list'),
       ticketText: z.string().optional().describe('A description. With a Jira key it is extra context: the ticket (description, acceptance criteria, comments, parent, attachments) is fetched and decides what is done, and this text is added as notes. For a key Jira does not have it is the whole task, and it is required.'),
       templateId: z.enum(['standard', 'quick', 'standard-ui']).optional().describe('standard (analysis, plan gate, implementation, verification, review, push gate), quick (no analysis or review), or standard-ui (standard plus a headless browser check of the app after verification; the repo needs a preview). Default: the repo\'s defaultTemplate (repo_list shows it), else standard.'),
-      provider: z.enum(['claude', 'codex']).optional().describe('Agent provider. Default claude.'),
+      provider: z.enum(['claude', 'codex']).optional().describe('Agent provider. Default: the repo\'s default agent, else claude.'),
       model: z.string().optional(),
       phaseModels: z.record(z.string(), z.string().min(1)).optional().describe('Model per phase, for example {"review":"opus"}; other phases use model'),
       skills: z.array(z.string()).optional().describe('Skill names to add, or -name to remove a default skill'),
-      subagents: z.boolean().optional().describe('Let the agent start subagents for parallel reading or edits; they keep the same sandbox and tool rules. Default false.'),
-      autopilot: z.boolean().optional().describe('Run every phase and open the PR without approvals: a ready plan and a passing review are approved by the system. A plan that needs a decision, a failing check or a blocking review still stops the job.'),
+      subagents: z.boolean().optional().describe('Let the agent start subagents for parallel reading or edits (Claude only); they keep the same sandbox and tool rules. Default: the repo\'s default, else false.'),
+      autopilot: z.boolean().optional().describe('Run every phase and open the PR without approvals: a ready plan and a passing review are approved by the system. A plan that needs a decision, a failing check or a blocking review still stops the job. Default: the repo\'s default, else false.'),
       environment: z.string().min(1).optional().describe('An environment of the repo (repo_list shows them, for example UAT or Dev) for the preview and the browser check. Default: the repo\'s default.'),
       baseBranch: z.string().min(1).optional().describe('Branch the job starts from and its pull request targets. Default: the repo\'s defaultBase.'),
-      attachmentIds: z.array(z.string().min(1)).max(12).optional().describe('Up to 12 ids from job_upload called without a jobId: images or text files every phase\'s agent reads with the ticket, listed first as from you. upload_not_found for an id that is not your unused upload, too_many_attachments for more than 12.'),
+      attachmentIds: z.array(z.string().min(1)).max(12).optional().describe('Up to 12 ids from job_upload called without a jobId: images, text files or PDF and Word documents every phase\'s agent reads with the ticket, listed first as from you. upload_not_found for an id that is not your unused upload, too_many_attachments for more than 12.'),
     },
   }, safe(async a => {
     const config: Record<string, unknown> = {};
@@ -135,8 +135,8 @@ export function buildMcpServer(deps: McpDeps, actor: Actor, jobScope: string | n
     if (a.model) config.model = a.model;
     if (a.phaseModels) config.phaseModels = a.phaseModels;
     if (a.skills) config.skills = a.skills;
-    if (a.subagents) config.subagents = true;
-    if (a.autopilot) { config.autoApprovePlan = true; config.autoPush = true; }
+    if (a.subagents !== undefined) config.subagents = a.subagents;
+    if (a.autopilot !== undefined) { config.autoApprovePlan = a.autopilot; config.autoPush = a.autopilot; }
     if (a.environment) config.environment = a.environment;
     return await createJob(deps, {
       ticketKey: a.ticketKey, repoId: a.repoId, ...(a.templateId ? { templateId: a.templateId } : {}),
@@ -180,7 +180,7 @@ export function buildMcpServer(deps: McpDeps, actor: Actor, jobScope: string | n
   }, safe(a => runCommand(deps, a.jobId, a.command, actor)));
 
   server.registerTool('job_upload', {
-    description: 'Upload a file for an agent. With jobId: send it with the next job_command (message, answer, sendBackToFix or continueJob, in attachmentIds). Without jobId: a pending upload for job_create\'s attachmentIds, only yours, removed after 24 hours if no job takes it. Images: PNG, JPEG, GIF or WebP up to 8 MB, checked from the bytes. Text: .md, .markdown, .txt, .json, .yaml, .yml, .csv, .log up to 512 kB. Refused with attachment_type or attachment_too_large. Returns upload.id.',
+    description: 'Upload a file for an agent. With jobId: send it with the next job_command (message, answer, sendBackToFix or continueJob, in attachmentIds). Without jobId: a pending upload for job_create\'s attachmentIds, only yours, removed after 24 hours if no job takes it. Images: PNG, JPEG, GIF or WebP up to 8 MB, checked from the bytes. Text: .md, .markdown, .txt, .json, .yaml, .yml, .csv, .log up to 512 kB. Documents: .pdf and Word .docx up to 8 MB, checked from the bytes; the agent gets their text. Refused with attachment_type or attachment_too_large. Returns upload.id.',
     inputSchema: {
       jobId: z.string().min(1).optional(),
       name: z.string().min(1).max(200).describe('The file name; its extension decides a text file\'s kind'),
@@ -240,6 +240,24 @@ export function buildMcpServer(deps: McpDeps, actor: Actor, jobScope: string | n
     ].join(' '),
     inputSchema: { jobId: z.string().min(1), reason: z.enum(UI_CHECK_SESSION_BLOCKS), detail: z.string().min(1).max(2000) },
   }, safe(a => runCommand(deps, a.jobId, { type: 'blockUiCheck', reason: a.reason, detail: a.detail }, actor)));
+
+  server.registerTool('job_answer_browser_question', {
+    description: [
+      'For the Chrome session a phase opened to look at a page (plan 52): answer the question it was given, from what you saw in the browser.',
+      'screenshots: the paths Claude in Chrome saved (save_to_disk), at most 10; the runner sends the files. The session is detached and the phase goes on with the answer.',
+      'not_allowed_in_status when no question is open in an attached Chrome session.',
+    ].join(' '),
+    inputSchema: { jobId: z.string().min(1), questionId: z.string().min(1), answer: z.string().min(1).max(4000), screenshots: z.array(z.string().min(1).max(1024)).max(10).optional() },
+  }, safe(a => runCommand(deps, a.jobId, { type: 'answerBrowserQuestion', questionId: a.questionId, answer: a.answer, screenshots: a.screenshots ?? [] }, actor)));
+
+  server.registerTool('job_browser_question_blocked', {
+    description: [
+      'For the Chrome session a phase opened: say you could not look, instead of job_answer_browser_question.',
+      'reason is chrome_not_connected (no Claude in Chrome tools or no browser connected), sign_in_needed (a sign-in page you cannot pass; name the host in detail) or app_did_not_load.',
+      'The phase goes on without an answer.',
+    ].join(' '),
+    inputSchema: { jobId: z.string().min(1), questionId: z.string().min(1), reason: z.enum(UI_CHECK_SESSION_BLOCKS), detail: z.string().min(1).max(2000) },
+  }, safe(a => runCommand(deps, a.jobId, { type: 'blockBrowserQuestion', questionId: a.questionId, reason: a.reason, detail: a.detail }, actor)));
 
   server.registerTool('repo_create', {
     description: [

@@ -19,3 +19,4 @@ export * from './comments.js';
 export * from './attention.js';
 export * from './connections.js';
 export * from './lessons.js';
+export * from './link-rules.js';

@@ -20,7 +20,9 @@
     "@runner-next/core": "*",
     "@runner-next/providers": "*",
     "chrome-devtools-mcp": "1.13.0",
+    "mammoth": "^1.13.1",
     "node-pty": "^1.1.0",
+    "unpdf": "^3.0.0",
     "ws": "^8.18.3",
     "zod": "^4.0.0"
   },

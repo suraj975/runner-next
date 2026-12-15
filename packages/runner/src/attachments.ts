@@ -1,10 +1,18 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { attachmentFileName, attachmentListing, planAttachments, type AttachmentSource, type JobId, type ListedAttachment, type MessageAttachment } from '@runner-next/core';
+import { attachmentFileName, attachmentListing, attachmentOrigin, fileNote, planAttachments, type AttachmentKind, type AttachmentSource, type JobId, type ListedAttachment, type MessageAttachment } from '@runner-next/core';
 import type { ControlPlaneClient } from './client.js';
+import { writeDocumentText } from './document-text.js';
 
-export interface LocalAttachment { name: string; path: string; mimeType: string; kind: 'image' | 'text'; ticket: string; source: AttachmentSource }
-export interface DownloadOutcome { downloaded: string[]; failed: Array<{ id: string; reason: string }> }
+/** `textPath`: a document's text, written beside it; null when none could be read. */
+export interface LocalAttachment { name: string; path: string; mimeType: string; kind: AttachmentKind; ticket: string; source: AttachmentSource; textPath?: string | null }
+
+/** One line per file for a prompt: its path, its kind (with a document's text), and where it came from. */
+export function attachmentLines(files: LocalAttachment[]): string {
+  // A job started before sources were recorded keeps its older attachments index.
+  return files.map(a => a.source ? `- ${a.path} (${fileNote(a.kind, a.textPath)}, from ${attachmentOrigin(a)})` : `- ${a.path}`).join('\n');
+}
+export interface DownloadOutcome { downloaded: string[]; failed: Array<{ id: string; reason: string }>; noText?: string[] }
 
 /**
  * Downloads the ticket's attachments that the plan keeps into `<jobDir>/attachments/` (outside the worktree) once per
@@ -30,7 +38,9 @@ export async function ensureAttachments(
       mkdirSync(dir, { recursive: true });
       const path = join(dir, a.name!);
       writeFileSync(path, data);
-      out.push({ name: a.name!, path, mimeType: a.mimeType, kind: a.kind!, ticket: a.ticket, source: a.source });
+      const textPath = a.kind === 'document' ? await writeDocumentText(path, data, a.filename, log) : undefined;
+      if (textPath === null) (outcome.noText ??= []).push(a.id);
+      out.push({ name: a.name!, path, mimeType: a.mimeType, kind: a.kind!, ticket: a.ticket, source: a.source, ...(textPath !== undefined ? { textPath } : {}) });
       outcome.downloaded.push(a.id);
     } catch (e) {
       const reason = e instanceof Error ? e.message : String(e);
@@ -67,12 +77,17 @@ export async function fetchMessageFiles(
   if (!files?.length) return null;
   const dir = join(attachmentsDir(jobDir), 'messages');
   mkdirSync(dir, { recursive: true });
-  const listed: Array<{ attachment: MessageAttachment; path?: string; error?: string }> = [];
+  const listed: Array<{ attachment: MessageAttachment; path?: string; textPath?: string | null; error?: string }> = [];
   for (const f of files) {
     const path = join(dir, `${attachmentFileName(f.id)}-${attachmentFileName(f.name)}`);
     try {
       if (!existsSync(path)) writeFileSync(path, await client.upload(jobId, f.id));
-      listed.push({ attachment: f, path });
+      if (f.kind !== 'document') {
+        listed.push({ attachment: f, path });
+        continue;
+      }
+      const textPath = existsSync(`${path}.txt`) ? `${path}.txt` : await writeDocumentText(path, readFileSync(path), f.name, log);
+      listed.push({ attachment: f, path, textPath });
     } catch (e) {
       const reason = e instanceof Error ? e.message : String(e);
       log(`job ${jobId}: the operator's file ${f.name} (${f.id}) could not be downloaded: ${reason}`);

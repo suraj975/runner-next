@@ -102,6 +102,16 @@ describe('runner api', () => {
     expect(tooMany.statusCode).toBe(400);
   });
 
+  it('a fix offer from the chat agent is stored and read back (plan 50)', async () => {
+    s = testServer();
+    const { id, generation, post } = await claimed(s);
+    await post('/phase/start', { generation, phaseId: 'analysis', phaseRunId: 'p1' });
+    const res = await post('/activity', { generation, phaseRunId: 'p1', items: [{ kind: 'fix_offer', payload: { change: 'throw a TypeError', kind: 'fix' } }] });
+    expect(res.statusCode).toBe(200);
+    const items = (await s.app.inject({ method: 'GET', url: `/jobs/${id}/activity`, headers: s.user })).json().items;
+    expect(items.map((i: any) => [i.kind, i.payload])).toEqual([['fix_offer', { change: 'throw a TypeError', kind: 'fix' }]]);
+  });
+
   it('activity posted with a stale generation is 409 stale_lease and stores nothing', async () => {
     s = testServer();
     const { id, generation, post } = await claimed(s);

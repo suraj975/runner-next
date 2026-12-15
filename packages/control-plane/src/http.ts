@@ -27,6 +27,7 @@ import { registerUploadRoutes, UploadStore } from './uploads.js';
 import type { RunnerSecrets } from './secrets.js';
 import { registerNotificationRoutes, type Notifications } from './notifications.js';
 import { AllowedDomains, registerAllowedDomainRoutes } from './allowed-domains.js';
+import { LinkRules, registerLinkRuleRoutes } from './link-rules.js';
 import { Lessons, registerLessonRoutes } from './lessons.js';
 
 export interface ServerDeps {
@@ -106,7 +107,8 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     if (auth.jobScope !== null) {
       if (!cfg?.jobScoped) throw new HttpError(403, 'a job token can only use the MCP server for its job', 'forbidden');
       // A job token lives only as long as its UI check session.
-      if (store.load(auth.jobScope as JobId)?.terminal?.purpose !== 'ui_check') throw new HttpError(401, 'the UI check session for this token has ended', 'unauthorized');
+      const purpose = store.load(auth.jobScope as JobId)?.terminal?.purpose;
+      if (purpose !== 'ui_check' && purpose !== 'browser_question') throw new HttpError(401, 'the Chrome session for this token has ended', 'unauthorized');
     }
     const role = cfg?.role ?? 'user';
     if (req.actor.kind !== role) throw new HttpError(403, `a ${req.actor.kind} token cannot use this route`, 'forbidden');
@@ -162,6 +164,8 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   registerNotificationRoutes(app, { notifications: deps.notifications });
   const allowedDomains = new AllowedDomains(deps.db, repos);
   registerAllowedDomainRoutes(app, { domains: allowedDomains, clock: () => new Date().toISOString() });
+  const linkRules = new LinkRules(deps.db);
+  registerLinkRuleRoutes(app, { rules: linkRules, clock: () => new Date().toISOString() });
   const lessons = new Lessons(deps.db, repos, newId);
   registerLessonRoutes(app, { lessons, clock: () => new Date().toISOString() });
   const ops = { dispatcher, store, config, repos, newId, tracker: deps.tracker, uploads };
@@ -176,14 +180,14 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   app.post('/jobs', async (req, reply) => reply.status(201).send(await createJob(ops, req.body, req.actor)));
 
   app.get('/jobs', async (req) => {
-    const q = z.object({ status: z.enum(JOB_STATUSES as [JobStatus, ...JobStatus[]]).optional(), repoId: z.string().optional() }).parse(req.query);
+    const q = z.object({ status: z.enum(JOB_STATUSES as [JobStatus, ...JobStatus[]]).optional(), repoId: z.string().optional(), ticketKey: z.string().optional() }).parse(req.query);
     const jobs = store.listJobs(q);
     return { jobs, cards: Object.fromEntries(jobs.map(j => [j.id, jobCard(store, j)])) };
   });
 
   app.get<{ Params: { id: string } }>('/jobs/:id', async (req) => {
     const job = requireJob(store, req.params.id);
-    return { ...jobView(deps, job), links: { jira: deps.jira.baseUrl(), projects: store.ticketProjects(), code: store.repoWeb(job.repoId) } };
+    return { ...jobView(deps, job), links: { jira: deps.jira.baseUrl(), projects: store.ticketProjects(), code: store.repoWeb(job.repoId), rules: linkRules.list(), jobProjects: store.jobProjects() } };
   });
 
   app.post<{ Params: { id: string } }>('/jobs/:id/commands', async (req) => runCommand(ops, req.params.id, req.body, req.actor));

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { LinkRules } from '../components/LinkRules';
 import { DomainSchema, isWildcardDomain } from '@runner-next/core';
 import { api, type AllowedDomainListing } from '../lib/api';
 import { Button, Card, ErrorText, PageHeader, Select, inputClass } from '../components/ui';
@@ -116,6 +117,7 @@ export function SettingsPage() {
     <div className="space-y-4">
       <PageHeader title="Settings" />
       <Connections />
+      <LinkRules />
       <Card title="Sign in another device" description="A link that signs a phone or another browser in as you, without a token.">
         <AnotherDevice origin={window.location.origin} />
       </Card>

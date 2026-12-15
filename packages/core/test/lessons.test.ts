@@ -35,7 +35,7 @@ describe('lessons', () => {
     expect(repeatedFailureLesson({ phaseId: 'verification', reason: 'verification_failed', fingerprint: 'test:src/a.test.ts', detail: undefined }))
       .toBe('The verification step failed the same way twice (verification_failed): test:src/a.test.ts');
     expect(repeatedFailureLesson({ phaseId: 'push', reason: 'forbidden_paths' })).toBe('The push step failed the same way twice (forbidden_paths).');
-    for (const reason of ['provider_error', 'provider_unavailable', 'stalled', 'missing_output', 'mcp_env_missing', 'changes_requested', 'ui_check_by_operator']) {
+    for (const reason of ['provider_error', 'provider_unavailable', 'stalled', 'missing_output', 'mcp_env_missing', 'changes_requested', 'ui_check_by_operator', 'usage_limit']) {
       expect(repeatedFailureLesson({ phaseId: 'review', reason })).toBeNull();
     }
     expect(repeatedFailureLesson({ phaseId: 'ui_check', reason: 'preview_failed', detail: 'x'.repeat(400) })!.length).toBeLessThanOrEqual(300);

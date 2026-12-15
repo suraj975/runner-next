@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { DomainSchema } from '@runner-next/core';
+import { DomainSchema, openSiteHosts } from '@runner-next/core';
 import type { Db } from './db.js';
 import { HttpError } from './auth.js';
 import type { RepoStore } from './repos.js';
@@ -31,7 +31,9 @@ export class AllowedDomains {
 
   /** What a job on this repo may reach; the only place the two lists are joined. */
   effectiveDomains(repoId: string): string[] {
-    return [...new Set([...this.shared().map(d => d.host), ...(this.repos.get(repoId)?.profile.network.allowedDomains ?? [])])];
+    const profile = this.repos.get(repoId)?.profile;
+    // A site of the repo's environments that needs no sign-in is fetched like an allowed domain (plan 52).
+    return [...new Set([...this.shared().map(d => d.host), ...(profile?.network.allowedDomains ?? []), ...(profile ? openSiteHosts(profile) : [])])];
   }
 
   add(input: unknown, actor: string, now: string): { host: string; repoId: string | null } {

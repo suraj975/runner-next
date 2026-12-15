@@ -1,17 +1,33 @@
 import { useEffect, useState, type InputHTMLAttributes, type ReactNode } from 'react';
-import { DEFAULT_SKILL_TEMPLATE, TEMPLATES, resolveEnvironment, type EnvironmentApp, type RepoProfile, type Skill } from '@runner-next/core';
-import { api, type AllowedDomainListing, type Repo, type SkillTemplateView } from '../lib/api';
-import { Button, Card, ErrorText, PageHeader, Select, inputClass } from '../components/ui';
+import { DEFAULT_SKILL_TEMPLATE, TEMPLATES, parseEntry, resolveEnvironment, type EnvironmentApp, type PhaseAgent, type RepoProfile, type Skill } from '@runner-next/core';
+import { api, type AgentModels, type AllowedDomainListing, type Repo, type SkillTemplateView } from '../lib/api';
+import { Button, Card, ErrorText, PageHeader, Select, Switch, inputClass } from '../components/ui';
+import { ModelPicker, describeAgent } from '../components/ModelPicker';
+import { desktop, inAppWords } from '../lib/desktop';
+import { CODEX_NO_SUBAGENTS, useModels } from '../lib/models';
 
 type Profile = Record<string, unknown> & {
   path?: string; defaultBase?: string; setup?: string[]; verify?: Array<{ name: string; command: string }>;
   environments?: DraftEnvironment[]; defaultEnvironment?: string; skillTemplate?: string; instructionFiles?: string[];
   network?: { allowedDomains?: string[] }; codeHost?: { type?: string }; skillSwitches?: Record<string, boolean>;
-  defaultTemplate?: string; browserCheck?: Partial<RepoProfile['browserCheck']>;
+  defaultTemplate?: string; browserCheck?: Partial<RepoProfile['browserCheck']>; jobDefaults?: RepoProfile['jobDefaults'];
 };
+
+const BUILT_IN_AGENT: PhaseAgent = { provider: 'claude', model: 'sonnet' };
+const defaultAgent = (d: RepoProfile['jobDefaults']) => parseEntry(BUILT_IN_AGENT.provider, d?.agent) ?? BUILT_IN_AGENT;
+const entryOf = (c: PhaseAgent) => `${c.provider}:${c.model}`;
+
+/** One line for the repo card: the agent, review agent, autopilot and subagents a new job starts with. */
+function jobDefaultsText(agents: AgentModels[], d: RepoProfile['jobDefaults']): string {
+  const agent = defaultAgent(d);
+  const review = parseEntry(agent.provider, d?.review ?? undefined);
+  return [describeAgent(agents, agent), ...(review ? [`review by ${describeAgent(agents, review)}`] : []),
+    `autopilot ${d?.autopilot ? 'on' : 'off'}`, ...(d?.subagents ? ['subagents'] : [])].join(' · ');
+}
 interface Draft { id: string; name: string; profile: Profile }
 type DraftApp = Partial<EnvironmentApp>;
-interface DraftEnvironment { name: string; apps?: DraftApp[]; browserCheck?: 'automatic' | 'operator' }
+interface DraftSite { name?: string; url?: string; signIn?: boolean }
+interface DraftEnvironment { name: string; apps?: DraftApp[]; sites?: DraftSite[]; browserCheck?: 'automatic' | 'operator' }
 
 const NEW_REPO: Draft = {
   id: 'my-app', name: 'my-app',
@@ -27,23 +43,45 @@ const sectionLabel = 'text-[11px] font-semibold tracking-[0.06em] text-ink-500 u
 
 function EnvironmentsTable({ profile }: { profile: Repo['profile'] }) {
   const def = resolveEnvironment(profile, null)?.name;
+  const app = desktop();
   if (profile.environments.length === 0) return <span className="text-ink-500">none: no preview or browser check</span>;
   return (
     <table aria-label="Environments" className="text-[13px]">
       <tbody>
-        {profile.environments.flatMap(e => e.apps.map((app, i) => (
-          <tr key={`${e.name}/${app.name}`}>
-            {i === 0 && (
-              <td rowSpan={e.apps.length} className="py-0.5 pr-3 align-top font-semibold text-ink-900">
-                {e.name}{e.name === def && <span className="ml-2 rounded-full bg-emerald-50 px-2 text-[11px] font-semibold text-emerald-700">default</span>}
-                {e.browserCheck === 'operator' && <span className="ml-2 text-[11px] font-normal text-ink-500">checked in my Chrome</span>}
-              </td>
-            )}
-            <td className="py-0.5 pr-3 align-middle text-ink-700">{app.name}</td>
-            <td className="py-0.5 pr-3 align-middle"><Chip mono>{app.command}</Chip></td>
-            <td className="py-0.5 align-middle font-mono text-xs text-brand-text">localhost:{app.port}{app.path === '/' ? '' : app.path}</td>
-          </tr>
-        )))}
+        {profile.environments.flatMap(e => {
+          const head = (
+            <td rowSpan={e.apps.length + e.sites.length} className="py-0.5 pr-3 align-top font-semibold text-ink-900">
+              {e.name}{e.name === def && <span className="ml-2 rounded-full bg-emerald-50 px-2 text-[11px] font-semibold text-emerald-700">default</span>}
+              {e.browserCheck === 'operator' && <span className="ml-2 text-[11px] font-normal text-ink-500">{inAppWords('checked in my Chrome')}</span>}
+            </td>
+          );
+          return [
+            ...e.apps.map((app, i) => (
+              <tr key={`${e.name}/${app.name}`}>
+                {i === 0 && head}
+                <td className="py-0.5 pr-3 align-middle text-ink-700">{app.name}</td>
+                <td className="py-0.5 pr-3 align-middle"><Chip mono>{app.command}</Chip></td>
+                <td className="py-0.5 align-middle font-mono text-xs text-brand-text">localhost:{app.port}{app.path === '/' ? '' : app.path}</td>
+              </tr>
+            )),
+            ...e.sites.map((site, i) => (
+              <tr key={`${e.name}/site/${i}`}>
+                {i === 0 && e.apps.length === 0 && head}
+                <td className="py-0.5 pr-3 align-middle text-ink-700">{site.name}</td>
+                <td className="py-0.5 pr-3 align-middle text-[11px] text-ink-500">site</td>
+                <td className="py-0.5 align-middle font-mono text-xs">
+                  <a href={site.url} target="_blank" rel="noreferrer" className="text-brand-text hover:underline">{site.url}</a>
+                  {site.signIn && <span className="ml-2 font-sans text-[11px] text-ink-500">needs sign-in</span>}
+                  {app && (
+                    <button type="button" aria-label={`Open ${site.name} in the app browser`} title="Open in the app browser, where the agent looks"
+                      className="ml-2 rounded-md border border-ink-200 px-1.5 py-0.5 font-sans text-[11px] font-medium text-ink-700 hover:bg-ink-100"
+                      onClick={() => void app.openInAppBrowser(site.url)}>App browser</button>
+                  )}
+                </td>
+              </tr>
+            )),
+          ];
+        })}
       </tbody>
     </table>
   );
@@ -79,6 +117,12 @@ function FormBlock({ title, hint, children }: { title: string; hint?: string; ch
 function RepoForm({ draft, isNew, templates, catalog, onChange }: { draft: Draft; isNew: boolean; templates: SkillTemplateView[]; catalog: Skill[]; onChange: (d: Draft) => void }) {
   const p = draft.profile;
   const set = (patch: Partial<Profile>) => onChange({ ...draft, profile: { ...p, ...patch } });
+  const app = desktop();
+  const agents = useModels();
+  const jd = p.jobDefaults ?? {};
+  const agent = defaultAgent(jd);
+  const review = parseEntry(agent.provider, jd.review ?? undefined);
+  const setDefaults = (patch: NonNullable<RepoProfile['jobDefaults']>) => set({ jobDefaults: { ...jd, ...patch } });
   const envs = p.environments ?? [];
   const def = p.defaultEnvironment ?? envs[0]?.name;
   const setEnv = (i: number, patch: Partial<DraftEnvironment>) => {
@@ -87,6 +131,7 @@ function RepoForm({ draft, isNew, templates, catalog, onChange }: { draft: Draft
     set({ environments: next, ...(renamedDefault ? { defaultEnvironment: patch.name } : {}) });
   };
   const setApp = (i: number, k: number, patch: DraftApp) => setEnv(i, { apps: (envs[i]!.apps ?? []).map((a, j) => j === k ? { ...a, ...patch } : a) });
+  const setSite = (i: number, k: number, patch: DraftSite) => setEnv(i, { sites: (envs[i]!.sites ?? []).map((x, j) => j === k ? { ...x, ...patch } : x) });
   const nextPort = (apps: DraftApp[]) => (apps.at(-1)?.port ?? 2999) + 1;
   const checks = p.verify ?? [];
   const label = (e: { name: string }, i: number) => e.name || `environment ${i + 1}`;
@@ -102,28 +147,71 @@ function RepoForm({ draft, isNew, templates, catalog, onChange }: { draft: Draft
       )}
       <FormBlock title="Basics">
         <div className="grid gap-2.5 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
-          <label className="block text-xs text-ink-600">Path<input aria-label="Path" className={`${small} mt-1 font-mono`} value={p.path ?? ''} onChange={e => set({ path: e.target.value })} /></label>
+          {app ? (
+            <div className="text-xs text-ink-600">
+              <span aria-hidden>Path</span>
+              <div className="mt-1 flex gap-2">
+                <input aria-label="Path" className={`${small} min-w-0 flex-1 font-mono`} value={p.path ?? ''} onChange={e => set({ path: e.target.value })} />
+                <button type="button" className="shrink-0 rounded-md border border-ink-200 px-2.5 text-xs font-medium text-ink-700 hover:bg-ink-100"
+                  onClick={() => void app.pickFolder().then(path => { if (path) set({ path }); })}>Choose folder…</button>
+              </div>
+            </div>
+          ) : (
+            <label className="block text-xs text-ink-600">Path<input aria-label="Path" className={`${small} mt-1 font-mono`} value={p.path ?? ''} onChange={e => set({ path: e.target.value })} /></label>
+          )}
           <label className="block text-xs text-ink-600">Default branch<input aria-label="Default branch" className={`${small} mt-1 font-mono`} value={p.defaultBase ?? ''} onChange={e => set({ defaultBase: e.target.value })} /></label>
         </div>
       </FormBlock>
 
-      <FormBlock title="Environments" hint="One environment per backend the apps can talk to (UAT, Dev), with the apps that run against it: each app's start command and fixed port, for the preview and the browser check. Changed paths are the repo folders an app serves, separated by commas; a job that changes a file under one is checked on that app. The test login comes from the runner's runner.env, never from here.">
+      <FormBlock title="Defaults for new jobs" hint="New job starts from these. What is changed on New job applies to that job only.">
+        <div className="grid gap-2.5 sm:grid-cols-2">
+          <div className="text-xs text-ink-600">Agent
+            <ModelPicker label="Default agent" agents={agents} value={agent} onChange={c => { if (c) setDefaults({ agent: entryOf(c) }); }} className="mt-1 w-full" />
+          </div>
+          <div className="text-xs text-ink-600">Review agent
+            <ModelPicker label="Default review agent" agents={agents} value={review} sameAs={agent} onChange={c => setDefaults({ review: c ? entryOf(c) : undefined })} className="mt-1 w-full" />
+          </div>
+          <label className="block text-xs text-ink-600">Pipeline
+            <Select aria-label="Pipeline" size="sm" className="mt-1 w-full" value={p.defaultTemplate ?? ''} onChange={e => set({ defaultTemplate: e.target.value || undefined })}>
+              <option value="">Not set (Standard)</option>
+              {Object.keys(TEMPLATES).map(id => <option key={id} value={id}>{pipelineName(id)}</option>)}
+            </Select>
+          </label>
+          <label className="block text-xs text-ink-600">Environment
+            <Select aria-label="Environment" size="sm" className="mt-1 w-full" disabled={envs.length === 0} value={def ?? ''} onChange={e => set({ defaultEnvironment: e.target.value })}>
+              {envs.length === 0 && <option value="">None yet</option>}
+              {envs.map((e, i) => <option key={i} value={e.name}>{label(e, i)}</option>)}
+            </Select>
+          </label>
+          <label className="block text-xs text-ink-600">Skill template
+            <Select aria-label="Skill template" size="sm" className="mt-1 w-full" value={p.skillTemplate ?? DEFAULT_SKILL_TEMPLATE} onChange={e => set({ skillTemplate: e.target.value })}>
+              {templates.map(t => <option key={t.name} value={t.name}>{t.title}</option>)}
+            </Select>
+          </label>
+        </div>
+        <div className="space-y-3 rounded-lg border border-ink-200 p-3">
+          <Switch checked={jd.autopilot ?? false} onChange={v => setDefaults({ autopilot: v })} label="Autopilot" hint="Approves a ready plan and a passing review for you." />
+          <Switch checked={jd.subagents ?? false} onChange={v => setDefaults({ subagents: v })} label="Subagents"
+            hint={agent.provider === 'codex' ? CODEX_NO_SUBAGENTS : 'The agent may start helpers; they keep the same sandbox and tool rules.'} />
+        </div>
+      </FormBlock>
+
+      <FormBlock title="Environments" hint="One environment per backend the apps can talk to (UAT, Dev), with the apps that run against it: each app's start command and fixed port, for the preview and the browser check. Changed paths are the repo folders an app serves, separated by commas; a job that changes a file under one is checked on that app. Sites are where the environment already runs, so a ticket need not repeat the address: every phase is told them, may fetch the ones without sign-in, and looks at the others in your Chrome. The test login comes from the runner's runner.env, never from here.">
           {envs.map((e, i) => {
             const apps = e.apps ?? [];
+            const sites = e.sites ?? [];
+            const last = apps.length + sites.length === 1;
             return (
               <div key={i} role="group" aria-label={label(e, i)} className="space-y-2.5 rounded-lg border border-ink-200 p-3">
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
                   <input aria-label={`Name of environment ${i + 1}`} placeholder="Name, like UAT" className={`${small} min-w-0 flex-1 basis-32 sm:max-w-48`} value={e.name} onChange={ev => setEnv(i, { name: ev.target.value })} />
                   <span className="flex items-center gap-3 text-xs text-ink-600">
-                    <label className="flex items-center gap-1.5">
-                      <input type="radio" name="default-environment" aria-label={`${label(e, i)} is the default`} checked={def === e.name} onChange={() => set({ defaultEnvironment: e.name })} />default
-                    </label>
-                    <label className="flex items-center gap-1.5" title="Automatic: the browser check phase runs in a headless browser. In my Chrome: for a backend whose sign-in the headless browser cannot reach; the job waits for you to check it with Claude in your own Chrome.">
+                    <label className="flex items-center gap-1.5" title={inAppWords('Automatic: the browser check phase runs in a headless browser. In my Chrome: for a backend whose sign-in the headless browser cannot reach; the job waits for you to check it with Claude in your own Chrome.')}>
                       Browser check
                       <select aria-label={`Browser check of ${label(e, i)}`} className="h-7 rounded-md border border-ink-300 bg-white px-1.5 text-xs text-ink-900" value={e.browserCheck ?? 'automatic'}
                         onChange={ev => setEnv(i, { browserCheck: ev.target.value as 'automatic' | 'operator' })}>
                         <option value="automatic">Automatic</option>
-                        <option value="operator">In my Chrome</option>
+                        <option value="operator">{inAppWords('In my Chrome')}</option>
                       </select>
                     </label>
                     <button type="button" aria-label={`Remove ${label(e, i)}`} className="text-ink-500 hover:text-rose-700"
@@ -146,7 +234,7 @@ function RepoForm({ draft, isNew, templates, catalog, onChange }: { draft: Draft
                       <label className="col-span-3 row-start-3 block min-w-0 text-[11px] font-semibold text-ink-500 sm:col-span-1 sm:row-start-auto">OPEN AT
                         <input aria-label={`Path of ${app}`} className={`${small} mt-1 font-mono font-normal`} value={a.path ?? '/'} onChange={ev => setApp(i, k, { path: ev.target.value })} />
                       </label>
-                      <button type="button" aria-label={`Remove ${a.name || `app ${k + 1}`} from ${label(e, i)}`} disabled={apps.length === 1} title={apps.length === 1 ? 'An environment needs at least one app' : undefined}
+                      <button type="button" aria-label={`Remove ${a.name || `app ${k + 1}`} from ${label(e, i)}`} disabled={last} title={last ? 'An environment needs an app or a site' : undefined}
                         className="col-start-3 row-start-1 h-8 text-ink-500 hover:text-rose-700 disabled:opacity-40 sm:col-start-auto sm:row-start-auto"
                         onClick={() => setEnv(i, { apps: apps.filter((_, j) => j !== k) })}>✕</button>
                       <label className="col-span-full block min-w-0 text-[11px] font-semibold text-ink-500">CHANGED PATHS
@@ -155,8 +243,32 @@ function RepoForm({ draft, isNew, templates, catalog, onChange }: { draft: Draft
                     </div>
                   );
                 })}
-                <button type="button" aria-label={`Add app to ${label(e, i)}`} className="text-[13px] font-medium text-brand-text hover:underline"
-                  onClick={() => setEnv(i, { apps: [...apps, { name: '', command: '', port: nextPort(apps), path: '/', changedPaths: [] }] })}>+ Add app</button>
+                {sites.map((x, k) => {
+                  const site = `${label(e, i)} ${x.name || `site ${k + 1}`}`;
+                  return (
+                    <div key={`site-${k}`} className="grid grid-cols-[minmax(0,1fr)_1.5rem] items-end gap-2 border-t border-ink-200 pt-2.5 sm:grid-cols-[6.5rem_minmax(0,1fr)_auto_1.5rem]">
+                      <label className="block min-w-0 text-[11px] font-semibold text-ink-500">SITE
+                        <input aria-label={`Name of site ${k + 1} of ${label(e, i)}`} placeholder="Admin" className={`${small} mt-1 font-normal`} value={x.name ?? ''} onChange={ev => setSite(i, k, { name: ev.target.value })} />
+                      </label>
+                      <label className="col-span-2 row-start-2 block min-w-0 text-[11px] font-semibold text-ink-500 sm:col-span-1 sm:row-start-auto">ADDRESS
+                        <input aria-label={`Address of ${site}`} placeholder="https://uat-admin.example.com" className={`${small} mt-1 font-mono font-normal`} value={x.url ?? ''} onChange={ev => setSite(i, k, { url: ev.target.value })} />
+                      </label>
+                      <label className="col-span-2 row-start-3 flex h-8 items-center gap-1.5 text-xs text-ink-600 sm:col-span-1 sm:row-start-auto" title="A site that needs sign-in is looked at in your Chrome; one that does not, the job's commands may fetch.">
+                        <input type="checkbox" aria-label={`${site} needs sign-in`} checked={x.signIn ?? false} onChange={ev => setSite(i, k, { signIn: ev.target.checked })} />
+                        Needs sign-in
+                      </label>
+                      <button type="button" aria-label={`Remove ${x.name || `site ${k + 1}`} from ${label(e, i)}`} disabled={last} title={last ? 'An environment needs an app or a site' : undefined}
+                        className="col-start-2 row-start-1 h-8 text-ink-500 hover:text-rose-700 disabled:opacity-40 sm:col-start-auto sm:row-start-auto"
+                        onClick={() => setEnv(i, { sites: sites.filter((_, j) => j !== k) })}>✕</button>
+                    </div>
+                  );
+                })}
+                <div className="flex gap-4">
+                  <button type="button" aria-label={`Add app to ${label(e, i)}`} className="text-[13px] font-medium text-brand-text hover:underline"
+                    onClick={() => setEnv(i, { apps: [...apps, { name: '', command: '', port: nextPort(apps), path: '/', changedPaths: [] }] })}>+ Add app</button>
+                  <button type="button" aria-label={`Add site to ${label(e, i)}`} className="text-[13px] font-medium text-brand-text hover:underline"
+                    onClick={() => setEnv(i, { sites: [...sites, { name: '', url: '', signIn: false }] })}>+ Add site</button>
+                </div>
               </div>
             );
           })}
@@ -164,18 +276,12 @@ function RepoForm({ draft, isNew, templates, catalog, onChange }: { draft: Draft
             onClick={() => set({ environments: [...envs, { name: '', apps: [{ name: 'app', command: '', port: 3000, path: '/', changedPaths: [] }] }] })}>+ Add environment</button>
         </FormBlock>
 
-      <FormBlock title="Pipeline and browser check" hint="The pipeline New job picks for this repo, and what happens when the browser check finds a failed criterion.">
+      <FormBlock title="Browser check" hint="What happens when the browser check finds a failed criterion.">
         {(() => {
           const b = { ...BROWSER_CHECK_DEFAULTS, ...p.browserCheck };
           const setCheck = (patch: Partial<RepoProfile['browserCheck']>) => set({ browserCheck: { ...b, ...patch } });
           return (
             <div className="grid gap-2.5 sm:grid-cols-2">
-              <label className="block text-xs text-ink-600">Default pipeline
-                <Select aria-label="Default pipeline" size="sm" className="mt-1 w-full" value={p.defaultTemplate ?? ''} onChange={e => set({ defaultTemplate: e.target.value || undefined })}>
-                  <option value="">Not set (Standard)</option>
-                  {Object.keys(TEMPLATES).map(id => <option key={id} value={id}>{pipelineName(id)}</option>)}
-                </Select>
-              </label>
               <label className="block text-xs text-ink-600">Browser
                 <Select aria-label="Browser" size="sm" className="mt-1 w-full" value={b.tool} onChange={e => setCheck({ tool: e.target.value as RepoProfile['browserCheck']['tool'] })}>
                   <option value="playwright">Playwright</option>
@@ -220,11 +326,6 @@ function RepoForm({ draft, isNew, templates, catalog, onChange }: { draft: Draft
 
       <FormBlock title="Skills and instructions">
         <div className="grid gap-2.5 sm:grid-cols-2">
-          <label className="block text-xs text-ink-600">Skill template
-            <Select aria-label="Skill template" size="sm" className="mt-1 w-full" value={p.skillTemplate ?? DEFAULT_SKILL_TEMPLATE} onChange={e => set({ skillTemplate: e.target.value })}>
-              {templates.map(t => <option key={t.name} value={t.name}>{t.title}</option>)}
-            </Select>
-          </label>
           <label className="block text-xs text-ink-600">Instruction files
             <input aria-label="Instruction files" className={`${small} mt-1 font-mono`} value={(p.instructionFiles ?? ['CLAUDE.md', 'AGENTS.md']).join(', ')}
               onChange={e => set({ instructionFiles: e.target.value.split(',').map(x => x.trim()).filter(Boolean) })} />
@@ -290,6 +391,7 @@ function SkillTicks({ template, catalog, switches, onChange }: { template?: Skil
 }
 
 export function ReposPage() {
+  const agents = useModels();
   const [repos, setRepos] = useState<Repo[]>([]);
   const [templates, setTemplates] = useState<SkillTemplateView[]>([]);
   const [catalog, setCatalog] = useState<Skill[]>([]);
@@ -376,6 +478,7 @@ export function ReposPage() {
                 <dt className="text-ink-500">Environments</dt>
                 <dd className="min-w-0 overflow-x-auto"><EnvironmentsTable profile={r.profile} /></dd>
                 {domains && <><dt className="text-ink-500">Access</dt><dd className="min-w-0"><Access repo={r} shared={domains.shared.map(d => d.host)} /></dd></>}
+                <dt className="text-ink-500">New jobs</dt><dd className="text-ink-900">{jobDefaultsText(agents, r.profile.jobDefaults)}</dd>
                 <dt className="text-ink-500">Pipeline</dt><dd className="text-ink-900">{r.profile.defaultTemplate ? pipelineName(r.profile.defaultTemplate) : 'Standard (not set)'}</dd>
                 <dt className="text-ink-500">Browser check</dt><dd className="text-ink-900">{browserCheckText(r.profile.browserCheck)}</dd>
                 <dt className="text-ink-500">Skill template</dt><dd className="text-ink-900">{templateTitle(r.profile.skillTemplate)}</dd>

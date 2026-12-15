@@ -30,6 +30,10 @@ A job created with a pull request approval ends with `pr_gate` after `push`.
 implementation to act on, so review runs again. A phase that fails the same way twice in a row, or uses up its
 attempts, waits for you instead.
 
+A phase the agent account's usage limit stopped (`usage_limit`) is not run again: the job waits for you at once, and
+the job page shows the agent's own line, which names the limit and when it resets. Press Retry after that. This
+holds for Claude; a Codex limit still counts as an error.
+
 ## What holds in every phase, whatever the prompt or a skill says
 
 - **Only the runner commits and pushes.** `git commit`, `push`, `remote` and `config` are refused in agent

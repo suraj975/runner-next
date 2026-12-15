@@ -107,8 +107,8 @@ describe('Composer attachments', () => {
 
   it('refuses a file of another kind, a file too big and a seventh file, saying why', () => {
     render(<Composer {...props} onSend={vi.fn(async () => {})} upload={vi.fn(async () => 'u')} />);
-    pick([new File(['%PDF'], 'spec.pdf', { type: 'application/pdf' })]);
-    expect(screen.getByRole('alert').textContent).toMatch(/spec.pdf: attach images/);
+    pick([new File(['PK'], 'data.zip', { type: 'application/zip' })]);
+    expect(screen.getByRole('alert').textContent).toMatch(/data.zip: attach images/);
     pick([png('huge.png', 9 * 1024 * 1024)]);
     expect(screen.getByRole('alert').textContent).toMatch(/huge.png is larger than 8 MB/);
     pick(Array.from({ length: 7 }, (_, i) => md(`n${i}.md`)));

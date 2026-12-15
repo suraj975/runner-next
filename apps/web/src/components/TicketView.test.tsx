@@ -43,6 +43,21 @@ describe('TicketView', () => {
     ]);
   });
 
+  it('shows the parent\'s acceptance criteria and the linked tickets; a job from before they were read shows neither', () => {
+    const c = JSON.parse(context);
+    render(<TicketView text={null} downloads={{ downloaded: [], failed: [] }} context={JSON.stringify({ ...c,
+      parent: { ...c.parent, acceptanceCriteria: 'Only matching rows show' },
+      links: [{ key: 'ABC-9', relation: 'relates to', summary: 'Export every column', type: 'Story', status: 'In Progress' }] })} />);
+    const parent = screen.getByRole('region', { name: 'Parent ABC-1' });
+    expect(within(parent).getByText('Acceptance criteria')).toBeTruthy();
+    expect(within(parent).getByText('Only matching rows show')).toBeTruthy();
+    expect(within(screen.getByRole('region', { name: 'Linked tickets' })).getByRole('listitem').textContent).toBe('ABC-9 · relates to · Story · In Progress: Export every column');
+    cleanup();
+    render(<TicketView context={context} text={null} downloads={{ downloaded: [], failed: [] }} />);
+    expect(within(screen.getByRole('region', { name: 'Parent ABC-1' })).queryByText('Acceptance criteria')).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Linked tickets' })).toBeNull();
+  });
+
   it('a kept file the runner failed to download says so with the reason; before the runner reports, it is not downloaded yet', () => {
     const files = () => within(screen.getByRole('region', { name: 'Attachments' })).getAllByRole('listitem')[0]!.textContent;
     render(<TicketView context={context} text={null} downloads={{ downloaded: [], failed: [{ id: '1', reason: 'attachment 1: 502' }] }} />);
@@ -51,6 +66,19 @@ describe('TicketView', () => {
     cleanup();
     render(<TicketView context={context} text={null} downloads={null} />);
     expect(files()).toMatch(/a\.png.*Not downloaded yet/);
+  });
+
+  it('a PDF or Word file says whether its text was read', () => {
+    const docs = { ...JSON.parse(context), attachments: [
+      { id: '5', ticket: 'ABC-2', source: 'ticket', filename: 'contract.pdf', mimeType: 'application/pdf', size: 10, kind: 'document', name: 'contract.pdf', skipped: null },
+      { id: '6', ticket: 'ABC-2', source: 'ticket', filename: 'scan.pdf', mimeType: 'application/pdf', size: 10, kind: 'document', name: 'scan.pdf', skipped: null },
+    ] };
+    render(<TicketView context={JSON.stringify(docs)} text={null} downloads={{ downloaded: ['5', '6'], failed: [], noText: ['6'] }} />);
+    const files = within(screen.getByRole('region', { name: 'Attachments' })).getAllByRole('listitem').map(li => li.textContent);
+    expect(files).toEqual([
+      expect.stringMatching(/contract\.pdf.*Downloaded · text read/),
+      expect.stringMatching(/scan\.pdf.*Downloaded · no text in it \(a scan\?\)/),
+    ]);
   });
 
   it('names the sub-tasks past the cap that were not read', () => {

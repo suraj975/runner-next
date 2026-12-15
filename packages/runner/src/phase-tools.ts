@@ -20,7 +20,14 @@ export interface PhaseToolSink {
   /** Offers the operator Send to fix with this line under the chat reply; the text says what came of it (plan 46). */
   offerFix?(change: string, kind: 'fix' | 'plan'): Promise<string>;
   requestDomain?(host: string, why: string): Promise<'allowed' | 'refused' | 'already' | 'in_reply'>;
+  /** Asks the operator's Chrome to look at a page and waits for what it saw (plan 52). */
+  askBrowser?(url: string, question: string): Promise<string>;
 }
+
+export const AskBrowserSchema = z.object({
+  url: z.string().url().max(2000).describe('The page to open, with its full address'),
+  question: z.string().trim().min(1).max(1000).describe('What to look for on it, as one clear question'),
+}).strict();
 
 export const OfferFixSchema = z.object({
   change: z.string().trim().min(1).max(300).describe('One line: what to change, as you and the operator agreed it'),
@@ -62,6 +69,14 @@ export const ImplementationReportSchema = z.object({
   }).strict()).default([]),
   /** One answer per operator comment the job was sent back with. */
   operatorComments: z.array(CommentAnswerSchema).default([]),
+  /** The tests added or changed and the commands run; why none, when none was added (plan 49). */
+  tests: z.object({
+    added: z.array(z.string().min(1)),
+    ran: z.array(z.string().min(1)),
+    noneAddedBecause: z.string().min(1).optional(),
+  }).strict().refine(t => t.added.length > 0 || t.noneAddedBecause, { message: 'no test added or changed: say why in noneAddedBecause', path: ['noneAddedBecause'] }),
+  /** Skill instructions the agent did not follow, and why. */
+  setAside: z.array(z.object({ skill: z.string().min(1), why: z.string().min(1) }).strict()).default([]),
 }).strict();
 
 export const ReviewSchema = z.object({
@@ -211,6 +226,20 @@ export function buildPhaseTools(phase: PhaseDef, sink: PhaseToolSink): { tools: 
         if (decision === 'in_reply') return { ok: true, text: `Name ${host} and why you need it in your reply. The operator can allow it in Settings and ask you again.` };
         if (decision === 'refused') return { ok: true, text: `${host} is not allowed. Go on without it, and say in what you submit what you could not do because of it.` };
         return { ok: true, text: `${host} is allowed. The runner starts your session again so your commands can reach it: end your turn now, without running anything else.` };
+      },
+    });
+  }
+  const askBrowser = sink.askBrowser?.bind(sink);
+  if (askBrowser) {
+    tools.push({
+      name: 'ask_browser',
+      description: 'Ask the operator\'s Chrome to open a page and answer a question about what it shows: a page that needs sign-in, an app that renders in the browser, '
+        + 'or how something looks. A separate session looks without changing anything and answers in a few sentences. Blocks until it answers, up to 10 minutes; at most 5 per phase.',
+      schema: AskBrowserSchema,
+      async handler(input) {
+        const parsed = AskBrowserSchema.safeParse(input);
+        if (!parsed.success) return { ok: false, text: `Invalid input, correct it and call ask_browser again:\n${issues(parsed.error)}` };
+        return { ok: true, text: await askBrowser(parsed.data.url, parsed.data.question) };
       },
     });
   }

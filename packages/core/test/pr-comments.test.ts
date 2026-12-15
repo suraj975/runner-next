@@ -107,6 +107,6 @@ describe('the board and the bell', () => {
   });
 });
 
-it('the reducer version is 15, so stored jobs gain the review-comment fields', () => {
-  expect(REDUCER_VERSION).toBe(15);
+it('the reducer version is 16, so stored jobs gain the Chrome questions (plan 52)', () => {
+  expect(REDUCER_VERSION).toBe(16);
 });

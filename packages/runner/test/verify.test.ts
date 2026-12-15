@@ -3,7 +3,7 @@ import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { RepoProfileSchema } from '@runner-next/core';
 import { run } from '../src/exec.js';
-import { runVerification, fingerprint, trustedInputs, verifiedCommitDrift, type VerificationResult } from '../src/verify.js';
+import { runVerification, fingerprint, trustedInputs, verifiedCommitDrift, checkItem, verificationSummary, type CheckStep, type VerificationResult } from '../src/verify.js';
 import { dirLink, sh, tempRepo, tempDir } from './gitutil.js';
 
 function setup(verify: Array<{ name: string; command: string }>, setupCmds: string[] = [], over: Record<string, unknown> = {}) {
@@ -244,5 +244,58 @@ describe('setup never changes the job', () => {
     expect(sh(repo, 'diff', '--name-only', base, result.headCommit)).toBe('src/b.txt');
     expect(sh(repo, 'show', `${result.headCommit}:.claude/source.yaml`)).toBe('synced_at: old');
     expect(result.checks.find(c => c.name === 'setup_restored')).toMatchObject({ exitCode: 0, outputTail: expect.stringContaining('.claude/source.yaml') });
+  });
+});
+
+describe('verification in the chat (plan 54)', () => {
+  it('tells of each command as it starts and ends, setup included, and stops at the one that fails', async () => {
+    const repo = tempRepo();
+    const base = sh(repo, 'rev-parse', 'HEAD');
+    const profile = RepoProfileSchema.parse({ path: repo, setup: ['echo installed'], verify: [{ name: 'lint', command: 'echo clean' }, { name: 'test', command: 'echo "1 failed"; exit 3' }, { name: 'build', command: 'echo built' }] });
+    writeFileSync(join(repo, 'src/b.txt'), 'b\n');
+    const steps: CheckStep[] = [];
+    const { result } = await runVerification({ run, onStep: async s => { steps.push(s); } }, { worktree: repo, jobDir: tempDir('rn-job-'), baseCommit: base, profile, ticketKey: 'ABC-1', lastSetup: null });
+    expect(result.status).toBe('fail');
+    expect(steps.map(s => s.at === 'start' ? `start ${s.name}: ${s.command}` : `end ${s.ok ? 'ok' : `exit ${s.exitCode}`}`)).toEqual([
+      'start setup: echo installed', 'end ok', 'start lint: echo clean', 'end ok', 'start test: echo "1 failed"; exit 3', 'end exit 3',
+    ]);
+    const ids = steps.map(s => s.id);
+    expect([ids[0], ids[2], ids[4]]).toEqual([ids[1], ids[3], ids[5]]);
+    expect(new Set(ids).size).toBe(3);
+  });
+
+  it('tells of nothing when there is nothing to verify', async () => {
+    const { repo, base, profile } = setup([{ name: 't', command: 'true' }]);
+    const steps: CheckStep[] = [];
+    const { result } = await runVerification({ run, onStep: async s => { steps.push(s); } }, { worktree: repo, jobDir: tempDir('rn-job-'), baseCommit: base, profile, ticketKey: 'ABC-1', lastSetup: null });
+    expect(result.failure).toBe('no_changes');
+    expect(steps).toEqual([]);
+  });
+
+  it('a step is the chat\'s tool call when it starts and that call\'s result when it ends', () => {
+    expect(checkItem({ at: 'start', id: 'c1', name: 'lint', command: 'pnpm lint' }))
+      .toEqual({ kind: 'tool_use', payload: { id: 'c1', name: 'runner_check', input: { name: 'lint', command: 'pnpm lint' } } });
+    expect(checkItem({ at: 'end', id: 'c1', ok: false, exitCode: 2, durationMs: 1200, timedOut: false }))
+      .toEqual({ kind: 'tool_result', payload: { id: 'c1', ok: false, exitCode: 2, durationMs: 1200, timedOut: false } });
+  });
+
+  it('closes with one sentence: the commit on a pass, the failed check and its last 20 lines on a failure', () => {
+    const pass: VerificationResult = { status: 'pass', headCommit: 'abc1234def5678', changedFiles: ['a'], trustedInputs: [], failure: null, checks: [{ name: 'lint', exitCode: 0, durationMs: 5, timedOut: false, outputTail: 'ok' }] };
+    expect(verificationSummary(pass)).toBe('The checks passed on commit `abc1234`.');
+    const lines = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`).join('\n');
+    const failed = verificationSummary({ ...failing('test', lines) });
+    expect(failed).toContain('`test` failed (exit 1). Its last lines:');
+    expect(failed).toContain('line 11\n');
+    expect(failed).not.toContain('line 10\n');
+    expect(failed).toContain('line 30\n```');
+    expect(failed).toContain('The full output is on the Evidence tab.');
+    const slow = { ...failing('e2e', 'still going') };
+    slow.checks[1] = { ...slow.checks[1]!, timedOut: true };
+    expect(verificationSummary(slow)).toContain('`e2e` timed out. Its last lines:');
+    expect(verificationSummary({ status: 'fail', headCommit: 'h', changedFiles: [], trustedInputs: [], checks: [], failure: 'no_changes' }))
+      .toBe('Nothing to check: the work changed no files.');
+    expect(verificationSummary({ status: 'fail', headCommit: 'h', changedFiles: ['.env'], trustedInputs: [], failure: 'forbidden_paths',
+      checks: [{ name: 'forbidden_paths', exitCode: 1, durationMs: 0, timedOut: false, outputTail: '.env\nsecrets/key.pem' }] }))
+      .toBe('No check ran: the work changed files this project does not allow.\n\n```\n.env\nsecrets/key.pem\n```');
   });
 });

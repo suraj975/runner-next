@@ -12,8 +12,8 @@ globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
 const app = (name: string, port: number, changedPaths: string[] = []) => ({ name, command: `pnpm ${name}:uat`, port, path: '/', startTimeoutSeconds: 120, changedPaths });
-const one: Environment = { name: 'UAT', apps: [app('admin', 5055)], browserCheck: 'automatic' };
-const three: Environment = { name: 'Dev', apps: [app('admin', 5055, ['apps/admin-portal/']), app('portal', 5056, ['apps/customer-portal/']), app('gov', 5054, ['apps/gov-portal/'])], browserCheck: 'automatic' };
+const one: Environment = { name: 'UAT', apps: [app('admin', 5055)], sites: [], browserCheck: 'automatic' };
+const three: Environment = { name: 'Dev', apps: [app('admin', 5055, ['apps/admin-portal/']), app('portal', 5056, ['apps/customer-portal/']), app('gov', 5054, ['apps/gov-portal/'])], sites: [], browserCheck: 'automatic' };
 const ready = (port: number): Preview => ({ status: 'ready', url: `http://localhost:${port}/`, detail: null });
 const starting: Preview = { status: 'starting', url: null, detail: null };
 const failed = (detail: string, holder?: Preview['holder']): Preview => ({ status: 'failed', url: null, detail, ...(holder ? { holder } : {}) });
@@ -105,6 +105,25 @@ describe('AppsBar', () => {
       expect(sent).toEqual([{ type: 'attach', purpose: 'ui_check' }]);
       expect(button('Stop')).toBeTruthy();
       noButton('Just run');
+    });
+
+    it('in the desktop app a running app also opens in the app browser; in a web browser there is no such button (plan 53)', async () => {
+      const first = bar({ previews: { admin: ready(5055) } });
+      noButton('Open admin in the app browser');
+      first.unmount();
+      const openInAppBrowser = vi.fn(async () => true);
+      (window as unknown as { runnerDesktop?: unknown }).runnerDesktop = { openInAppBrowser, pickFolder: vi.fn(), setWaiting: vi.fn(), show: vi.fn() };
+      try {
+        bar({ previews: { admin: ready(5055) } });
+        expect(within(chip('admin')).getByRole('link').getAttribute('href')).toBe('http://localhost:5055/');
+        fireEvent.click(within(chip('admin')).getByRole('button', { name: 'Open admin in the app browser' }));
+        expect(openInAppBrowser).toHaveBeenCalledWith('http://localhost:5055/');
+        // The check runs in the app browser there, so the button says so.
+        expect(button('Check in the app browser')).toBeTruthy();
+        noButton('Check in Chrome');
+      } finally {
+        delete (window as unknown as { runnerDesktop?: unknown }).runnerDesktop;
+      }
     });
 
     it('failed: a red chip with a short reason, and the run buttons again', () => {

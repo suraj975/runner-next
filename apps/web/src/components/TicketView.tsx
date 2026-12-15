@@ -8,7 +8,9 @@ interface Context {
   /** Absent for a task not in Jira, whose context holds only the files the operator added on New job. */
   key?: string; url: string; summary: string; type: string; status: string; priority: string;
   description: string; acceptanceCriteria: string; comments: Comment[];
-  parent: { key: string; summary: string; type: string; description: string; comments: Comment[] } | null;
+  /** `acceptanceCriteria` and `links`: absent in a context fetched before they were read. */
+  parent: { key: string; summary: string; type: string; description: string; acceptanceCriteria?: string; comments: Comment[] } | null;
+  links?: Array<{ key: string; relation: string; summary: string; type: string; status: string }>;
   children: Child[];
   /** Absent in a context fetched before the cap was reported. */
   moreChildren?: Array<{ key: string; summary: string }>;
@@ -38,12 +40,15 @@ function Text({ title, text }: { title: string; text: string }) {
 }
 
 /** What the runner reported about the planned downloads: attachment ids downloaded, and those that failed with why. */
-export interface Downloads { downloaded: string[]; failed: Array<{ id: string; reason: string }> }
+export interface Downloads { downloaded: string[]; failed: Array<{ id: string; reason: string }>; noText?: string[] }
 
-function DownloadStatus({ id, downloads }: { id: string; downloads: Downloads | null }) {
+function DownloadStatus({ id, document, downloads }: { id: string; document: boolean; downloads: Downloads | null }) {
   const failed = downloads?.failed.find(f => f.id === id);
   if (failed) return <span className="rounded-full bg-rose-50 px-2 py-px text-rose-700">Failed to download: {failed.reason}</span>;
-  if (downloads?.downloaded.includes(id)) return <span className="rounded-full bg-emerald-50 px-2 py-px text-emerald-700">Downloaded</span>;
+  if (downloads?.downloaded.includes(id) && document && downloads.noText?.includes(id)) {
+    return <span className="rounded-full bg-amber-50 px-2 py-px text-amber-800">Downloaded · no text in it (a scan?)</span>;
+  }
+  if (downloads?.downloaded.includes(id)) return <span className="rounded-full bg-emerald-50 px-2 py-px text-emerald-700">Downloaded{document ? ' · text read' : ''}</span>;
   return <span className="rounded-full bg-ink-100 px-2 py-px text-ink-600">Not downloaded yet</span>;
 }
 
@@ -61,7 +66,7 @@ function Attachments({ attachments, downloads }: { attachments: PlannedAttachmen
               : <span className="text-ink-500">from {attachmentOrigin(a)}</span>}
             {a.skipped
               ? <span className="rounded-full bg-ink-100 px-2 py-px text-ink-600">Skipped: {SKIP_REASONS[a.skipped]}</span>
-              : <DownloadStatus id={a.id} downloads={downloads} />}
+              : <DownloadStatus id={a.id} document={a.kind === 'document'} downloads={downloads} />}
           </li>
         ))}
       </ul>
@@ -95,7 +100,15 @@ export function TicketView({ context, text, downloads = null }: { context: strin
         <Section title={`Parent ${t.parent.key}`}>
           <p className="mb-1 text-sm font-medium text-ink-900">{t.parent.summary} <span className="font-normal text-ink-500">· {t.parent.type}</span></p>
           {t.parent.description.trim() && <div className="text-sm text-ink-700"><Markdown text={t.parent.description} /></div>}
+          {t.parent.acceptanceCriteria?.trim() && <div className="mt-3 text-sm"><p className="text-xs font-medium text-ink-500">Acceptance criteria</p><Markdown text={t.parent.acceptanceCriteria} /></div>}
           {t.parent.comments.length > 0 && <div className="mt-3"><Comments comments={t.parent.comments} /></div>}
+        </Section>
+      )}
+      {t.links && t.links.length > 0 && (
+        <Section title="Linked tickets">
+          <ul className="space-y-1 text-sm text-ink-700">
+            {t.links.map(l => <li key={`${l.key}-${l.relation}`}><span className="font-medium text-ink-900">{l.key}</span>{[l.relation, l.type, l.status].filter(Boolean).map(x => ` · ${x}`).join('')}: {l.summary}</li>)}
+          </ul>
         </Section>
       )}
       {t.children.map(c => (

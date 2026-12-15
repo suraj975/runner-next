@@ -1,5 +1,6 @@
 // `npm run open` (plan 41): signs this machine's browser in to the running Runner Next and opens the board, with a
 // one-time code from the control plane's own CLI. Being able to run this here is the proof; no route is added.
+// `--print` writes the link as the last line instead of opening it: the desktop app opens it in its own window (plan 53).
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
@@ -25,6 +26,10 @@ try {
   fail(`could not make a sign-in code with ${config}: ${lines.find(l => /error|ENOENT|EACCES/i.test(l)) ?? lines[0]}`);
 }
 const link = signInLink(`http://127.0.0.1:${WEB_PORT}`, code);
+if (process.argv.includes('--print')) {
+  process.stdout.write(link + '\n');
+  process.exit(0);
+}
 const opener = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'explorer' : 'xdg-open';
 spawn(opener, [link], { stdio: 'ignore', detached: true })
   .on('error', () => say(`open this link to sign in (it works once, for ten minutes): ${link}`))

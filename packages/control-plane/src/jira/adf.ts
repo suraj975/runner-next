@@ -15,7 +15,8 @@ let nameOf: (filename: string) => string = f => f;
 
 function media(n: Node): string {
   const filename = String(n.attrs?.alt ?? n.attrs?.__fileName ?? '');
-  if (!filename) return '[image]';
+  // Jira names no file here, and it need not be a picture: the Attachments list has it.
+  if (!filename) return '[attached file]';
   return `[${attachmentKind(filename, '') === 'image' ? 'image' : 'file'}: ${nameOf(filename)}]`;
 }
 

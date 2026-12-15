@@ -91,6 +91,13 @@ describe('reduce', () => {
     expect(replay([...before, ...failed(1), ev({ type: 'phase.started', phaseId: 'ui_check', attemptNo: 2 }, { phaseRunId: 'p2' }), ev({ type: 'phase.failed', phaseId: 'ui_check', reason: 'no_output' }, { phaseRunId: 'p2' })]).reasonDetail).toBeNull();
   });
 
+  it('a phase the account\'s usage limit stopped waits for the operator at once, with the agent\'s line', () => {
+    const line = "You've hit your individual spend limit · your 5-hour limit resets 4:40pm";
+    const s = replay([...upTo(7), ev({ type: 'phase.failed', phaseId: 'implementation', reason: 'usage_limit', detail: line }, { phaseRunId: 'pr2' })]);
+    expect(s).toMatchObject({ status: 'needs_input', reason: 'usage_limit', reasonDetail: line, phase: 'implementation' });
+    expect(s.attempts.implementation).toBe(1);
+  });
+
   it('a stalled phase goes to needs_input instead of retrying', () => {
     const s = replay([...upTo(7), ev({ type: 'phase.failed', phaseId: 'implementation', reason: 'stalled' }, { phaseRunId: 'pr2' })]);
     expect(s).toMatchObject({ status: 'needs_input', reason: 'stalled', phase: 'implementation' });

@@ -54,7 +54,7 @@ export function lessonsForPhase(lessons: KeptLesson[], phaseId: string, feedback
 }
 
 /** Failures caused by the agent's provider, the operator or the review's own verdict say nothing to keep about the repo. */
-const NOT_ABOUT_THE_REPO = new Set(['provider_error', 'provider_unavailable', 'stalled', 'missing_output', 'mcp_env_missing', 'changes_requested', 'ui_check_by_operator']);
+const NOT_ABOUT_THE_REPO = new Set(['provider_error', 'provider_unavailable', 'stalled', 'missing_output', 'mcp_env_missing', 'changes_requested', 'ui_check_by_operator', 'usage_limit']);
 
 /** The proposal for a failure seen twice, in plain words for the operator to rewrite; null for a failure not worth one. */
 export function repeatedFailureLesson(f: { phaseId: string; reason: string; fingerprint?: string | undefined; detail?: string | undefined }): string | null {

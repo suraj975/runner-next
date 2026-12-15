@@ -3,6 +3,8 @@ import type { FixComment, MessageAttachment } from '@runner-next/core';
 import { api, fileObjectUrl, uploadObjectUrl, type ActivityItem, type StoredEvent } from '../lib/api';
 import { ImageThumb } from './ImageThumb';
 import { BrowserCheckCard, type LoadArtifact, type LoadFile } from './BrowserCheckCard';
+import { BrowserQuestionCard } from './BrowserQuestionCard';
+import type { BrowserQuestion } from '@runner-next/core';
 import { formatSize } from './Attachments';
 import { buildTranscript, category, describeCall, stepLabel, summarize, type Block, type BrowserCheckRef, type Category, type Stop, type ToolCall, type ToolGroup } from '../lib/transcript';
 import { LinkedText, Markdown } from './Markdown';
@@ -51,6 +53,7 @@ export function browserChecks(events: StoredEvent[]): BrowserCheckRef[] {
 }
 
 const NO_CHECKS: BrowserCheckRef[] = [];
+const NO_QUESTIONS: BrowserQuestion[] = [];
 const loadArtifactContent: LoadArtifact = id => api.artifact(id).then(a => a.content);
 
 const time = (at: string) => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -97,7 +100,11 @@ function Spinner() {
   return <span aria-label="running" className="inline-block size-3 shrink-0 animate-spin rounded-full border-[1.5px] border-ink-300 border-t-blue-500" />;
 }
 
-const shortPath = (p: string) => p.split('/').slice(-3).join('/');
+/** A path inside the job's worktree is named from the repo root; any other keeps its last three parts. */
+const shortPath = (p: string) => {
+  const inRepo = p.indexOf('/worktree/');
+  return inRepo >= 0 ? p.slice(inRepo + '/worktree/'.length) : p.split('/').slice(-3).join('/');
+};
 
 function CallRow({ call }: { call: ToolCall }) {
   const [open, setOpen] = useState(false);
@@ -140,6 +147,11 @@ function ToolGroupRow({ group }: { group: ToolGroup }) {
 const isAsk = (name: string) => name === 'ask_operator' || name.endsWith('__ask_operator');
 
 /** A phase tool that never got a result because the job or its phase ended: no spinner, and for a question, the question. */
+function took(ms: number): string {
+  const s = Math.max(0, Math.round(ms / 1000));
+  return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
+}
+
 function StoppedStep({ call, stop }: { call: ToolCall; stop: Stop }) {
   const ask = isAsk(call.name);
   const why = !ask ? 'stopped' : stop === 'cancelled' ? 'not answered: the job was cancelled' : 'not answered: the phase stopped';
@@ -245,8 +257,12 @@ function FixOfferChip({ change, kind, offer }: { change: string; kind: 'fix' | '
   );
 }
 
-function BlockView({ block, offer, loadUpload, loadArtifact, loadFile }: { block: Block; offer: FixOffer | null; loadUpload: LoadUpload; loadArtifact: LoadArtifact; loadFile: LoadFile }) {
+function BlockView({ block, offer, questions, loadUpload, loadArtifact, loadFile }: { block: Block; offer: FixOffer | null; questions: BrowserQuestion[]; loadUpload: LoadUpload; loadArtifact: LoadArtifact; loadFile: LoadFile }) {
   switch (block.kind) {
+    case 'browser_question': {
+      const found = questions.filter(q => q.phaseRunId === block.phaseRunId && q.url === block.url && q.question === block.question)[block.nth] ?? null;
+      return <BrowserQuestionCard url={block.url} question={block.question} found={found} over={block.over} loadArtifact={loadArtifact} loadFile={loadFile} />;
+    }
     case 'fix_offer':
       return offer ? <FixOfferChip change={block.change} kind={block.offer} offer={offer} /> : null;
     case 'browser_check':
@@ -294,6 +310,19 @@ function BlockView({ block, offer, loadUpload, loadArtifact, loadFile }: { block
         </p>
       );
     }
+    case 'check': {
+      const time = block.durationMs === null ? '' : ` · ${took(block.durationMs)}`;
+      const [tone, icon, label] = block.ok === null
+        ? block.stopped ? ['text-ink-500', <Icon d="M6 12h12" />, `${block.name} · stopped`] as const : ['text-ink-700', <Spinner />, `Running ${block.name}`] as const
+        : block.ok ? ['text-emerald-700', <Icon d="M5 12l5 5 9-10" />, `${block.name} passed${time}`] as const
+          : ['text-rose-700', <Icon d="M6 6l12 12M18 6L6 18" />, `${block.name} ${block.timedOut ? 'timed out' : `failed · exit ${block.exitCode ?? 1}`}${time}`] as const;
+      return (
+        <p className={`flex min-w-0 items-center gap-2 text-[13px] font-medium ${tone}`}>
+          {icon}<span className="shrink-0">{label}</span>
+          <code className="min-w-0 truncate font-mono text-xs font-normal text-ink-500" title={block.command}>{block.command}</code>
+        </p>
+      );
+    }
     case 'files':
       return (
         <p className="flex flex-wrap items-center gap-1.5 text-xs text-ink-500">
@@ -309,11 +338,13 @@ function BlockView({ block, offer, loadUpload, loadArtifact, loadFile }: { block
  * The live transcript, read like the Claude Code and Codex apps: the agent's prose, the operator's messages as cards, and
  * each run of tool calls folded into one quiet line. It scrolls on its own and follows new output unless the reader scrolled up.
  */
-export function ActivityStream({ items, messages = [], checks = NO_CHECKS, phaseLabel, stoppedBy, work = null, fixOffer = null, className = 'max-h-[32rem]', loadUpload = uploadObjectUrl,
+export function ActivityStream({ items, messages = [], checks = NO_CHECKS, questions = NO_QUESTIONS, phaseLabel, stoppedBy, work = null, fixOffer = null, className = 'max-h-[32rem]', loadUpload = uploadObjectUrl,
   loadArtifact = loadArtifactContent, loadFile = fileObjectUrl }: {
   items: ActivityItem[]; messages?: OperatorMessage[]; phaseLabel?: (phaseRunId: string) => string;
   /** Browser checks, each shown as a card where it happened (see browserChecks). */
   checks?: BrowserCheckRef[];
+  /** The job's questions to the operator's Chrome, matched to the agent's `ask_browser` calls (plan 52). */
+  questions?: BrowserQuestion[];
   /** Fetches an operator's file with the token, as an object URL. */
   loadUpload?: LoadUpload;
   /** Fetch a browser check's content and its screenshots, with the token. */
@@ -366,7 +397,7 @@ export function ActivityStream({ items, messages = [], checks = NO_CHECKS, phase
       <div className="mx-auto max-w-[800px]">
         {blocks.length === 0
           ? <p className="py-10 text-center text-sm text-ink-500">No agent activity yet.</p>
-          : <div className="space-y-3.5 py-3">{blocks.map(b => <BlockView key={b.key} block={b} offer={b.key === live ? fixOffer : null} loadUpload={loadUpload} loadArtifact={loadArtifact} loadFile={loadFile} />)}</div>}
+          : <div className="space-y-3.5 py-3">{blocks.map(b => <BlockView key={b.key} block={b} offer={b.key === live ? fixOffer : null} questions={questions} loadUpload={loadUpload} loadArtifact={loadArtifact} loadFile={loadFile} />)}</div>}
         {work && <WorkLine work={work} />}
       </div>
     </div>

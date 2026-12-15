@@ -67,7 +67,10 @@ describe('attachment checks', () => {
   it('names what is wrong with a file before it is uploaded', () => {
     expect(messageAttachmentProblem({ name: 'a.png', type: 'image/png', size: 10 })).toBeNull();
     expect(messageAttachmentProblem({ name: 'run.log', type: '', size: 10 })).toBeNull();
-    expect(messageAttachmentProblem({ name: 'a.pdf', type: 'application/pdf', size: 10 })?.code).toBe('attachment_type');
+    expect(messageAttachmentProblem({ name: 'a.pdf', type: 'application/pdf', size: 10 })).toBeNull();
+    expect(messageAttachmentProblem({ name: 'contract.docx', type: '', size: 10 })).toBeNull();
+    expect(messageAttachmentProblem({ name: 'old.doc', type: 'application/msword', size: 10 })?.code).toBe('attachment_type');
+    expect(messageAttachmentProblem({ name: 'a.pdf', type: 'application/pdf', size: MESSAGE_ATTACHMENT_LIMITS.documentBytes + 1 })?.message).toMatch(/a document/);
     expect(messageAttachmentProblem({ name: 'a.svg', type: 'image/svg+xml', size: 10 })?.code).toBe('attachment_type');
     expect(messageAttachmentProblem({ name: 'a.png', type: 'image/png', size: 9 * 1024 * 1024 })?.code).toBe('attachment_too_large');
     expect(messageAttachmentProblem({ name: 'a.md', type: 'text/markdown', size: 600 * 1024 })?.message).toMatch(/512 kB/);
@@ -81,5 +84,16 @@ describe('attachment checks', () => {
     expect(text).toContain('- /data/jobs/j/attachments/messages/up-1-screen.png (image)');
     expect(text).toContain('notes.md (text) could not be downloaded: 404');
     expect(text).toMatch(/Read the images and text files before you answer\.$/);
+  });
+
+  it('lists a document with the text read from it, or says there was none', () => {
+    const spec: MessageAttachment = { id: 'up-3', name: 'spec.pdf', kind: 'document', size: 900, mimeType: 'application/pdf' };
+    const scan: MessageAttachment = { id: 'up-4', name: 'scan.pdf', kind: 'document', size: 900, mimeType: 'application/pdf' };
+    const text = attachmentListing([
+      { attachment: spec, path: '/j/messages/up-3-spec.pdf', textPath: '/j/messages/up-3-spec.pdf.txt' },
+      { attachment: scan, path: '/j/messages/up-4-scan.pdf' },
+    ]);
+    expect(text).toContain('- /j/messages/up-3-spec.pdf (document; its text is in /j/messages/up-3-spec.pdf.txt)');
+    expect(text).toContain('- /j/messages/up-4-scan.pdf (document; no text could be read from it)');
   });
 });

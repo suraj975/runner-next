@@ -38,9 +38,10 @@ class FakeNotification {
   static permission: NotificationPermission = 'default';
   static requestPermission = vi.fn(async () => FakeNotification.permission);
   onclick: (() => void) | null = null;
-  constructor(title: string, options: NotificationOptions = {}) { shown.push({ title, body: options.body, tag: options.tag }); }
+  constructor(title: string, options: NotificationOptions = {}) { shown.push({ title, body: options.body, tag: options.tag }); made.push(this); }
   close() {}
 }
+const made: FakeNotification[] = [];
 
 function Bell() {
   const [open, setOpen] = useState(false);
@@ -51,6 +52,7 @@ beforeEach(() => {
   waiting = [];
   view = { settings: DEFAULTS, webhookSet: false, lastFailure: null };
   shown.length = 0;
+  made.length = 0;
   FakeNotification.permission = 'default';
   FakeNotification.requestPermission.mockClear();
   (window as unknown as { Notification: unknown }).Notification = FakeNotification;
@@ -133,6 +135,32 @@ describe('the bell', () => {
     await waitFor(() => expect(document.title).toBe('(1) Runner Next'));
     unmount();
     expect(document.title).toBe('Runner Next');
+  });
+});
+
+describe('in the desktop app (plan 53)', () => {
+  it('the app is told how many jobs wait, for its Dock badge and tray, and a notification\'s click brings its window forward', async () => {
+    const setWaiting = vi.fn();
+    const showWindow = vi.fn();
+    (window as unknown as { runnerDesktop?: unknown }).runnerDesktop = { openInAppBrowser: vi.fn(), pickFolder: vi.fn(), setWaiting, show: showWindow };
+    try {
+      view = { ...view, settings: { ...DEFAULTS, browser: true } };
+      FakeNotification.permission = 'granted';
+      waiting = [entry()];
+      const { unmount } = render(<Bell />);
+      await waitFor(() => expect(setWaiting).toHaveBeenLastCalledWith(1));
+      waiting = [entry(), entry({ jobId: 'j2', kind: 'stopped', ticketKey: 'ABC-3900' })];
+      await waitFor(() => expect(setWaiting).toHaveBeenLastCalledWith(2));
+      await waitFor(() => expect(made).toHaveLength(1));
+      made[0]!.onclick?.();
+      expect(showWindow).toHaveBeenCalledTimes(1);
+      expect(window.location.hash).toBe('#/jobs/j2');
+      unmount();
+      expect(setWaiting).toHaveBeenLastCalledWith(0);
+    } finally {
+      delete (window as unknown as { runnerDesktop?: unknown }).runnerDesktop;
+      window.location.hash = '';
+    }
   });
 });
 

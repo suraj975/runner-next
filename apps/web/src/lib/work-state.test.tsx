@@ -19,6 +19,14 @@ describe('workState', () => {
       .toEqual({ label: 'Claude is working · Implementation', since: '2026-11-25T10:00:00Z' });
   });
 
+  it('a running verification names the runner and its checks, and another runner phase the runner (plan 54)', () => {
+    const events = [ev('phase.started', '2026-11-25T10:00:00Z', { phaseId: 'verification' }), ev('phase.started', '2026-11-25T10:05:00Z', { phaseId: 'push' })];
+    expect(workState(job({ status: 'running', phase: 'verification', gate: null }), events))
+      .toEqual({ label: 'Running the project\'s checks · Verification', since: '2026-11-25T10:00:00Z' });
+    expect(workState(job({ status: 'running', phase: 'push', gate: null }), events))
+      .toEqual({ label: 'The runner is working · Push', since: '2026-11-25T10:05:00Z' });
+  });
+
   it('names the phase\'s own agent', () => {
     const events = [ev('phase.started', '2026-11-25T10:00:00Z', { phaseId: 'review' })];
     expect(workState(job({ status: 'running', phase: 'review', gate: null, config: { phaseModels: { review: 'codex:gpt-6.1-terra' } } as never }), events)!.label)

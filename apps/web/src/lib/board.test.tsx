@@ -25,6 +25,7 @@ describe('stateLine', () => {
   it('names what a running agent is doing, from the card', () => {
     expect(stateLine(job({}), { ...none, now: { tool: 'Edit', target: '/w/src/pages/Requests.tsx' } })).toEqual({ text: 'Editing pages/Requests.tsx', tone: 'run' });
     expect(stateLine(job({}), { ...none, now: { tool: 'Bash', target: 'npm test' } })).toEqual({ text: 'Running npm test', tone: 'run' });
+    expect(stateLine(job({ phase: 'verification' }), { ...none, now: { tool: 'runner_check', target: 'pnpm lint' } })).toEqual({ text: 'Running pnpm lint', tone: 'run' });
     expect(stateLine(job({}), none)).toEqual({ text: 'Implementation', tone: 'run' });
   });
 

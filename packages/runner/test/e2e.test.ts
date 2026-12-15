@@ -23,7 +23,7 @@ import { FileSecretStore } from '../src/secrets.js';
 type Json = Record<string, any>;
 
 const plan = { summary: 'Add b.txt', steps: [{ title: 'Create src/b.txt', detail: '', files: ['src/b.txt'] }], risks: [], readiness: 'ready' };
-const report = { steps: [{ title: 'Create src/b.txt', status: 'done', note: '' }], deviations: [] };
+const report = { steps: [{ title: 'Create src/b.txt', status: 'done', note: '' }], deviations: [], tests: { added: ['src/a.test.ts'], ran: ['npm test'] } };
 const approve = { tool: 'submit_review', input: { verdict: 'approve', findings: [] } } satisfies FakeStep;
 
 const phaseOf = (o: SessionOptions) => o.systemPrompt.match(/Current phase: (\w+)/)?.[1] ?? (o.systemPrompt.includes('discussing') ? 'discussion' : '?');
@@ -44,7 +44,7 @@ interface Env {
   server: RunningServer;
   repo: string;
   op: (method: string, path: string, body?: unknown) => Promise<{ status: number; body: Json }>;
-  runner(adapter: FakeAdapter, opts?: { dataDir?: string; client?: ControlPlaneClient; host?: RunnerDeps['host']; terminal?: RunnerDeps['terminal']; more?: FakeAdapter[]; prCheckEveryMs?: number; stallMinutes?: number; portClashWaitMs?: number; log?: (line: string) => void }): { stop(): Promise<void>; dataDir: string; deps: RunnerDeps };
+  runner(adapter: FakeAdapter, opts?: { dataDir?: string; client?: ControlPlaneClient; host?: RunnerDeps['host']; terminal?: RunnerDeps['terminal']; appBrowser?: RunnerDeps['appBrowser']; more?: FakeAdapter[]; prCheckEveryMs?: number; stallMinutes?: number; portClashWaitMs?: number; log?: (line: string) => void }): { stop(): Promise<void>; dataDir: string; deps: RunnerDeps };
   /** The control plane's data folder, where its database is. */
   cpDataDir: string;
   userToken: string;
@@ -87,7 +87,7 @@ async function boot(verify = 'test -f src/b.txt', preflight: Array<{ name: strin
       const cfg: RunnerConfig = { controlPlaneUrl: server.url, token: runnerToken, name: 'test', dataDir: runnerDataDir, repoIds: ['repo-1'], pollSeconds: 0.02, maxActiveJobs: 2, allowApiKey: false, providers: { claude: true, codex: false }, stallMinutes: opts.stallMinutes ?? 0 };
       const deps: RunnerDeps = {
         cfg, client: opts.client ?? new ControlPlaneClient(cfg), adapters: Object.fromEntries([adapter, ...(opts.more ?? [])].map(a => [a.name, a])), run, newId: randomUUID,
-        host: opts.host ?? (() => new LocalCodeHost()), env: { PATH: process.env.PATH }, secrets: new FileSecretStore(runnerDataDir), ...(opts.terminal ? { terminal: opts.terminal } : {}), ...(opts.prCheckEveryMs ? { prCheckEveryMs: opts.prCheckEveryMs } : {}), portClashWaitMs: opts.portClashWaitMs ?? 300, skills: loadSkills([BUNDLED_SKILLS_DIR]), log: opts.log ?? (process.env.RN_DEBUG ? (l: string) => console.log(`[${runnerDataDir.slice(-6)}] ${l}`) : undefined),
+        host: opts.host ?? (() => new LocalCodeHost()), env: { PATH: process.env.PATH }, secrets: new FileSecretStore(runnerDataDir), ...(opts.terminal ? { terminal: opts.terminal } : {}), ...(opts.appBrowser ? { appBrowser: opts.appBrowser } : {}), ...(opts.prCheckEveryMs ? { prCheckEveryMs: opts.prCheckEveryMs } : {}), portClashWaitMs: opts.portClashWaitMs ?? 300, skills: loadSkills([BUNDLED_SKILLS_DIR]), log: opts.log ?? (process.env.RN_DEBUG ? (l: string) => console.log(`[${runnerDataDir.slice(-6)}] ${l}`) : undefined),
       };
       const ctrl = new AbortController();
       const loop = runLoop(deps, ctrl.signal);
@@ -200,6 +200,26 @@ describe('runner end to end with the fake provider', { timeout: 120000 }, () => 
     await env.op('DELETE', `/runners/${runnerId}/secrets/FIGMA_API_KEY`);
     await until(s => !s.some(x => x.name === 'FIGMA_API_KEY'), 'the runner to delete the secret');
     expect(await r.deps.secrets.get('FIGMA_API_KEY')).toBeNull();
+  });
+
+  it('an agent stopped by its account\'s usage limit stops the job once, with its line; Retry after the reset goes on', async () => {
+    env = await boot();
+    const line = "You've hit your individual spend limit · your 5-hour limit resets 4:40pm";
+    let limited = true;
+    const usual = script();
+    const adapter = new FakeAdapter((opts, received) => limited ? [{ limit: line }] : usual(opts, received));
+    env.runner(adapter);
+    const id = await createJob(env);
+    const stopped = await waitFor(env, id, at('needs_input'), 'the phase to stop');
+    expect(stopped.job).toMatchObject({ phase: 'analysis', reason: 'usage_limit', reasonDetail: line });
+    const told = await events(env, id);
+    expect(told.filter(e => e.type === 'phase.started')).toHaveLength(1);
+    expect(told.filter(e => e.type === 'phase.failed')).toEqual([expect.objectContaining({ reason: 'usage_limit', detail: line })]);
+    expect(adapter.sessions[0]!.received).toHaveLength(1);
+
+    limited = false;
+    expect((await env.op('POST', `/jobs/${id}/commands`, { type: 'retry' })).status).toBe(200);
+    await waitFor(env, id, at('waiting', 'plan'), 'plan gate');
   });
 
   it('a job that moves implementation to another agent starts it fresh, handed the earlier conversation', async () => {
@@ -766,6 +786,19 @@ describe('runner end to end with the fake provider', { timeout: 120000 }, () => 
       files: [{ path: 'src/b.txt', status: 'added', additions: 1, patch: expect.stringContaining('+b') }] });
   });
 
+  it('verification shows in the chat: each check as it runs, then one sentence (plan 54)', async () => {
+    env = await boot();
+    env.runner(new FakeAdapter(script()));
+    const id = await createJob(env, { config: { autoApprovePlan: true } });
+    const j = await waitFor(env, id, at('waiting', 'push_gate'), 'push gate');
+    const run = j.phaseRuns.find((r: Json) => r.phaseId === 'verification');
+    const items = (await env.op('GET', `/jobs/${id}/activity?limit=1000`)).body.items.filter((i: Json) => i.phaseRunId === run.id);
+    expect(items.map((i: Json) => i.kind)).toEqual(['tool_use', 'tool_result', 'text']);
+    expect(items[0].payload).toMatchObject({ name: 'runner_check', input: { name: expect.any(String), command: expect.any(String) } });
+    expect(items[1].payload).toMatchObject({ id: items[0].payload.id, ok: true, exitCode: 0, timedOut: false });
+    expect(items[2].payload.text).toBe(`The checks passed on commit \`${j.job.headCommit.slice(0, 7)}\`.`);
+  });
+
   it('autopilot still stops at the plan gate when the plan needs a decision', async () => {
     env = await boot();
     const decision = { question: 'Which audience?', options: ['Fleet only', 'Everyone'], recommended: 'Fleet only', why: 'src/fleet already gates by tenant' };
@@ -1266,6 +1299,38 @@ describe('runner end to end with the fake provider', { timeout: 120000 }, () => 
     expect(review.received.join('\n')).toContain('UI check in the browser');
   });
 
+  it('with the desktop app running, the operator\'s check runs in a tab of the app browser, which is marked done after (plan 53)', async () => {
+    env = await boot();
+    const port = await freePort();
+    await operatorEnvironment(env, port);
+    const fake = fakeCheckSession();
+    const calls: string[] = [];
+    const app = createServer((q, res) => { calls.push(`${q.method} ${q.url} ${q.headers.authorization}`); res.end(JSON.stringify({ tabId: 'tab-1', marker: 'm-42' })); });
+    await new Promise<void>(resolve => app.listen(0, '127.0.0.1', resolve));
+    const controlPort = (app.address() as { port: number }).port;
+    let request: Json = {};
+    let config: Json = {};
+    env.runner(new FakeAdapter(script()), {
+      appBrowser: () => ({ cdpPort: 9333, controlPort, token: 't0k' }),
+      terminal: req => {
+        request = req;
+        config = JSON.parse(readFileSync(req.uiCheck!.mcpConfigPath, 'utf8'));
+        return { file: process.execPath, args: [fake.file, req.uiCheck!.mcpConfigPath, req.job.id, 'submit', fake.log, fake.go], env: req.env };
+      },
+    });
+    const id = await createJob(env, { templateId: 'standard-ui' });
+    await approveGate(env, id, 'plan');
+    await waitFor(env, id, at('waiting', 'push_gate'), 'push gate', 45000);
+    app.close();
+    expect(request.uiCheck.browser).toBe('app');
+    expect(request.uiCheck.brief).toContain('A tab is open for you in the operator\'s app browser');
+    expect(request.env.PREVIEW_LOGIN_EMAIL).toBeUndefined();
+    const args: string[] = config.mcpServers.browser.args;
+    expect(args).toEqual(expect.arrayContaining(['--browserUrl', 'http://127.0.0.1:9333', '--attach', 'm-42', '--origins', `http://localhost:${port}`]));
+    expect(calls).toEqual(['POST /tabs Bearer t0k', 'POST /tabs/tab-1/done Bearer t0k']);
+    expect(existsSync(join(request.uiCheck.mcpConfigPath, '..', 'secrets.env'))).toBe(false);
+  });
+
   it('two jobs whose Chrome check is due run one after the other, and the second says which job it waits for', async () => {
     env = await boot();
     const port = await freePort();
@@ -1494,6 +1559,8 @@ describe('runner end to end with the fake provider', { timeout: 120000 }, () => 
     expect(request.uiCheck.brief).toContain(`running at http://localhost:${port}/`);
     const got = JSON.parse(readFileSync(seen, 'utf8'));
     expect(got.env.email).toBe('tester@example.test');
+    // The record lets the session go; the runner ends it and clears up a moment after.
+    for (let i = 0; i < 100 && existsSync(request.uiCheck.mcpConfigPath); i++) await new Promise(res => setTimeout(res, 50));
     expect(existsSync(request.uiCheck.mcpConfigPath)).toBe(false);
     const evs = await events(env, id);
     expect(evs.find(e => e.type === 'ui_check.recorded')).toMatchObject({ passed: 1, failed: 0 });

@@ -83,6 +83,14 @@ describe('a browser check left to the operator', () => {
     expect(res.json().job).toMatchObject({ status: 'queued', phase: 'review', uiCheckFailed: 0 });
   });
 
+  it('a check made in the desktop app\'s browser is recorded under its own source (plan 53)', async () => {
+    s = testServer();
+    const { id } = await waitingForOperator(s);
+    const res = await s.app.inject({ method: 'POST', url: `/jobs/${id}/ui-checks`, headers: s.user, payload: { ...check('passed'), source: 'app-browser' } });
+    expect(res.statusCode).toBe(200);
+    expect((await s.app.inject({ method: 'POST', url: `/jobs/${id}/ui-checks`, headers: s.user, payload: { ...check('passed'), source: 'some-browser' } })).statusCode).toBe(400);
+  });
+
   it('a recorded check with a failed criterion sends the job to Fix when the repository says fix', async () => {
     s = testServer();
     const { id } = await waitingForOperator(s, { onFail: 'fix' });

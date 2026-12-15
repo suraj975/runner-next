@@ -20,3 +20,6 @@ export function useModels(): AgentModels[] {
   }, []);
   return agents;
 }
+
+/** The Subagents switch's note when the job's agent is Codex, which has no subagents. */
+export const CODEX_NO_SUBAGENTS = 'Codex cannot use subagents: with Codex as the agent this does nothing.';

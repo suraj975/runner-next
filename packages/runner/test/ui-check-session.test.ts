@@ -68,4 +68,47 @@ describe('the UI check session', () => {
     expect(b).toMatch(/app \(the name of the app you checked it on\)/);
     expect(b).toContain('url http://localhost:5055/');
   });
+
+  it('in the desktop app\'s browser (plan 53): no --chrome, the browser server\'s tools in place of Claude in Chrome, and no shell command', () => {
+    const spec = claudeTerminal({
+      job: { id: 'j1', ticketKey: 'ABC-1', config: { subagents: false } } as unknown as JobState, worktree: '/w', profile: RepoProfileSchema.parse({ path: '/r', verify: [{ name: 't', command: 'true' }] }),
+      provider: 'claude', access: 'read', model: 'sonnet', sessionId: null, writablePaths: [], deniedReadPaths: [], env: { PATH: '/bin' },
+      purpose: 'ui_check', cwd: '/jobs/j1/ui-check', uiCheck: { mcpConfigPath: '/jobs/j1/ui-check/mcp.json', brief: 'BRIEF', browser: 'app' },
+    });
+    const flag = (f: string) => spec.args[spec.args.indexOf(f) + 1];
+    expect(spec.args).not.toContain('--chrome');
+    expect(spec.args).toEqual(expect.arrayContaining(['--strict-mcp-config', '--permission-mode', 'dontAsk']));
+    expect(flag('--allowedTools')!.split(',')).toEqual(['mcp__runner-next__job_get', 'mcp__runner-next__job_artifact', 'mcp__runner-next__job_submit_ui_check', 'mcp__runner-next__job_ui_check_blocked', 'mcp__browser']);
+    expect(flag('--disallowedTools')).toBe('Edit,Write,NotebookEdit');
+  });
+
+  // The browser server saves a screenshot and answers with its path; a session that tried to look at one was refused.
+  it('in the desktop app\'s browser the session may read its own screenshots, and nothing beside them', () => {
+    const req = (browser: 'app' | 'chrome') => claudeTerminal({
+      job: { id: 'j1', ticketKey: 'ABC-1', config: { subagents: false } } as unknown as JobState, worktree: '/w', profile: RepoProfileSchema.parse({ path: '/r', verify: [{ name: 't', command: 'true' }] }),
+      provider: 'claude', access: 'read', model: 'sonnet', sessionId: null, writablePaths: [], deniedReadPaths: [], env: { PATH: '/bin' },
+      purpose: 'ui_check', cwd: '/jobs/j1/ui-check', uiCheck: { mcpConfigPath: '/jobs/j1/ui-check/mcp.json', brief: 'BRIEF', browser, shotsDir: '/jobs/j1/ui-check/shots' },
+    });
+    const allowed = (spec: { args: string[] }) => spec.args[spec.args.indexOf('--allowedTools') + 1]!.split(',');
+    expect(allowed(req('app')).at(-1)).toBe('Read(//jobs/j1/ui-check/shots/**)');
+    expect(allowed(req('chrome')).filter(t => t.startsWith('Read('))).toEqual([]);
+    const brief = uiCheckBrief({ ticketKey: 'ABC-1', jobId: 'j1', testLogin: true, browser: 'app', apps: [{ name: 'admin', url: 'http://localhost:5055/' }], criteria: ['c'] });
+    expect(brief).toMatch(/Read the saved file when you need to see how the page looks/);
+  });
+
+  it('the brief for the desktop app\'s browser: its own tab, the login by name, screenshots by the browser tool, and its own source', () => {
+    const b = uiCheckBrief({ ticketKey: 'ABC-1', jobId: 'j1', testLogin: true, browser: 'app', apps: [{ name: 'admin', url: 'http://localhost:5055/' }], criteria: ['Search needs both dates'] });
+    expect(b).toMatch(/Use the browser tools\. A tab is open for you in the operator's app browser: open pages in it with navigate_page/);
+    expect(b).toContain('Open only http://localhost:5055;');
+    expect(b).not.toMatch(/Claude in Chrome|printenv|save_to_disk/);
+    expect(b).toMatch(/type PREVIEW_LOGIN_EMAIL .* and PREVIEW_LOGIN_PASSWORD .* exactly those words: the browser fills in the real values/);
+    expect(b).toMatch(/take one screenshot with take_screenshot and give the saved path/);
+    expect(b).toMatch(/A download needs no dialog: the file saves by itself .* "Downloaded: /);
+    expect(uiCheckBrief({ ticketKey: 'ABC-1', jobId: 'j1', testLogin: true, apps: [{ name: 'admin', url: 'http://localhost:5055/' }], criteria: ['x'] })).not.toMatch(/A download needs no dialog/);
+    expect(b).toMatch(/chrome_not_connected: you have no browser tools/);
+    // The board in a web browser reads "sign in to the app in Chrome"; the detail has to say which browser it was.
+    expect(b).toMatch(/sign_in_needed: a sign-in page you cannot pass; name its host in the detail and say that the app browser is not signed in there/);
+    expect(b).toContain('source "app-browser"');
+    expect(uiCheckBrief({ ticketKey: 'ABC-1', jobId: 'j1', testLogin: false, browser: 'app', apps: [{ name: 'admin', url: 'http://localhost:5055/' }], criteria: ['c'] })).toMatch(/No test login is set/);
+  });
 });

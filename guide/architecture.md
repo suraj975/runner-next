@@ -41,6 +41,7 @@ This is for someone fixing or extending Runner Next. For using it, start with [i
 | An HTTP route | `packages/control-plane/src/http.ts` and the module it registers | `packages/control-plane/test/` |
 | A runner step (preflight, verify, push, previews) | `packages/runner/src/loop.ts` and the module it calls | `packages/runner/test/e2e.test.ts` |
 | The web UI | `apps/web/src` | the `*.test.tsx` beside each file |
+| The desktop app | `apps/desktop/src` | `apps/desktop/test` |
 
 ## Tests
 

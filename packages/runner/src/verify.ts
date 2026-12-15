@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
@@ -18,6 +18,38 @@ export interface VerificationResult {
   trustedInputs: string[];
   checks: VerificationCheck[];
   failure: string | null;
+}
+
+/** A command of the verification as it starts and as it ends, for the chat (plan 54). */
+export type CheckStep =
+  | { at: 'start'; id: string; name: string; command: string }
+  | { at: 'end'; id: string; ok: boolean; exitCode: number; durationMs: number; timedOut: boolean };
+
+/** The chat's item for a step: an agent's tool call when it starts and that call's result when it ends, so the chat needs no new kind. */
+export function checkItem(s: CheckStep): { kind: 'tool_use' | 'tool_result'; payload: Record<string, unknown> } {
+  return s.at === 'start'
+    ? { kind: 'tool_use', payload: { id: s.id, name: 'runner_check', input: { name: s.name, command: s.command } } }
+    : { kind: 'tool_result', payload: { id: s.id, ok: s.ok, exitCode: s.exitCode, durationMs: s.durationMs, timedOut: s.timedOut } };
+}
+
+const SUMMARY_LINES = 20;
+const block = (text: string) => `\`\`\`\n${text.trimEnd()}\n\`\`\``;
+const NO_CHECK_RAN: Record<string, string> = {
+  forbidden_paths: 'the work changed files this project does not allow.',
+  dependencies_outside_worktree: 'dependency folders link outside the job\'s worktree, so setup would install through them.',
+};
+
+/** The sentence the chat closes a verification with; the full output stays in the artifact. */
+export function verificationSummary(r: VerificationResult): string {
+  if (r.status === 'pass') return `The checks passed on commit \`${r.headCommit.slice(0, 7)}\`.`;
+  if (r.failure === 'no_changes') return 'Nothing to check: the work changed no files.';
+  const last = r.checks.find(c => c.exitCode !== 0 || c.timedOut) ?? r.checks.at(-1);
+  const out = last?.outputTail ?? '';
+  if (r.failure === 'checks_modified_worktree') return `The checks passed but left changes behind that are not git-ignored.\n\n${block(out.split('\n').slice(1).join('\n'))}`;
+  const why = NO_CHECK_RAN[r.failure ?? ''];
+  if (why) return `No check ran: ${why}\n\n${block(r.failure === 'forbidden_paths' ? out : out.split('\n').slice(1).join('\n'))}`;
+  const tail = out.trimEnd().split('\n').slice(-SUMMARY_LINES).join('\n');
+  return `\`${last?.name ?? 'A check'}\` ${last?.timedOut ? 'timed out' : `failed (exit ${last?.exitCode ?? 1})`}. Its last lines:\n\n${block(tail)}\n\nThe full output is on the Evidence tab.`;
 }
 
 const OUTPUT_CAP = 200 * 1024;
@@ -85,7 +117,7 @@ export function fingerprint(result: VerificationResult): string | null {
     .digest('hex');
 }
 
-export async function runVerification(deps: { run: typeof runFn }, a: {
+export async function runVerification(deps: { run: typeof runFn; onStep?: (step: CheckStep) => Promise<void> }, a: {
   worktree: string; jobDir: string; baseCommit: string; profile: RepoProfile; ticketKey: string;
   /** The dependency files' hash when setup last succeeded for this job; null before the first. */
   lastSetup: string | null;
@@ -109,10 +141,14 @@ export async function runVerification(deps: { run: typeof runFn }, a: {
 
   const checks: VerificationCheck[] = [];
   const exec = async (name: string, command: string, timeoutMs: number) => {
+    const id = randomUUID();
+    await deps.onStep?.({ at: 'start', id, name, command });
     const r = await deps.run(command, { cwd: a.worktree, env: { RUNNER_BASE_COMMIT: a.baseCommit }, timeoutMs, maxOutputBytes: OUTPUT_CAP });
     const check = { name, exitCode: r.exitCode, durationMs: r.durationMs, timedOut: r.timedOut, outputTail: tail(r.stdout, r.stderr) };
     checks.push(check);
-    return r.exitCode === 0 && !r.timedOut;
+    const ok = r.exitCode === 0 && !r.timedOut;
+    await deps.onStep?.({ at: 'end', id, ok, exitCode: r.exitCode, durationMs: r.durationMs, timedOut: r.timedOut });
+    return ok;
   };
 
   // The agent's work is committed first, so setup (an install that also syncs files, say) cannot add to it.

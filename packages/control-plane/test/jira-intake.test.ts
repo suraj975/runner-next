@@ -14,7 +14,11 @@ const ticket: TicketContext = {
 
 function fakeTracker(over: Partial<Tracker> = {}): Tracker {
   return {
-    fetchTicket: vi.fn(async (key: string) => { if (key !== 'ABC-7') throw new TrackerError('ticket_not_found', `Jira has no ${key}`); return ticket; }),
+    fetchTicket: vi.fn(async (key: string) => {
+      if (key === 'ABC-9999') throw new TrackerError('issue_not_found', 'ABC has no issue ABC-9999; check the key');
+      if (key !== 'ABC-7') throw new TrackerError('ticket_not_found', `Jira has no ${key}`);
+      return ticket;
+    }),
     download: vi.fn(async () => ({ data: Buffer.from('png!'), mimeType: 'image/png' })),
     ...over,
   };
@@ -58,6 +62,24 @@ describe('creating a job from a Jira key', () => {
     expect(text.startsWith('Rename the export button to Download')).toBe(true);
     expect(text).toContain('MANUAL-23 is not a Jira ticket: this description is the whole task.');
     expect(s.store.latestArtifact(res.json().job.id, 'ticket_context')).toBeNull();
+  });
+
+  it('a key typed in lower case is read from Jira in upper case, and the job keeps that key', async () => {
+    const tracker = fakeTracker();
+    s = testServer({ tracker });
+    const res = await post({ ticketKey: 'abc-7', ticketText: 'Backend only' });
+    expect(res.statusCode).toBe(201);
+    expect(tracker.fetchTicket).toHaveBeenCalledWith('ABC-7');
+    expect(res.json().job.ticketKey).toBe('ABC-7');
+    expect(content(res.json().job.id)).toContain('# ABC-7: Add login');
+  });
+
+  it('a missing issue in a project Jira has is refused even with a description: it is a typo', async () => {
+    s = testServer({ tracker: fakeTracker() });
+    const res = await post({ ticketKey: 'ABC-9999', ticketText: 'Rename the button' });
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toMatchObject({ code: 'ticket_not_found', message: 'ABC has no issue ABC-9999; check the key' });
+    expect(s.store.listJobs({})).toEqual([]);
   });
 
   it('a key Jira does not have and no description is refused, saying a manual task needs one', async () => {

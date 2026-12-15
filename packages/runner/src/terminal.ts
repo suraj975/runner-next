@@ -18,24 +18,43 @@ export interface TerminalRequest {
   sessionId: string | null; writablePaths: string[]; deniedReadPaths: string[]; env: Record<string, string>;
   /** The domains the session's sandbox may reach: the job's effective list when the terminal opens. */
   allowedDomains: string[];
-  /** `ui_check`: a fresh Claude session that checks the preview in the operator's Chrome, not the job's session. */
-  purpose?: 'session' | 'ui_check';
+  /** `ui_check`: a fresh Claude session that checks the preview in the operator's Chrome, not the job's session; `browser_question`: one that answers a phase's question there (plan 52). */
+  purpose?: 'session' | 'ui_check' | 'browser_question';
   /** Where the process starts; the worktree unless set. */
   cwd?: string;
-  /** `readDir`: the job's attachments folder, which the session may read for the design images. */
-  uiCheck?: { mcpConfigPath: string; brief: string; readDir?: string };
+  /** `readDir`: the job's attachments folder, which the session may read for the design images. `browser`: the operator's Chrome, or a tab of the desktop app's browser through the `browser` MCP server (plan 53). */
+  /** `shotsDir`: where the app browser's screenshots are saved; the session may read them, since that browser's tool answers with a path and no image. */
+  uiCheck?: { mcpConfigPath: string; brief: string; readDir?: string; browser?: SessionBrowser; shotsDir?: string };
 }
 
-const UI_CHECK_TOOLS = [
-  'mcp__runner-next__job_get', 'mcp__runner-next__job_artifact', 'mcp__runner-next__job_submit_ui_check', 'mcp__runner-next__job_ui_check_blocked',
-  'mcp__claude-in-chrome', 'Bash(printenv PREVIEW_LOGIN_EMAIL)', 'Bash(printenv PREVIEW_LOGIN_PASSWORD)',
-];
+export type SessionBrowser = 'chrome' | 'app';
+
+/** In Chrome the session reads the test login itself; in the app browser the proxy fills it in, so no shell command is allowed. */
+const BROWSER_TOOLS: Record<SessionBrowser, string[]> = {
+  chrome: ['mcp__claude-in-chrome', 'Bash(printenv PREVIEW_LOGIN_EMAIL)', 'Bash(printenv PREVIEW_LOGIN_PASSWORD)'],
+  app: ['mcp__browser'],
+};
+
+const ownScreenshots = (c: { browser?: SessionBrowser; shotsDir?: string }): string[] => c.browser === 'app' && c.shotsDir ? [`Read(/${c.shotsDir}/**)`] : [];
+
+const UI_CHECK_TOOLS = ['mcp__runner-next__job_get', 'mcp__runner-next__job_artifact', 'mcp__runner-next__job_submit_ui_check', 'mcp__runner-next__job_ui_check_blocked'];
+
+/** How a session in the app browser signs in: by the login's names, which the proxy replaces. */
+export const APP_BROWSER_LOGIN = 'A test login is set. If the page asks you to sign in, type PREVIEW_LOGIN_EMAIL into the email or user field and PREVIEW_LOGIN_PASSWORD into the password field, '
+  + 'exactly those words: the browser fills in the real values. Never ask for them or write them anywhere. A login that is refused is sign_in_needed.';
+
+/** What a session in the app browser is told about downloads: the app saves them itself, and the proxy names each one. */
+export const APP_BROWSER_DOWNLOADS = 'A download needs no dialog: the file saves by itself into your own folder, and the answer to your next browser call names it in a line that starts "Downloaded: " with its size and path. '
+  + 'If no such line comes, take a snapshot and look once more before you call the download failed. You may Read the saved file.';
 
 /** What the UI check session is told: the criteria, every running preview by name and address, how to log in, and how to report. */
-export function uiCheckBrief(a: { ticketKey: string; jobId: string; apps: Array<{ name: string; url: string }>; criteria: string[]; testLogin: boolean; designImages?: string[] }): string {
+export function uiCheckBrief(a: { ticketKey: string; jobId: string; apps: Array<{ name: string; url: string }>; criteria: string[]; testLogin: boolean; designImages?: string[]; browser?: SessionBrowser }): string {
   const design = a.designImages?.length ? a.designImages : null;
   const criteria = [...a.criteria, ...(design ? [DESIGN_CRITERION] : [])];
-  const shots = 'For each criterion you could see, take one screenshot with save_to_disk true and give the saved path the tool returns in that criterion\'s screenshots; send no image bytes.';
+  const app = a.browser === 'app';
+  const shots = app
+    ? 'For each criterion you could see, take one screenshot with take_screenshot and give the saved path the tool returns in that criterion\'s screenshots; send no image bytes. Read the saved file when you need to see how the page looks.'
+    : 'For each criterion you could see, take one screenshot with save_to_disk true and give the saved path the tool returns in that criterion\'s screenshots; send no image bytes.';
   const several = a.apps.length > 1;
   const origins = [...new Set(a.apps.map(p => new URL(p.url).origin))];
   return [
@@ -48,36 +67,60 @@ export function uiCheckBrief(a: { ticketKey: string; jobId: string; apps: Array<
     '',
     ...(design ? [designGuide(design), `Read the ticket with job_artifact (jobId ${a.jobId}, kind ticket_context) to know what each image is for.`, ''] : []),
     'How:',
-    `- Use Claude in Chrome. Open only ${origins.join(' and ')}; do not visit any other site.`,
+    app
+      ? `- Use the browser tools. A tab is open for you in the operator's app browser: open pages in it with navigate_page. Open only ${origins.join(' and ')}; do not visit any other site.`
+      : `- Use Claude in Chrome. Open only ${origins.join(' and ')}; do not visit any other site.`,
+    ...(app ? [`- ${APP_BROWSER_DOWNLOADS}`] : []),
     '- If you cannot check at all, do not call job_submit_ui_check: call job_ui_check_blocked once with jobId, a reason and one line of detail, then stop. The reasons:',
-    '  chrome_not_connected: you have no Claude in Chrome tools, or no browser is connected.',
-    '  sign_in_needed: a sign-in page you cannot pass; name its host in the detail.',
-    '  app_did_not_load: the app\'s page stays blank or shows an error. First wait ten seconds and try once more in a new tab.',
+    app ? '  chrome_not_connected: you have no browser tools, or they answer that the tab is gone.' : '  chrome_not_connected: you have no Claude in Chrome tools, or no browser is connected.',
+    app ? '  sign_in_needed: a sign-in page you cannot pass; name its host in the detail and say that the app browser is not signed in there.' : '  sign_in_needed: a sign-in page you cannot pass; name its host in the detail.',
+    app ? '  app_did_not_load: the app\'s page stays blank or shows an error. First wait ten seconds and open it once more.' : '  app_did_not_load: the app\'s page stays blank or shows an error. First wait ten seconds and try once more in a new tab.',
     '- Judge each criterion only from what you see in the browser, never from the code or the diff.',
     '- A criterion about the code itself (which component or import is used, which files changed, how text is written in source) is code_level: the reviewer checks it. Do not mark it not_checked.',
     '- not_checked is only for something a user could see that you could not reach (a page that would not load, a role you could not sign in as). Say why.',
     '- failed means you saw the app behave differently from the criterion; say exactly what you saw instead.',
-    a.testLogin
-      ? '- A test login is set. If the app asks you to sign in, read it by running exactly `printenv PREVIEW_LOGIN_EMAIL` and exactly `printenv PREVIEW_LOGIN_PASSWORD`, each as its own command; any other shell command is refused. The sign-in page the app itself sends you to is allowed, also on another host; type the login only there. Never write them into your answer. A login that is refused is sign_in_needed.'
-      : '- No test login is set on this runner. If the app asks you to sign in, that is sign_in_needed.',
+    !a.testLogin ? '- No test login is set on this runner. If the app asks you to sign in, that is sign_in_needed.'
+      : app ? `- ${APP_BROWSER_LOGIN} The sign-in page the app itself sends you to is allowed, also on another host; type the login only there.`
+      : '- A test login is set. If the app asks you to sign in, read it by running exactly `printenv PREVIEW_LOGIN_EMAIL` and exactly `printenv PREVIEW_LOGIN_PASSWORD`, each as its own command; any other shell command is refused. The sign-in page the app itself sends you to is allowed, also on another host; type the login only there. Never write them into your answer. A login that is refused is sign_in_needed.',
     '- For each criterion, do what a user would do to see it, and note exactly what you observed.',
-    `- When done, call job_submit_ui_check once with jobId, url${several ? ` ${a.apps[0]!.url}` : ''}, source "claude-in-chrome", one entry per criterion in the order above`,
+    `- When done, call job_submit_ui_check once with jobId, url${several ? ` ${a.apps[0]!.url}` : ''}, source "${app ? 'app-browser' : 'claude-in-chrome'}", one entry per criterion in the order above`,
     `  (status passed, failed, not_checked or code_level, what you observed${several ? ', and app (the name of the app you checked it on)' : ''}), and a one-line summary that names any failed criterion. ${shots}`,
     '- Do not change any code. Then tell the operator you are finished.',
   ].join('\n');
 }
 
-/** A fresh Claude session in the operator's Chrome, allowed only the job's read tools, the check tool and the test login. */
+/** A fresh Claude session in the operator's Chrome or the app browser, allowed only the job's read tools, the check tool and the browser. */
 export function claudeUiCheck(r: TerminalRequest): TerminalSpec {
   if (!r.uiCheck) throw new Error('a UI check session needs its MCP config and brief');
+  const browser = r.uiCheck.browser ?? 'chrome';
   return {
     file: 'claude',
     args: [
       '--setting-sources', '', '--strict-mcp-config', '--mcp-config', r.uiCheck.mcpConfigPath,
-      '--chrome', '--remote-control', `${r.job.ticketKey} UI check`,
-      '--permission-mode', 'dontAsk', '--allowedTools', [...UI_CHECK_TOOLS, ...(r.uiCheck.readDir ? [`Read(/${r.uiCheck.readDir}/**)`] : [])].join(','), '--disallowedTools', 'Edit,Write,NotebookEdit',
+      ...(browser === 'chrome' ? ['--chrome'] : []), '--remote-control', `${r.job.ticketKey} UI check`,
+      '--permission-mode', 'dontAsk', '--allowedTools', [...UI_CHECK_TOOLS, ...BROWSER_TOOLS[browser], ...(r.uiCheck.readDir ? [`Read(/${r.uiCheck.readDir}/**)`] : []), ...ownScreenshots(r.uiCheck)].join(','), '--disallowedTools', 'Edit,Write,NotebookEdit',
       '--model', r.model,
       '--append-system-prompt', 'You are checking a running app against acceptance criteria for Runner Next. You never change code. You report through job_submit_ui_check, or through job_ui_check_blocked when you cannot check.',
+      r.uiCheck.brief,
+    ],
+    env: r.env,
+  };
+}
+
+const BROWSER_QUESTION_TOOLS = ['mcp__runner-next__job_get', 'mcp__runner-next__job_artifact', 'mcp__runner-next__job_answer_browser_question', 'mcp__runner-next__job_browser_question_blocked'];
+
+/** A fresh Claude session in the operator's Chrome or the app browser that looks at one page for a phase and answers through its two tools. */
+export function claudeBrowserQuestion(r: TerminalRequest): TerminalSpec {
+  if (!r.uiCheck) throw new Error('a Chrome question session needs its MCP config and brief');
+  const browser = r.uiCheck.browser ?? 'chrome';
+  return {
+    file: 'claude',
+    args: [
+      '--setting-sources', '', '--strict-mcp-config', '--mcp-config', r.uiCheck.mcpConfigPath,
+      ...(browser === 'chrome' ? ['--chrome', '--remote-control', `${r.job.ticketKey} Chrome question`] : ['--remote-control', `${r.job.ticketKey} browser question`]),
+      '--permission-mode', 'dontAsk', '--allowedTools', [...BROWSER_QUESTION_TOOLS, ...BROWSER_TOOLS[browser], ...ownScreenshots(r.uiCheck)].join(','), '--disallowedTools', 'Edit,Write,NotebookEdit',
+      '--model', r.model,
+      '--append-system-prompt', 'You look at a page in the browser for Runner Next and answer one question about it. You only look; you never change anything. You answer through job_answer_browser_question, or job_browser_question_blocked when you cannot look.',
       r.uiCheck.brief,
     ],
     env: r.env,
@@ -120,6 +163,7 @@ export function codexTerminal(r: TerminalRequest): TerminalSpec {
 
 export function claudeTerminal(r: TerminalRequest): TerminalSpec {
   if (r.purpose === 'ui_check') return claudeUiCheck(r);
+  if (r.purpose === 'browser_question') return claudeBrowserQuestion(r);
   const hook = `${JSON.stringify(process.execPath)} ${JSON.stringify(HOOK_SCRIPT)} ${encodeHookConfig({ access: r.access, worktree: r.worktree, forbiddenPaths: r.profile.forbiddenPaths })}`;
   return {
     file: 'claude',

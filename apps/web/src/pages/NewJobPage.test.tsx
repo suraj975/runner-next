@@ -12,6 +12,8 @@ vi.mock('../lib/api', () => ({
       { id: 'web-app', name: 'Web-App', profileRevision: 1, profile: { defaultBase: 'develop', environments: [], skillTemplate: 'team' } },
       { id: 'admin-app', name: 'Admin-App', profileRevision: 1, profile: { defaultBase: 'develop', skillTemplate: 'team', defaultEnvironment: 'UAT', defaultTemplate: 'standard-ui',
         environments: [{ name: 'UAT', apps: [{ name: 'admin', command: 'npm run admin:uat', port: 5055, path: '/' }, { name: 'portal', command: 'npm run portal:uat', port: 5056, path: '/' }] }, { name: 'Dev', apps: [{ name: 'admin', command: 'npm run admin:dev', port: 5055, path: '/' }] }] } },
+      { id: 'opus-app', name: 'Opus-App', profileRevision: 1, profile: { defaultBase: 'main', environments: [], skillTemplate: 'team',
+        jobDefaults: { agent: 'claude:opus', review: 'codex:gpt-6.1-sol', autopilot: true, subagents: true } } },
     ]),
     skillTemplates: vi.fn(async () => [
       { name: 'team', title: 'Team workflow', description: '', skills: ['a'], source: 'shipped' },
@@ -146,8 +148,8 @@ describe('Files on New job', () => {
     fireEvent.dragOver(zone, { dataTransfer: { types: ['Files'], files: [] } });
     fireEvent.drop(zone, { dataTransfer: { types: ['Files'], files: [md()] } });
     expect([...chips().querySelectorAll('li')].map(li => li.textContent)).toEqual([expect.stringContaining('shot.png'), expect.stringContaining('image.png'), expect.stringContaining('notes.md')]);
-    fireEvent.change(within(files).getByLabelText('Choose files'), { target: { files: [new File(['%PDF'], 'spec.pdf', { type: 'application/pdf' })] } });
-    expect(within(files).getByRole('alert').textContent).toMatch(/spec.pdf: attach images/);
+    fireEvent.change(within(files).getByLabelText('Choose files'), { target: { files: [new File(['PK'], 'data.zip', { type: 'application/zip' })] } });
+    expect(within(files).getByRole('alert').textContent).toMatch(/data.zip: attach images/);
     fireEvent.click(screen.getByRole('button', { name: 'Remove image.png' }));
     expect(chips().querySelectorAll('li')).toHaveLength(2);
   });
@@ -177,7 +179,7 @@ describe('Files on New job', () => {
     await ready();
     fireEvent.change(screen.getByLabelText('Choose files'), { target: { files: [png(), md()] } });
     fireEvent.click(screen.getByRole('button', { name: 'Create job' }));
-    expect(await screen.findByText(/ticket_not_found: Jira has no ABC-9/)).toBeTruthy();
+    expect((await screen.findByRole('alert', { name: 'Ticket key problem' })).textContent).toBe('Jira has no ABC-9');
     expect((screen.getByPlaceholderText('ABC-123') as HTMLInputElement).value).toBe('ABC-9');
     expect(chips().querySelectorAll('li')).toHaveLength(2);
     fireEvent.click(screen.getByRole('button', { name: 'Create job' }));
@@ -215,5 +217,58 @@ describe('Files on New job', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Create job' }));
     await waitFor(() => expect(createJob).toHaveBeenCalledWith(expect.objectContaining({ ticketText: 'Add a filter. By status and owner.' })));
     expect(FakeRecognition.last.aborted).toBe(true);
+  });
+});
+
+describe('New job starts from the repo\'s defaults', () => {
+  it('fills agent, review, autopilot and subagents from the repo, and back to the built-in ones for a repo without', async () => {
+    render(<NewJobPage />);
+    await screen.findByRole('option', { name: 'Opus-App' });
+    fireEvent.change(screen.getByRole('combobox', { name: 'Repo' }), { target: { value: 'opus-app' } });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Agent and model' }).textContent).toContain('Opus 5.5'));
+    expect(screen.getByRole('button', { name: 'Review agent and model' }).textContent).toContain('GPT-6.1 Sol');
+    expect((screen.getByRole('switch', { name: /^Autopilot/ }) as HTMLInputElement).getAttribute('aria-checked')).toBe('true');
+    expect((screen.getByRole('switch', { name: /^Subagents/ }) as HTMLInputElement).getAttribute('aria-checked')).toBe('true');
+    fireEvent.change(screen.getByPlaceholderText('ABC-123'), { target: { value: 'ABC-1' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create job' }));
+    await waitFor(() => expect(createJob).toHaveBeenCalled());
+    expect(createJob.mock.calls[0]![0]).toMatchObject({ config: { provider: 'claude', model: 'opus', phaseModels: { review: 'codex:gpt-6.1-sol' }, autoApprovePlan: true, autoPush: true, subagents: true } });
+
+    fireEvent.change(screen.getByRole('combobox', { name: 'Repo' }), { target: { value: 'web-app' } });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Agent and model' }).textContent).toContain('Sonnet'));
+    expect(screen.getByRole('switch', { name: /^Autopilot/ }).getAttribute('aria-checked')).toBe('false');
+  });
+
+  it('sends what the operator turned off, so the repo\'s default does not come back', async () => {
+    render(<NewJobPage />);
+    await screen.findByRole('option', { name: 'Opus-App' });
+    fireEvent.change(screen.getByRole('combobox', { name: 'Repo' }), { target: { value: 'opus-app' } });
+    await waitFor(() => expect(screen.getByRole('switch', { name: /^Subagents/ }).getAttribute('aria-checked')).toBe('true'));
+    fireEvent.click(screen.getByRole('switch', { name: /^Subagents/ }));
+    fireEvent.change(screen.getByPlaceholderText('ABC-123'), { target: { value: 'ABC-1' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create job' }));
+    await waitFor(() => expect(createJob).toHaveBeenCalled());
+    expect(createJob.mock.calls[0]![0]).toMatchObject({ config: { subagents: false } });
+  });
+
+  it('says Codex cannot use subagents when Codex is the agent', async () => {
+    render(<NewJobPage />);
+    await screen.findByRole('option', { name: 'Web-App' });
+    expect(screen.queryByText(/Codex cannot use subagents/)).toBeNull();
+    pick('Agent and model', /GPT-6\.1 Sol/);
+    expect(screen.getByText(/Codex cannot use subagents/)).toBeTruthy();
+  });
+
+  it('a key Jira does not have in its project is shown under the key field', async () => {
+    createJob.mockImplementation(async () => { throw Object.assign(new Error('ABC has no issue ABC-9999; check the key'), { code: 'ticket_not_found' }); });
+    render(<NewJobPage />);
+    await screen.findByRole('option', { name: 'Web-App' });
+    fireEvent.change(screen.getByPlaceholderText('ABC-123'), { target: { value: 'ABC-9999' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create job' }));
+    const alert = await screen.findByRole('alert', { name: 'Ticket key problem' });
+    expect(alert.textContent).toBe('ABC has no issue ABC-9999; check the key');
+    expect(go).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByPlaceholderText('ABC-123'), { target: { value: 'ABC-999' } });
+    expect(screen.queryByRole('alert', { name: 'Ticket key problem' })).toBeNull();
   });
 });

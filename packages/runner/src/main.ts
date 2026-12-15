@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 import { realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { ClaudeAdapter, CodexAdapter, type ProviderAdapter } from '@runner-next/providers';
 import { codexHome, loadRunnerConfig, type RunnerConfig } from './config.js';
+import { desktopFile, readAppBrowser } from './app-browser.js';
 import { ControlPlaneClient } from './client.js';
 import { run } from './exec.js';
 import { runLoop } from './loop.js';
@@ -42,6 +44,7 @@ async function cli(argv: string[]): Promise<void> {
   await runLoop({
     cfg, client: new ControlPlaneClient(cfg), adapters: createAdapters(cfg), run, newId: randomUUID,
     host: async profile => createCodeHost(profile, await withSavedSecrets(process.env, secrets)), env: process.env, secrets, skills, log,
+    appBrowser: () => readAppBrowser(desktopFile(process.env, homedir())),
   }, ctrl.signal);
   log('runner stopped');
 }

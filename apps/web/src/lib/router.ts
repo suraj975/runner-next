@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react';
 
 export type Route =
   | { page: 'board'; q: string }
-  | { page: 'job'; id: string }
+  | { page: 'job'; id: string; file?: string }
+  | { page: 'key'; key: string }
   | { page: 'new'; ticket: string }
   | { page: 'repos' }
   | { page: 'skills' }
@@ -16,7 +17,9 @@ export function parseRoute(hash: string): Route {
   const [path = '/', search = ''] = (hash.replace(/^#/, '') || '/').split('?');
   const param = (name: string) => new URLSearchParams(search).get(name) ?? '';
   const job = /^\/jobs\/([^/]+)$/.exec(path);
-  if (job) return { page: 'job', id: decodeURIComponent(job[1]!) };
+  if (job) return { page: 'job', id: decodeURIComponent(job[1]!), ...(param('file') ? { file: param('file') } : {}) };
+  const key = /^\/key\/([^/]+)$/.exec(path);
+  if (key) return { page: 'key', key: decodeURIComponent(key[1]!) };
   if (path === '/new') return { page: 'new', ticket: param('ticket') };
   if (path === '/repos') return { page: 'repos' };
   if (path === '/skills') return { page: 'skills' };

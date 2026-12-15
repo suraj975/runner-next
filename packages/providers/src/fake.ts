@@ -9,6 +9,8 @@ export type FakeStep =
   | { write: { path: string; content: string } }
   | { waitForMessage: true }
   | { sleep: number }
+  /** The account's usage limit refuses the request: the agent says this line and the turn ends there. */
+  | { limit: string }
   | { endTurn: { usd: number } };
 
 export type FakeScript = (opts: SessionOptions, received: string[]) => FakeStep[];
@@ -74,9 +76,11 @@ class FakeSession implements AgentSession {
     const steps = this.script(this.rec.opts, [...this.rec.received]);
     let usd = 0;
     let interrupted = false;
+    let limit: string | null = null;
     for (const step of steps) {
       await tick();
       if (this.interruptFlag) { interrupted = true; break; }
+      if ('limit' in step) { limit = step.limit; this.queue.push({ type: 'text', text: limit }); break; }
       if ('endTurn' in step) { usd = step.endTurn.usd; break; }
       if ('waitForMessage' in step) {
         if (this.unconsumed > 0) { this.unconsumed--; continue; }
@@ -101,6 +105,8 @@ class FakeSession implements AgentSession {
     }
     if (interrupted || this.interruptFlag) {
       this.queue.push({ type: 'turn_end', reason: 'interrupted', usage: null });
+    } else if (limit !== null) {
+      this.queue.push({ type: 'turn_end', reason: 'usage_limit', usage: null, error: limit });
     } else {
       this.queue.push({ type: 'turn_end', reason: 'completed', usage: { usd, inputTokens: 0, outputTokens: 0, cachedTokens: 0, model: this.rec.model } });
     }

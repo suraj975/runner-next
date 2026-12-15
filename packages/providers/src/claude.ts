@@ -133,11 +133,21 @@ export class CostTracker {
   }
 }
 
-export function mapResult(r: ResultLike, model: string, interrupted: boolean, turnUsd = r.total_cost_usd): Extract<AgentEvent, { type: 'turn_end' }> {
+/**
+ * The agent's own line when the account's usage limit refused the request, else null. The SDK answers such a request
+ * with an assistant message it marks `rate_limit`, then ends the turn as a success.
+ */
+export function usageLimitLine(m: { type: string; error?: string; message?: { content?: Array<{ type: string; text?: string }> } }): string | null {
+  if (m.type !== 'assistant' || m.error !== 'rate_limit') return null;
+  return m.message?.content?.find(b => b.type === 'text')?.text ?? 'the agent reported a usage limit';
+}
+
+export function mapResult(r: ResultLike, model: string, interrupted: boolean, turnUsd = r.total_cost_usd, limit: string | null = null): Extract<AgentEvent, { type: 'turn_end' }> {
   const usage = {
     usd: turnUsd, inputTokens: r.usage.input_tokens ?? 0, outputTokens: r.usage.output_tokens ?? 0,
     cachedTokens: r.usage.cache_read_input_tokens ?? 0, model,
   };
+  if (limit !== null) return { type: 'turn_end', reason: 'usage_limit', usage, error: limit };
   if (r.subtype === 'success') return { type: 'turn_end', reason: 'completed', usage };
   if (r.subtype === 'error_during_execution' && interrupted) return { type: 'turn_end', reason: 'interrupted', usage };
   return { type: 'turn_end', reason: 'error', usage, error: r.errors?.join('; ') || r.subtype };
@@ -150,6 +160,7 @@ class ClaudeSession implements AgentSession {
   private id: string | null;
   private model: string;
   private interrupted = false;
+  private limit: string | null = null;
 
   constructor(opts: SessionOptions, private readonly costs: CostTracker) {
     this.id = opts.resumeSessionId;
@@ -176,6 +187,8 @@ class ClaudeSession implements AgentSession {
       this.id = m.session_id;
       this.out.push({ type: 'session', sessionId: m.session_id });
     } else if (m.type === 'assistant') {
+      // A later answer without the mark means the tool's own retry got through.
+      this.limit = usageLimitLine(m as unknown as Parameters<typeof usageLimitLine>[0]);
       for (const block of m.message.content) {
         if (block.type === 'text') this.out.push({ type: 'text', text: block.text });
         else if (block.type === 'tool_use') this.out.push({ type: 'tool_use', id: block.id, name: block.name, input: block.input });
@@ -186,8 +199,9 @@ class ClaudeSession implements AgentSession {
       }
     } else if (m.type === 'result') {
       const r = m as unknown as ResultLike;
-      this.out.push(mapResult(r, this.model, this.interrupted, this.costs.delta(this.id ?? 'unknown', r.total_cost_usd)));
+      this.out.push(mapResult(r, this.model, this.interrupted, this.costs.delta(this.id ?? 'unknown', r.total_cost_usd), this.limit));
       this.interrupted = false;
+      this.limit = null;
     }
   }
 
