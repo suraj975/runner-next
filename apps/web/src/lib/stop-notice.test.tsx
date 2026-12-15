@@ -13,6 +13,13 @@ describe('stopNotice', () => {
     expect(stopNotice(job)).toBe('The browser check could not start: the admin app did not start: port 5055 is in use by the admin preview of job j2; stop it and start the preview again');
   });
 
+  it('a job the agent account\'s usage limit stopped says so, with the agent\'s own line, in any phase', () => {
+    const line = "You've hit your individual spend limit · your 5-hour limit resets 4:40pm (Asia/Dubai)";
+    const words = `The agent's account hit its usage limit. Retry when it has reset. (${line})`;
+    expect(stopNotice({ status: 'needs_input', phase: 'review', reason: 'usage_limit', reasonDetail: line } as JobState)).toBe(words);
+    expect(stopNotice({ status: 'needs_input', phase: 'ui_check', reason: 'usage_limit', reasonDetail: `${line}\nmore` } as JobState)).toBe(words);
+  });
+
   it('a job waiting for the operator\'s own browser check is not a stop', () => {
     expect(stopNotice({ status: 'needs_input', phase: 'ui_check', reason: 'ui_check_by_operator', reasonDetail: 'the browser check of environment UAT is made by the operator' } as JobState)).toBeNull();
   });

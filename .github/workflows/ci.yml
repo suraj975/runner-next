@@ -22,6 +22,9 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y bubblewrap socat
       - run: npm ci
+        env:
+          # The desktop app's tests and types need no Electron binary.
+          ELECTRON_SKIP_BINARY_DOWNLOAD: 1
       - run: npm run typecheck
       - run: npm test
       - run: npm run check:public

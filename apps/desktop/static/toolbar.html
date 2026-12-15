@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>App browser toolbar</title>
+<style>
+  :root { color-scheme: light dark; --bar: #f0f0f3; --card: #fff; --border: #e0e1e6; --text: #1c2024; --muted: #60646c; --brand: #2f6fd0; --soft: #e6f4fe; --green: #207c54; }
+  @media (prefers-color-scheme: dark) { :root { --bar: #212225; --card: #18191b; --border: #2e3135; --text: #edeef0; --muted: #b0b4ba; --brand: #70b8ff; --soft: #0d2847; --green: #3dd68c; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; height: 84px; overflow: hidden; background: var(--bar); color: var(--text); font: 12.5px system-ui, sans-serif; user-select: none; }
+  #tabs { display: flex; align-items: flex-end; gap: 2px; height: 40px; padding: 6px 8px 0; overflow: hidden; }
+  .tab { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 240px; flex: 0 1 auto; height: 34px; padding: 0 6px 0 12px; border-radius: 8px 8px 0 0; color: var(--muted); }
+  .tab[aria-selected="true"] { background: var(--card); color: var(--text); font-weight: 500; }
+  .tab .label { all: unset; min-width: 0; flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; cursor: default; line-height: 34px; }
+  .tab .mark { flex: none; font-size: 11px; color: var(--brand); }
+  .tab .mark.done { color: var(--green); }
+  button.icon { all: unset; flex: none; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 6px; color: var(--muted); font-size: 14px; cursor: default; }
+  button.icon:hover:not(:disabled) { background: var(--border); color: var(--text); }
+  button.icon:disabled { opacity: .35; }
+  button:focus-visible, input:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; }
+  #row { display: flex; align-items: center; gap: 6px; height: 44px; padding: 0 10px; background: var(--card); border-bottom: 1px solid var(--border); }
+  #address { flex: 1; min-width: 0; height: 28px; padding: 0 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bar); color: var(--text); font: 12px ui-monospace, Menlo, Consolas, monospace; user-select: text; }
+  #agent { flex: none; padding: 3px 9px; border-radius: 999px; background: var(--soft); color: var(--brand); font-weight: 500; white-space: nowrap; }
+  #agent.done { background: transparent; color: var(--green); }
+</style>
+</head>
+<body>
+<div id="tabs" role="tablist" aria-label="Tabs"></div>
+<div id="row">
+  <button class="icon" id="back" type="button" aria-label="Back">←</button>
+  <button class="icon" id="forward" type="button" aria-label="Forward">→</button>
+  <button class="icon" id="reload" type="button" aria-label="Reload">↻</button>
+  <span id="agent" hidden></span>
+  <input id="address" type="text" aria-label="Address" spellcheck="false" autocomplete="off">
+</div>
+<script>
+  const $ = id => document.getElementById(id);
+  const act = window.appBrowser.act;
+  const el = (tag, props, ...children) => { const node = Object.assign(document.createElement(tag), props); node.append(...children); return node; };
+  let shown = null;
+  window.appBrowser.onState(state => {
+    const front = state.tabs.find(t => t.id === state.active);
+    $('tabs').replaceChildren(
+      ...state.tabs.map(t => {
+        const tab = el('div', { className: 'tab', role: 'tab' },
+          ...(t.agent ? [el('span', { className: `mark${t.done ? ' done' : ''}`, textContent: t.done ? '✓' : '●', title: t.done ? 'The agent has finished with this tab' : 'An agent is driving this tab' })] : []),
+          el('button', { className: 'label', type: 'button', textContent: t.label, title: t.label, onclick: () => act('select', t.id) }),
+          el('button', { className: 'icon', type: 'button', textContent: '×', ariaLabel: `Close ${t.label}`, onclick: () => act('close', t.id) }));
+        tab.setAttribute('aria-selected', String(t.id === state.active));
+        return tab;
+      }),
+      el('button', { className: 'icon', type: 'button', textContent: '+', ariaLabel: 'New tab', onclick: () => act('new') }));
+    $('back').disabled = !state.canGoBack;
+    $('forward').disabled = !state.canGoForward;
+    $('agent').hidden = !front?.agent;
+    $('agent').className = front?.done ? 'done' : '';
+    $('agent').textContent = front?.done ? 'The agent has finished' : 'An agent is driving this tab';
+    // The bar follows the page, except while the operator is typing an address into it.
+    const url = front && front.url !== 'about:blank' && !front.url.includes('/waiting/') ? front.url : '';
+    if (document.activeElement !== $('address') || shown !== front?.id) $('address').value = url;
+    if (shown !== front?.id && front && !url && !front.agent) $('address').focus();
+    shown = front?.id ?? null;
+  });
+  for (const id of ['back', 'forward', 'reload']) $(id).addEventListener('click', () => act(id));
+  $('address').addEventListener('keydown', e => {
+    if (e.key !== 'Enter') return;
+    act('navigate', $('address').value);
+    $('address').blur();
+  });
+  $('address').addEventListener('focus', () => $('address').select());
+</script>
+</body>
+</html>

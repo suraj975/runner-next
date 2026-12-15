@@ -56,6 +56,8 @@ npm run service -- install
   --runner-config <runner config>`.
 - **PATH:** the service keeps the PATH from when you installed it, so git, the agent CLIs and pnpm are found. Install
   again after changing it.
+- **Board slow while the machine is busy?** On macOS a service installed by an older copy runs below
+  your apps and waits its turn. Run `npm run service -- install` again.
 - `npm run service -- status` says whether it is running; `npm run service -- uninstall` stops it and removes it.
 - **Platforms:** macOS (a launchd agent) and Linux (a systemd user unit). Not Windows yet.
 
@@ -65,6 +67,27 @@ In Chrome or Edge, open the board, then the install icon at the right end of the
 save and share, Install page as app). Runner Next then has its own window and its own icon in the Dock or taskbar.
 Install it from the address you use, `http://127.0.0.1:5173` with `npm start`: the app shares that address's
 sign-in. In Safari: File, Add to Dock.
+
+### The desktop app
+
+```sh
+npm run desktop
+```
+
+opens Runner Next in its own window, signed in, with the number of jobs waiting for you on the Dock or the tray. It
+is the same board; the server stays what `npm start` or the login service runs. If nothing is running, the window
+offers **Start Runner Next** and starts it with the Node 22 it finds (the one that last ran it, your `PATH`, nvm,
+then the usual install folders; of those, the one the installed modules were built for); quitting the app leaves
+it running.
+
+The app has a second window, the **App browser**: a browser with tabs and its own sign-ins, kept in
+`~/.runner-next/desktop/app-browser`. While the app is open, a check "In my Chrome" and an agent's question about a
+page run in a tab there, not in your Chrome, so they need no Chrome extension and no Claude sign-in in Chrome. Sign
+in to your UAT there once. See [Preview and browser checks](using.md#preview-and-browser-checks).
+
+It is written for macOS, Windows and Linux and has been run on macOS. There is no installer yet: it runs from the
+repository, and `runner-next://job/<id>` links, which open a job in the app, wait for the installer on macOS and
+Linux.
 
 The rest of this page is the manual way, for running the parts yourself or on separate machines.
 

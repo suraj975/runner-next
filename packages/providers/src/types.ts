@@ -7,7 +7,8 @@ export type AgentEvent =
   | { type: 'text'; text: string }
   | { type: 'tool_use'; id: string; name: string; input: unknown }
   | { type: 'tool_result'; id: string; ok: boolean }
-  | { type: 'turn_end'; reason: 'completed' | 'interrupted' | 'error'; usage: Usage | null; error?: string };
+  /** `usage_limit`: the account's limit refused the request; `error` is the agent's own line about it. */
+  | { type: 'turn_end'; reason: 'completed' | 'interrupted' | 'error' | 'usage_limit'; usage: Usage | null; error?: string };
 
 export interface PhaseTool {
   name: string;

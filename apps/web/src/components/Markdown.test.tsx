@@ -138,3 +138,21 @@ describe('Markdown links to what it names', () => {
     expect(screen.queryAllByRole('link')).toHaveLength(0);
   });
 });
+
+describe('more links in a reply (plan 51)', () => {
+  const links = {
+    jira: null, projects: [], code: null, branch: null, jobId: 'job-1', jobProjects: ['MANUAL'], files: ['src/sum.mjs'],
+    rules: [{ name: 'Incidents', pattern: 'INC{number}', url: 'https://desk.example.com/incident/{number}' }],
+  };
+  const at = (text: string) => render(<LinksContext.Provider value={links}><Markdown text={text} /></LinksContext.Provider>);
+
+  it('opens a rule\'s address in a new tab, and a job or a changed file here', () => {
+    at('See INC42 and MANUAL-60; I changed `src/sum.mjs` and sum.mjs.\n\n```\nINC42 src/sum.mjs\n```');
+    expect(screen.getByRole('link', { name: 'INC42' }).getAttribute('target')).toBe('_blank');
+    expect(screen.getByRole('link', { name: 'MANUAL-60' }).getAttribute('href')).toBe('#/key/MANUAL-60');
+    expect(screen.getByRole('link', { name: 'MANUAL-60' }).hasAttribute('target')).toBe(false);
+    expect(screen.getByRole('link', { name: 'src/sum.mjs' }).getAttribute('href')).toBe('#/jobs/job-1?file=src%2Fsum.mjs');
+    expect(screen.getByRole('link', { name: 'sum.mjs' }).hasAttribute('target')).toBe(false);
+    expect(screen.getAllByRole('link')).toHaveLength(4);
+  });
+});

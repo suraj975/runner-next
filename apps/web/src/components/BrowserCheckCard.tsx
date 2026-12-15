@@ -11,7 +11,7 @@ interface Check {
 export type LoadArtifact = (artifactId: string) => Promise<string>;
 export type LoadFile = (artifactId: string, fileId: string) => Promise<string>;
 
-const SOURCE: Record<string, string> = { headless: 'headless browser', 'claude-in-chrome': 'Claude in Chrome', operator: 'sent by the operator' };
+const SOURCE: Record<string, string> = { headless: 'headless browser', 'claude-in-chrome': 'Claude in Chrome', 'app-browser': 'the app browser', operator: 'sent by the operator' };
 const MARK: Record<string, [string, string]> = { passed: ['✓', 'text-emerald-700'], failed: ['✗', 'text-rose-700'] };
 
 const firstSentence = (s: string) => s.trim().match(/^.*?[.!?](?=\s|$)/)?.[0] ?? s.trim();

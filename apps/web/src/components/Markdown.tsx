@@ -1,6 +1,6 @@
 import { useContext, useState, type ReactNode } from 'react';
 import { Diagram } from './Diagram';
-import { commitHref, LinksContext, splitRefs, type Links } from '../lib/links';
+import { commitHref, LinksContext, splitRefs, type Links, type Part } from '../lib/links';
 
 const INLINE = new RegExp([
   '`[^`]+`',
@@ -14,16 +14,21 @@ const INLINE = new RegExp([
 
 const LINK = 'text-blue-700 underline';
 
-/** Plain text with the tickets, pull requests and branch it names as links. */
+type Link = Exclude<Part, string>;
+
+/** An address elsewhere opens in a new tab; a job or a changed file opens here. */
+const target = (p: Link) => p.internal ? {} : { target: '_blank', rel: 'noreferrer' };
+
+/** Plain text with the tickets, pull requests, rules' text, jobs and files it names as links. */
 function plain(L: Links | null, s: string, at: number): ReactNode[] {
   if (!L) return [s];
-  return splitRefs(s, L).map((p, i) => typeof p === 'string' ? p : <a key={`r${at}-${i}`} href={p.href} target="_blank" rel="noreferrer" className={LINK}>{p.text}</a>);
+  return splitRefs(s, L).map((p, i) => typeof p === 'string' ? p : <a key={`r${at}-${i}`} href={p.href} {...target(p)} className={LINK}>{p.text}</a>);
 }
 
-/** The link for code that is wholly one reference, such as `EST-3811`. */
-function whole(L: Links, code: string): string | null {
+/** The link for code that is wholly one reference, such as `EST-3811` or `src/app.ts`. */
+function whole(L: Links, code: string): Link | null {
   const parts = splitRefs(code, L);
-  return parts.length === 1 && typeof parts[0] !== 'string' ? parts[0]!.href : null;
+  return parts.length === 1 && typeof parts[0] !== 'string' ? parts[0]! : null;
 }
 
 /** Inline code, bold, italics, strikethrough and links; everything else is text. React escapes it, so agent output cannot inject markup. */
@@ -36,8 +41,9 @@ function inline(L: Links | null, s: string): ReactNode[] {
     const k = m.index;
     if (t.startsWith('`')) {
       const code = <code key={k} className="rounded bg-ink-100 px-1 py-px font-mono text-[0.85em] text-ink-800 [overflow-wrap:anywhere]">{t.slice(1, -1)}</code>;
-      const ref = L ? commitHref(t.slice(1, -1), L) ?? whole(L, t.slice(1, -1)) : null;
-      out.push(ref ? <a key={k} href={ref} target="_blank" rel="noreferrer" className="text-blue-700 underline">{code}</a> : code);
+      const commit = L && commitHref(t.slice(1, -1), L);
+      const ref: Link | null = commit ? { text: t, href: commit } : L ? whole(L, t.slice(1, -1)) : null;
+      out.push(ref ? <a key={k} href={ref.href} {...target(ref)} className="text-blue-700 underline">{code}</a> : code);
     }
     else if (t.startsWith('**')) out.push(<strong key={k} className="font-semibold">{inline(L, t.slice(2, -2))}</strong>);
     else if (t.startsWith('~~')) out.push(<del key={k}>{inline(L, t.slice(2, -2))}</del>);

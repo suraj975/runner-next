@@ -30,6 +30,18 @@ describe('npm run open', () => {
     expect(() => openConfig({ argv: ['--config'], home: fresh() })).toThrow('--config needs a file');
   });
 
+  it('--print is taken beside --config: the link is printed for the desktop app instead of opened (plan 53)', () => {
+    const home = fresh();
+    expect(openConfig({ argv: ['--print'], home })).toBe(join(home, 'control-plane.json'));
+    expect(openConfig({ argv: ['--print', '--config', '/etc/rn/cp.json'], home })).toBe('/etc/rn/cp.json');
+  });
+
+  it('npm start also records the Node it runs with, which the desktop app starts Runner Next with (plan 53)', () => {
+    const home = fresh();
+    writeRunning(home, '/srv/rn/control-plane.json', '/n/bin/node');
+    expect(JSON.parse(readFileSync(join(home, 'running.json'), 'utf8'))).toEqual({ controlPlaneConfig: '/srv/rn/control-plane.json', node: '/n/bin/node' });
+  });
+
   it('the link carries the one-time code to the sign-in page', () => {
     expect(signInLink('http://127.0.0.1:5173', 'rn_c_a+b')).toBe('http://127.0.0.1:5173/#/sign-in?code=rn_c_a%2Bb');
   });

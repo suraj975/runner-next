@@ -3,7 +3,28 @@ import { canSendBackToFix, type JobState } from '@runner-next/core';
 import { ImageThumb } from './ImageThumb';
 
 interface Plan { acceptanceCriteria?: string[]; steps?: Array<{ title: string }> }
-interface Report { steps?: Array<{ title: string; status: string; note: string }>; acceptance?: Array<{ criterion: string; status: string; evidence: string }> }
+interface Report {
+  steps?: Array<{ title: string; status: string; note: string }>; acceptance?: Array<{ criterion: string; status: string; evidence: string }>;
+  tests?: { added: string[]; ran: string[]; noneAddedBecause?: string }; setAside?: Array<{ skill: string; why: string }>;
+}
+
+/** The tests the implementation added and ran, or why it added none, and the skill instructions it set aside (plan 49). */
+function TestsBlock({ report }: { report: Report }) {
+  const t = report.tests;
+  if (!t) return null;
+  return (
+    <section aria-label="Tests" className="min-w-0 space-y-1.5">
+      <h3 className={label}>Tests</h3>
+      <ul className="space-y-1 text-xs text-ink-700 [overflow-wrap:anywhere]">
+        {t.added.length
+          ? <li><span className="font-medium text-emerald-700">Added {t.added.length}</span> · <span className="font-mono">{t.added.join(', ')}</span></li>
+          : <li><span className="font-medium text-amber-700">No test added:</span> {t.noneAddedBecause}</li>}
+        {t.ran.length > 0 && <li>Ran <span className="font-mono">{t.ran.join('; ')}</span></li>}
+        {(report.setAside ?? []).map(a => <li key={a.skill}>Set aside <span className="font-mono">{a.skill}</span>: {a.why}</li>)}
+      </ul>
+    </section>
+  );
+}
 interface Review { verdict?: string; acceptance?: Array<{ criterion: string; status: string; note: string }> }
 interface Check { name: string; exitCode: number; durationMs: number; timedOut: boolean; outputTail: string }
 interface Verification { status: 'pass' | 'fail'; failure: string | null; checks: Check[]; headCommit: string }
@@ -237,6 +258,8 @@ export function EvidenceView({ plan: planText, report: reportText, review: revie
           </ul>
         </>}
       </section>
+
+      {report && <TestsBlock report={report} />}
 
       <section aria-label="Verification" className="min-w-0 space-y-1.5">
         <h3 className={`${label} flex flex-wrap items-center gap-2`}>

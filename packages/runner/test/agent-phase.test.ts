@@ -13,7 +13,7 @@ const skills = loadSkills([BUNDLED_SKILLS_DIR]);
 
 const std = getTemplate('standard');
 const plan = { summary: 'Add a hook', steps: [{ title: 'Write hook', detail: 'd', files: ['src/a.ts'] }], risks: [], readiness: 'ready' };
-const report = { steps: [{ title: 'Write hook', status: 'done', note: '' }], deviations: [] };
+const report = { steps: [{ title: 'Write hook', status: 'done', note: '' }], deviations: [], tests: { added: ['src/a.test.ts'], ran: ['npm test'] } };
 const submitPlan: FakeStep = { tool: 'submit_plan', input: plan };
 
 function ctx(job: JobState, phaseId: string, over: Partial<PhaseContext> = {}): PhaseContext {
@@ -385,6 +385,14 @@ describe('runAgentPhase', () => {
     expect(adapter.sessions[0]!.model).toBe('haiku');
   });
 
+  it('an agent stopped by its account\'s usage limit fails the phase as usage_limit, with its line and no reminder', async () => {
+    const line = "You've hit your individual spend limit · your 5-hour limit resets 4:40pm";
+    const { adapter, runPhase } = setup(jobs.implementationRunning(), () => [{ limit: line }]);
+    const out = await runPhase('implementation', 'pr2');
+    expect(out).toEqual({ kind: 'failed', reason: 'usage_limit', detail: line });
+    expect(adapter.sessions[0]!.received).toHaveLength(1);
+  });
+
   it('a quiet session gets one nudge, then the phase fails as stalled', async () => {
     const { adapter, deps, runPhase } = setup(jobs.implementationRunning(), once([{ say: 'starting' }, { sleep: 400 }, { tool: 'submit_implementation_report', input: report }]));
     deps.stallMs = 60;
@@ -487,7 +495,7 @@ describe('runAgentPhase', () => {
   it('a follow-up round after the push gets the operator\'s request, the plan and the last implementation report', () => {
     const job = { ...jobs.implementationRunning(), prUrl: 'https://github.com/acme/api/pull/7', followUps: [{ round: 2, body: 'Rename the button to Save', by: 'alice' }], followUpOpen: true };
     const prompt = buildPhasePrompt(ctx(job, 'implementation', {
-      implementationReport: JSON.stringify({ steps: [{ title: 'Create src/b.txt', status: 'done', note: 'LAST REPORT NOTE' }], deviations: [] }),
+      implementationReport: JSON.stringify({ steps: [{ title: 'Create src/b.txt', status: 'done', note: 'LAST REPORT NOTE' }], deviations: [], tests: { added: ['src/a.test.ts'], ran: ['npm test'] } }),
       review: JSON.stringify({ verdict: 'approve', findings: [{ severity: 'low', message: 'OLD FINDING' }] }),
     }));
     expect(prompt).toContain('## Follow-up round 2');
@@ -517,6 +525,24 @@ describe('runAgentPhase', () => {
     expect(adapter.sessions[0]!.opts.resumeSessionId).toBe('sess-from-analysis');
     expect(adapter.sessions[0]!.opts.access).toBe('read');
     expect(adapter.sessions[0]!.received[0]).toContain('please also cover the error path');
+  });
+
+  // The operator asked at the plan gate "check Jira"; the chat's look was answered "works only while a phase runs" and never left the runner.
+  it('a chat turn looks in the browser when the runner gives it the means, and says so when it does not', async () => {
+    const look = { tool: 'ask_browser', input: { url: 'https://jira.example.test/browse/ABC-1', question: 'Any comment after the plan was made?' } };
+    const run = async (askBrowser?: (url: string, question: string) => Promise<string>) => {
+      const { client, adapter, deps, worktree } = setup(jobs.planGate(), () => [look, { say: 'Nothing new.' }]);
+      const results: string[] = [];
+      const start = adapter.start.bind(adapter);
+      adapter.start = async opts => start({ ...opts, tools: opts.tools.map(t => t.name !== 'ask_browser' ? t : { ...t, handler: async (i: unknown) => { const r = await t.handler(i); results.push(r.text); return r; } }) });
+      client.queue('check jira', 'm1');
+      await runDiscussionTurn(deps, { job: client.job, generation: 1, phaseRunId: null, allowedDomains: [], profile, worktree, messages: client.messages, builderSessionId: 's1', ...(askBrowser ? { askBrowser } : {}) });
+      return results;
+    };
+    const asked: Array<[string, string]> = [];
+    expect(await run(async (url, question) => { asked.push([url, question]); return "Chrome's answer: no, the last is from Monday."; })).toEqual(["Chrome's answer: no, the last is from Monday."]);
+    expect(asked).toEqual([['https://jira.example.test/browse/ABC-1', 'Any comment after the plan was made?']]);
+    expect((await run())[0]).toMatch(/This runner has no browser to look with/);
   });
 
   it('at the push gate the chat is told the latest review findings and failed browser criteria, so "fix it" means them', async () => {

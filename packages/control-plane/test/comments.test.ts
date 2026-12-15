@@ -95,10 +95,10 @@ describe('comments on the change', () => {
     expect((await api('DELETE', `/jobs/${id}/comments/${c1}`)).json.code).toBe('comment_not_draft');
 
     start(id, 'implementation', 'p5');
-    const partial = JSON.stringify({ steps: [], deviations: [], operatorComments: [{ id: c1, outcome: 'addressed', note: 'one const now' }] });
+    const partial = JSON.stringify({ steps: [], deviations: [], tests: { added: ['src/a.test.ts'], ran: ['npm test'] }, operatorComments: [{ id: c1, outcome: 'addressed', note: 'one const now' }] });
     expect(() => report(id, 'p5', [{ type: 'phase.output_submitted', output: 'implementation_report', content: partial }])).toThrow(/comment_unanswered|has no answer/);
     expect(s.store.latestArtifact(id, 'implementation_report')).toBeNull();
-    const full = JSON.stringify({ steps: [], deviations: [], operatorComments: [
+    const full = JSON.stringify({ steps: [], deviations: [], tests: { added: ['src/a.test.ts'], ran: ['npm test'] }, operatorComments: [
       { id: c1, outcome: 'addressed', note: 'one const now' }, { id: c2, outcome: 'not_changed', note: 'x is the API name' },
     ] });
     report(id, 'p5', [{ type: 'phase.output_submitted', output: 'implementation_report', content: full }, { type: 'phase.succeeded', phaseId: 'implementation' }]);

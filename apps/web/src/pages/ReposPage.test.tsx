@@ -9,8 +9,8 @@ const profile = {
     { name: 'UAT', browserCheck: undefined as string | undefined, apps: [
       { name: 'admin', command: 'pnpm admin:uat', port: 5055, path: '/', startTimeoutSeconds: 180, changedPaths: ['apps/admin-portal/'] },
       { name: 'portal', command: 'pnpm portal:uat', port: 5056, path: '/en', startTimeoutSeconds: 180, changedPaths: [] },
-    ] },
-    { name: 'Dev', browserCheck: undefined as string | undefined, apps: [{ name: 'admin', command: 'pnpm admin:dev', port: 5055, path: '/', startTimeoutSeconds: 180, changedPaths: [] }] },
+    ], sites: [] as Array<{ name: string; url: string; signIn: boolean }> },
+    { name: 'Dev', browserCheck: undefined as string | undefined, apps: [{ name: 'admin', command: 'pnpm admin:dev', port: 5055, path: '/', startTimeoutSeconds: 180, changedPaths: [] }], sites: [] as Array<{ name: string; url: string; signIn: boolean }> },
   ],
   defaultEnvironment: 'UAT', browserCheck: { tool: 'playwright', onFail: 'report', maxFixRounds: 2 },
 };
@@ -32,6 +32,7 @@ vi.mock('../lib/api', () => ({
       shared: [{ host: 'pkgs.dev.azure.com', addedBy: 'alice', addedAt: '2026-11-28T09:00:00.000Z' }, { host: 'nodejs.org', addedBy: 'alice', addedAt: '2026-11-28T09:00:00.000Z' }],
       repos: [{ repoId: 'admin-app', hosts: ['registry.npmjs.org'] }],
     })),
+    models: vi.fn(async () => { throw new Error('no runner'); }),
     updateRepo: (id: string, b: unknown) => updateRepo(id, b),
     createRepo: (b: unknown) => createRepo(b),
   },
@@ -81,7 +82,7 @@ describe('Repos', () => {
     fireEvent.change(within(envs).getByRole('textbox', { name: 'Name of app 2 of UAT' }), { target: { value: 'portal' } });
     fireEvent.change(within(envs).getByRole('textbox', { name: 'Start command of UAT portal' }), { target: { value: 'pnpm portal:uat' } });
     fireEvent.change(within(envs).getByRole('textbox', { name: 'Changed paths of UAT portal' }), { target: { value: 'apps/customer-portal/, packages/portal-ui/' } });
-    fireEvent.click(within(envs).getByRole('radio', { name: 'Dev is the default' }));
+    fireEvent.change(within(within(form).getByRole('group', { name: 'Defaults for new jobs' })).getByRole('combobox', { name: 'Environment' }), { target: { value: 'Dev' } });
     fireEvent.click(within(envs).getByRole('button', { name: '+ Add environment' }));
     fireEvent.change(within(envs).getByRole('textbox', { name: 'Name of environment 3' }), { target: { value: 'Staging' } });
     fireEvent.change(within(envs).getByRole('textbox', { name: 'Start command of Staging app' }), { target: { value: 'pnpm admin:staging' } });
@@ -103,15 +104,37 @@ describe('Repos', () => {
     });
   });
 
+  it('sets the defaults for new jobs: agent, review agent, autopilot and subagents, beside the pipeline, environment and skill template', async () => {
+    render(<ReposPage />);
+    const card = await screen.findByRole('article', { name: 'Admin-App' });
+    expect(card.textContent).toMatch(/New jobs.*Claude · Sonnet.*autopilot off/);
+    fireEvent.click(within(card).getByRole('button', { name: 'Edit' }));
+    const form = screen.getByRole('region', { name: 'Edit admin-app' });
+    const block = within(form).getByRole('group', { name: 'Defaults for new jobs' });
+    expect(within(block).getByRole('combobox', { name: 'Skill template' })).toBeTruthy();
+    expect((within(block).getByRole('combobox', { name: 'Environment' }) as HTMLSelectElement).value).toBe('UAT');
+    fireEvent.keyDown(within(block).getByRole('button', { name: 'Default agent' }), { key: 'Enter' });
+    fireEvent.click(screen.getByRole('menuitemradio', { name: /Opus 5\.5/ }));
+    fireEvent.keyDown(within(block).getByRole('button', { name: 'Default review agent' }), { key: 'Enter' });
+    fireEvent.click(screen.getByRole('menuitemradio', { name: /GPT-6\.1 Sol/ }));
+    fireEvent.click(within(block).getByRole('switch', { name: /^Autopilot/ }));
+    fireEvent.click(within(block).getByRole('switch', { name: /^Subagents/ }));
+    fireEvent.click(within(form).getByRole('button', { name: 'Save revision' }));
+    await waitFor(() => expect(updateRepo).toHaveBeenCalled());
+    expect((updateRepo.mock.calls[0]![1] as { profile: unknown }).profile).toMatchObject({
+      jobDefaults: { agent: 'claude:opus', review: 'codex:gpt-6.1-sol', autopilot: true, subagents: true },
+    });
+  });
+
   it('sets the default pipeline and what a failed browser check does', async () => {
     render(<ReposPage />);
     const card = await screen.findByRole('article', { name: 'Admin-App' });
     expect(card.textContent).toMatch(/Browser check.*shown at the push approval/);
     fireEvent.click(within(card).getByRole('button', { name: 'Edit' }));
     const form = screen.getByRole('region', { name: 'Edit admin-app' });
-    const block = within(form).getByRole('group', { name: 'Pipeline and browser check' });
+    const block = within(form).getByRole('group', { name: 'Browser check' });
     expect((within(block).getByRole('spinbutton', { name: 'Fix rounds' }) as HTMLInputElement).disabled).toBe(true);
-    fireEvent.change(within(block).getByRole('combobox', { name: 'Default pipeline' }), { target: { value: 'standard-ui' } });
+    fireEvent.change(within(within(form).getByRole('group', { name: 'Defaults for new jobs' })).getByRole('combobox', { name: 'Pipeline' }), { target: { value: 'standard-ui' } });
     fireEvent.change(within(block).getByRole('combobox', { name: 'Browser' }), { target: { value: 'chrome-devtools' } });
     fireEvent.change(within(block).getByRole('combobox', { name: 'When a criterion fails' }), { target: { value: 'fix' } });
     fireEvent.change(within(block).getByRole('spinbutton', { name: 'Fix rounds' }), { target: { value: '3' } });
@@ -173,5 +196,67 @@ describe('Repos', () => {
     expect(rows[0]!.textContent).toBe('UATdefaultchecked in my Chromeadminpnpm admin:uatlocalhost:5055');
     expect(rows[2]!.textContent).toBe('Devadminpnpm admin:devlocalhost:5055');
     delete profile.environments[0]!.browserCheck;
+  });
+
+  it('a repo\'s card lists each environment\'s sites after its apps, and which need sign-in', async () => {
+    profile.environments[0]!.sites = [{ name: 'Admin', url: 'https://uat-admin.example.com', signIn: true }, { name: 'API', url: 'https://uat-api.example.com/v1', signIn: false }];
+    render(<ReposPage />);
+    const card = await screen.findByRole('article', { name: 'Admin-App' });
+    const rows = within(within(card).getByRole('table', { name: 'Environments' })).getAllByRole('row');
+    expect(rows.map(r => r.textContent)).toEqual([
+      'UATdefaultadminpnpm admin:uatlocalhost:5055', 'portalpnpm portal:uatlocalhost:5056/en',
+      'Adminsitehttps://uat-admin.example.comneeds sign-in', 'APIsitehttps://uat-api.example.com/v1',
+      'Devadminpnpm admin:devlocalhost:5055',
+    ]);
+    expect(within(card).getByRole('link', { name: 'https://uat-admin.example.com' }).getAttribute('href')).toBe('https://uat-admin.example.com');
+    profile.environments[0]!.sites = [];
+  });
+
+  it('in the desktop app a site opens in the app browser and the path is chosen from a folder dialog; a web browser has neither (plan 53)', async () => {
+    profile.environments[0]!.sites = [{ name: 'Admin', url: 'https://uat-admin.example.com', signIn: true }];
+    const first = render(<ReposPage />);
+    const plain = await screen.findByRole('article', { name: 'Admin-App' });
+    expect(within(plain).queryByRole('button', { name: 'Open Admin in the app browser' })).toBeNull();
+    fireEvent.click(within(plain).getByRole('button', { name: 'Edit' }));
+    expect(screen.queryByRole('button', { name: 'Choose folder…' })).toBeNull();
+    first.unmount();
+
+    const openInAppBrowser = vi.fn(async () => true);
+    const pickFolder = vi.fn(async (): Promise<string | null> => '/Users/me/src/other-app');
+    (window as unknown as { runnerDesktop?: unknown }).runnerDesktop = { openInAppBrowser, pickFolder, setWaiting: vi.fn(), show: vi.fn() };
+    try {
+      render(<ReposPage />);
+      const card = await screen.findByRole('article', { name: 'Admin-App' });
+      fireEvent.click(within(card).getByRole('button', { name: 'Open Admin in the app browser' }));
+      expect(openInAppBrowser).toHaveBeenCalledWith('https://uat-admin.example.com');
+      fireEvent.click(within(card).getByRole('button', { name: 'Edit' }));
+      const form = screen.getByRole('region', { name: 'Edit admin-app' });
+      fireEvent.click(within(form).getByRole('button', { name: 'Choose folder…' }));
+      await waitFor(() => expect((within(form).getByRole('textbox', { name: 'Path' }) as HTMLInputElement).value).toBe('/Users/me/src/other-app'));
+      // Closing the dialog without a choice keeps what was there.
+      pickFolder.mockResolvedValueOnce(null);
+      fireEvent.click(within(form).getByRole('button', { name: 'Choose folder…' }));
+      await waitFor(() => expect(pickFolder).toHaveBeenCalledTimes(2));
+      expect((within(form).getByRole('textbox', { name: 'Path' }) as HTMLInputElement).value).toBe('/Users/me/src/other-app');
+    } finally {
+      delete (window as unknown as { runnerDesktop?: unknown }).runnerDesktop;
+      profile.environments[0]!.sites = [];
+    }
+  });
+
+  it('adds sites to an environment, and an environment with a site may have no app', async () => {
+    render(<ReposPage />);
+    fireEvent.click(within(await screen.findByRole('article', { name: 'Admin-App' })).getByRole('button', { name: 'Edit' }));
+    const envs = within(screen.getByRole('region', { name: 'Edit admin-app' })).getByRole('group', { name: 'Environments' });
+    expect((within(envs).getByRole('button', { name: 'Remove admin from Dev' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(within(envs).getByRole('button', { name: 'Add site to Dev' }));
+    fireEvent.change(within(envs).getByRole('textbox', { name: 'Name of site 1 of Dev' }), { target: { value: 'Admin' } });
+    fireEvent.change(within(envs).getByRole('textbox', { name: 'Address of Dev Admin' }), { target: { value: 'https://dev-admin.example.com' } });
+    fireEvent.click(within(envs).getByRole('checkbox', { name: 'Dev Admin needs sign-in' }));
+    fireEvent.click(within(envs).getByRole('button', { name: 'Remove admin from Dev' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save revision' }));
+    await waitFor(() => expect(updateRepo).toHaveBeenCalled());
+    const [, body] = updateRepo.mock.calls[0]! as [string, { profile: { environments: Array<{ name: string; apps: unknown[]; sites: unknown[] }> } }];
+    expect(body.profile.environments[1]).toMatchObject({ name: 'Dev', apps: [], sites: [{ name: 'Admin', url: 'https://dev-admin.example.com', signIn: true }] });
   });
 });

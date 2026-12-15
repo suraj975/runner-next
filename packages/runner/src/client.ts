@@ -80,6 +80,11 @@ export class ControlPlaneClient {
     await this.call('POST', `/runner/jobs/${jobId}/ui-check-files`, { generation, files });
   }
 
+  /** The screenshots a Chrome question's session saved, kept with its answer (plan 52). */
+  async browserQuestionFiles(jobId: JobId, generation: number, questionId: string, files: Array<{ name: string; mimeType: string; base64: string }>): Promise<void> {
+    await this.call('POST', `/runner/jobs/${jobId}/browser-question-files`, { generation, questionId, files });
+  }
+
   async revokeUiCheckToken(jobId: JobId, generation: number, tokenId: string): Promise<void> {
     await this.call('POST', `/runner/jobs/${jobId}/ui-check-token/revoke`, { generation, tokenId });
   }

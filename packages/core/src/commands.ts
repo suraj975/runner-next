@@ -5,6 +5,9 @@ import { FixCommentSchema, type FixComment } from './comments.js';
 import { MessageAttachmentsSchema, type MessageAttachment } from './attachments.js';
 import { UI_CHECK_SESSION_BLOCKS } from './events.js';
 
+/** The ways a Chrome session says it could not look (plan 52), as the browser check's. */
+const BROWSER_SESSION_BLOCKS = UI_CHECK_SESSION_BLOCKS;
+
 export type OperatorCommand =
   | { type: 'createJob'; jobId: JobId; ticketKey: string; repoId: string; templateId: string; config: JobConfig; baseBranch?: string }
   /** `attachments`: the operator's files, resolved by the control plane from the uploads the command names; a message with files may have no text. */
@@ -36,7 +39,10 @@ export type OperatorCommand =
   /** The attached check session's check, stored as `artifactId`, waits for the screenshots it names. */
   | { type: 'holdUiCheck'; artifactId: string }
   /** The attached check session says it cannot check, and why. */
-  | { type: 'blockUiCheck'; reason: typeof UI_CHECK_SESSION_BLOCKS[number]; detail: string };
+  | { type: 'blockUiCheck'; reason: typeof UI_CHECK_SESSION_BLOCKS[number]; detail: string }
+  /** The attached Chrome session's answer to a phase's question, and the screenshots it saved (plan 52). */
+  | { type: 'answerBrowserQuestion'; questionId: string; answer: string; screenshots: string[] }
+  | { type: 'blockBrowserQuestion'; questionId: string; reason: typeof UI_CHECK_SESSION_BLOCKS[number]; detail: string };
 
 const c = <T extends string, S extends z.ZodRawShape>(type: T, shape: S) => z.object({ type: z.literal(type), ...shape }).strict();
 
@@ -64,6 +70,8 @@ export const OperatorCommandSchema: z.ZodType<OperatorCommand> = z.discriminated
   c('skipUiCheck', {}),
   c('holdUiCheck', { artifactId: z.string().min(1) }),
   c('blockUiCheck', { reason: z.enum(UI_CHECK_SESSION_BLOCKS), detail: z.string().min(1).max(2000) }),
+  c('answerBrowserQuestion', { questionId: z.string().min(1), answer: z.string().trim().min(1).max(4000), screenshots: z.array(z.string().min(1).max(1024)).max(10).default([]) }),
+  c('blockBrowserQuestion', { questionId: z.string().min(1), reason: z.enum(BROWSER_SESSION_BLOCKS), detail: z.string().min(1).max(2000) }),
 ]) as unknown as z.ZodType<OperatorCommand>;
 
 export interface LeaseView { holderId: string; generation: number; driver: 'daemon' | 'terminal' }
@@ -73,6 +81,7 @@ export const RUNNER_REPORT_EVENTS = [
   'phase.failed', 'turn.started', 'turn.ended', 'message.delivered', 'question.asked', 'cost.recorded',
   'verification.invalidated', 'terminal.detached', 'phase.context', 'preview.ready', 'preview.failed', 'preview.stopped',
   'pull_request.checked', 'pull_request.comments_read', 'pull_request.replied', 'attachments.downloaded', 'ui_check.blocked',
+  'browser_question.asked', 'browser_question.started', 'browser_question.blocked', 'browser_question.files',
 ] as const;
 
 export type RunnerReportEvent = (typeof RUNNER_REPORT_EVENTS)[number];

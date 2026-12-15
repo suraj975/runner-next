@@ -5,14 +5,17 @@ const att = (id: string, filename: string, mimeType: string, size = 10, ticket =
   ({ id, ticket, source, filename, mimeType, size });
 
 describe('attachmentKind', () => {
-  it('recognises Markdown and text by extension as well as by type, and keeps PDFs apart', () => {
+  it('recognises Markdown and text by extension as well as by type, and PDF and Word as documents', () => {
     expect(attachmentKind('notes.md', 'application/octet-stream')).toBe('text');
     for (const f of ['a.markdown', 'a.txt', 'a.json', 'a.yaml', 'a.yml', 'a.CSV']) expect(attachmentKind(f, 'application/octet-stream')).toBe('text');
     expect(attachmentKind('x', 'application/json')).toBe('text');
     expect(attachmentKind('x', 'text/plain')).toBe('text');
     expect(attachmentKind('shot.png', 'image/png')).toBe('image');
-    expect(attachmentKind('spec.pdf', 'application/pdf')).toBe('pdf');
-    expect(attachmentKind('spec.pdf', 'application/octet-stream')).toBe('pdf');
+    expect(attachmentKind('spec.pdf', 'application/pdf')).toBe('document');
+    expect(attachmentKind('spec.pdf', 'application/octet-stream')).toBe('document');
+    expect(attachmentKind('x', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document')).toBe('document');
+    expect(attachmentKind('Contract.DOCX', 'application/octet-stream')).toBe('document');
+    expect(attachmentKind('old.doc', 'application/msword')).toBeNull();
     expect(attachmentKind('a.zip', 'application/zip')).toBeNull();
   });
 });
@@ -25,6 +28,7 @@ describe('planAttachments', () => {
       att('3', 'huge.png', 'image/png', ATTACHMENT_LIMITS.imageBytes + 1),
       att('4', 'big.txt', 'text/plain', ATTACHMENT_LIMITS.textBytes + 1),
       att('5', 'spec.pdf', 'application/pdf'),
+      att('9', 'huge.pdf', 'application/pdf', ATTACHMENT_LIMITS.documentBytes + 1),
       att('6', 'archive.zip', 'application/zip'),
       att('7', '../../etc/evil name.md', 'text/markdown'),
       att('8', 'flow.png', 'image/png', 10, 'ABC-8', 'child'),
@@ -34,7 +38,8 @@ describe('planAttachments', () => {
       ['2', 'readme.md', 'text', null],
       ['3', null, 'image', 'too_big'],
       ['4', null, 'text', 'too_big'],
-      ['5', null, null, 'pdf'],
+      ['5', 'spec.pdf', 'document', null],
+      ['9', null, 'document', 'too_big'],
       ['6', null, null, 'unsupported'],
       ['7', '.._.._etc_evil_name.md', 'text', null],
       ['8', 'ABC-8-flow.png', 'image', null],

@@ -24,11 +24,11 @@ const ctx = (job: JobState, phaseId: string, over: Partial<PhaseContext> = {}): 
 
 describe('comments sent to Fix', () => {
   it('the report carries one answer per comment, and an answer needs a note', () => {
-    expect(ImplementationReportSchema.parse({ steps: [], deviations: [] }).operatorComments).toEqual([]);
-    const r = ImplementationReportSchema.parse({ steps: [], deviations: [], operatorComments: [{ id: 'c-1', outcome: 'addressed', note: 'removed' }] });
+    expect(ImplementationReportSchema.parse({ steps: [], deviations: [], tests: { added: ['src/a.test.ts'], ran: ['npm test'] } }).operatorComments).toEqual([]);
+    const r = ImplementationReportSchema.parse({ steps: [], deviations: [], tests: { added: ['src/a.test.ts'], ran: ['npm test'] }, operatorComments: [{ id: 'c-1', outcome: 'addressed', note: 'removed' }] });
     expect(r.operatorComments[0]).toEqual({ id: 'c-1', outcome: 'addressed', note: 'removed' });
-    expect(ImplementationReportSchema.safeParse({ steps: [], deviations: [], operatorComments: [{ id: 'c-1', outcome: 'maybe', note: 'x' }] }).success).toBe(false);
-    expect(ImplementationReportSchema.safeParse({ steps: [], deviations: [], operatorComments: [{ id: 'c-1', outcome: 'not_changed', note: '' }] }).success).toBe(false);
+    expect(ImplementationReportSchema.safeParse({ steps: [], deviations: [], tests: { added: ['src/a.test.ts'], ran: ['npm test'] }, operatorComments: [{ id: 'c-1', outcome: 'maybe', note: 'x' }] }).success).toBe(false);
+    expect(ImplementationReportSchema.safeParse({ steps: [], deviations: [], tests: { added: ['src/a.test.ts'], ran: ['npm test'] }, operatorComments: [{ id: 'c-1', outcome: 'not_changed', note: '' }] }).success).toBe(false);
   });
 
   it('the Fix prompt lists each comment with its id, place, quoted code, commit and text, and asks for an answer to each', () => {
@@ -62,7 +62,7 @@ describe('comments sent to Fix', () => {
   });
 
   it('a report the control plane refuses with comment_unanswered goes back to the agent, which answers and resubmits', async () => {
-    const partial = { steps: [], deviations: [], operatorComments: [{ id: 'c-1', outcome: 'addressed', note: 'removed' }] };
+    const partial = { steps: [], deviations: [], tests: { added: ['src/a.test.ts'], ran: ['npm test'] }, operatorComments: [{ id: 'c-1', outcome: 'addressed', note: 'removed' }] };
     const full = { ...partial, operatorComments: [...partial.operatorComments, { id: 'c-2', outcome: 'not_changed', note: 'API name' }] };
     const client = new FakeClient(fixing());
     client.onReport = r => {

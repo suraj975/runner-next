@@ -1,8 +1,11 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { spawn } from 'node:child_process';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { createInterface } from 'node:readline';
-import { browserEnv, browserMcpServer, devtoolsGuard, parseSecrets, proxyArgs, redactor, runProxy } from '../src/browser-mcp.js';
+import { browserEnv, browserMcpServer, devtoolsGuard, downloadNotes, parseSecrets, proxyArgs, redactor, runProxy } from '../src/browser-mcp.js';
 
 describe('the headless browser for UI checks', () => {
   it('masks every secret value in what the browser answers, also inside JSON strings and error call logs', () => {
@@ -26,7 +29,7 @@ describe('the headless browser for UI checks', () => {
     expect(s.command).toBe(process.execPath);
     expect(s.args).toEqual(expect.arrayContaining(['--headless', '--isolated', '--browser', 'chrome', '--allowed-origins', 'http://localhost:5055', '--output-dir', '/jobs/j1/ui-check/out', '--secrets', '/jobs/j1/ui-check/secrets.env']));
     expect(s.args[0]).toMatch(/browser-mcp\.(js|ts)$/);
-    expect(proxyArgs(s.args.slice(1))).toEqual({ tool: 'playwright', ...a, child: s.args.slice(3) });
+    expect(proxyArgs(s.args.slice(1))).toEqual({ tool: 'playwright', ...a, attach: null, child: s.args.slice(3) });
   });
 
   it('allows every app of the check: both origins reach Playwright in one list, and Chrome DevTools as one pattern each', () => {
@@ -78,6 +81,22 @@ describe('the Chrome DevTools guard', () => {
     expect(forwarded(g(call('fill', { uid: '1', value: 'PREVIEW_LOGIN_EMAIL is my user' }))).params.arguments.value).toBe('PREVIEW_LOGIN_EMAIL is my user');
   });
 
+  // Typed in one go, a sign-in page that redraws its field on every key lost one to three characters of 26, every time.
+  it('a secret goes to the browser a character at a time, as one call for each', () => {
+    const g = guard();
+    const steps = (r: ReturnType<typeof g>) => ('steps' in r ? r.steps ?? [] : []).map(m => ({ name: (m.params as { name: string }).name, ...(m.params as { arguments: Record<string, unknown> }).arguments }));
+    expect(steps(g(call('fill', { uid: '1_2', value: 'PREVIEW_LOGIN_PASSWORD', includeSnapshot: true })))).toEqual([
+      { name: 'fill', uid: '1_2', value: 's' }, { name: 'fill', uid: '1_2', value: 's3' }, { name: 'fill', uid: '1_2', value: 's3c' }, { name: 'fill', uid: '1_2', value: 's3cr' },
+      { name: 'fill', uid: '1_2', value: 's3cre' }, { name: 'fill', uid: '1_2', value: 's3cret', includeSnapshot: true },
+    ]);
+    expect(steps(g(call('type_text', { text: 'PREVIEW_LOGIN_PASSWORD', submitKey: 'Enter' }))).map(x => [x.text, x.submitKey])).toEqual([['s', undefined], ['3', undefined], ['c', undefined], ['r', undefined], ['e', undefined], ['t', 'Enter']]);
+    const form = steps(g(call('fill_form', { elements: [{ uid: '3', value: 'Dubai' }, { uid: '2', value: 'PREVIEW_LOGIN_PASSWORD' }] })));
+    expect(form[0]).toEqual({ name: 'fill', uid: '3', value: 'Dubai' });
+    expect(form.slice(1).map(x => [x.name, x.uid, x.value])).toEqual(['s', 's3', 's3c', 's3cr', 's3cre', 's3cret'].map(v => ['fill', '2', v]));
+    expect(steps(g(call('fill', { uid: '1', value: 'Dubai' })))).toEqual([]);
+    expect(steps(g(call('fill_form', { elements: [{ uid: '3', value: 'Dubai' }] })))).toEqual([]);
+  });
+
   it('saves every screenshot into the job folder, under the name the agent gave or a numbered one', () => {
     const g = guard();
     expect(forwarded(g(call('take_screenshot', { filePath: '/Users/me/worktree/criterion-1.png' }))).params.arguments).toEqual({ filePath: '/out/criterion-1.png', format: 'png' });
@@ -95,10 +114,11 @@ describe('the Chrome DevTools guard', () => {
 
 describe('the proxy around a browser MCP server', () => {
   it('passes the guarded calls to the browser, answers refusals itself, and masks secrets in every answer', async () => {
-    // A stand-in MCP server: answers each call with the text it was asked to type, and logs the call on stderr.
-    const fake = `require('readline').createInterface({ input: process.stdin }).on('line', l => { const m = JSON.parse(l);
-      process.stderr.write('got ' + JSON.stringify(m.params) + '\\n');
-      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: 'Typed text "' + (m.params.arguments?.text ?? '') + '"' }] } }) + '\\n'); });`;
+    // A stand-in MCP server: answers each call with everything it was asked to type so far, and logs the call on stderr.
+    const fake = `let typed = ''; require('readline').createInterface({ input: process.stdin }).on('line', l => { const m = JSON.parse(l);
+      typed += m.params.arguments?.text ?? '';
+      process.stderr.write('got ' + typed + ' ' + JSON.stringify(m.params) + '\\n');
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: 'Typed text "' + typed + '"' }] } }) + '\\n'); });`;
     const child = spawn(process.execPath, ['-e', fake], { stdio: ['pipe', 'pipe', 'pipe'] });
     const input = new PassThrough();
     const output = new PassThrough();
@@ -112,12 +132,206 @@ describe('the proxy around a browser MCP server', () => {
     input.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'new_page', arguments: { url: 'https://evil.example/' } } }) + '\n');
     input.write(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'type_text', arguments: { text: 'PREVIEW_LOGIN_PASSWORD' } } }) + '\n');
     await expect.poll(() => answers.length).toBe(2);
-    await expect.poll(() => errors.length).toBe(1);
+    await expect.poll(() => errors.length).toBe(6);
     child.kill();
     const [refused, typed] = answers.map(l => JSON.parse(l));
     expect(refused).toMatchObject({ id: 1, result: { isError: true } });
+    expect(typed).toMatchObject({ id: 2 });
     expect(typed.result.content[0].text).toBe('Typed text "<secret>PREVIEW_LOGIN_PASSWORD</secret>"');
-    expect(errors[0]).not.toContain('s3cret');
-    expect(errors[0]).not.toContain('evil.example');
+    expect(errors.join('\n')).not.toContain('s3cret');
+    expect(errors.join('\n')).not.toContain('evil.example');
+  });
+
+  // A stand-in that answers after a moment and keeps the order it was asked in; a fill of "bad" fails.
+  const slow = `const seen = []; require('readline').createInterface({ input: process.stdin }).on('line', l => { const m = JSON.parse(l); const a = m.params.arguments ?? {};
+    seen.push(m.params.name + ':' + (a.value ?? a.text ?? ''));
+    const failed = a.value === 'bad';
+    setTimeout(() => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { ...(failed ? { isError: true } : {}), content: [{ type: 'text', text: failed ? 'no such element' : 'seen ' + seen.join(',') }] } }) + '\\n'), 15); });`;
+  const stepped = (secrets: Record<string, string>) => {
+    const child = spawn(process.execPath, ['-e', slow], { stdio: ['pipe', 'pipe', 'pipe'] });
+    const input = new PassThrough();
+    const output = new PassThrough();
+    runProxy(child, { input, output, error: new PassThrough() }, { redact: l => l, guard: devtoolsGuard({ origins: [], outputDir: '/out', secrets }) });
+    const answers: Array<{ id: number; result: { isError?: boolean; content: Array<{ text: string }> } }> = [];
+    createInterface({ input: output }).on('line', l => answers.push(JSON.parse(l)));
+    const ask = (id: number, name: string, args: Record<string, unknown>) => input.write(JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } }) + '\n');
+    return { child, answers, ask };
+  };
+
+  it('sends a secret\'s steps one after the other, answers the agent once, and keeps its next calls waiting their turn', async () => {
+    const { child, answers, ask } = stepped({ EMAIL: 'a@b', PASSWORD: 'xy' });
+    ask(1, 'fill', { uid: '1', value: 'EMAIL' });
+    ask(2, 'fill', { uid: '2', value: 'PASSWORD' });
+    ask(3, 'click', { uid: '3' });
+    await expect.poll(() => answers.length).toBe(3);
+    child.kill();
+    expect(answers.map(x => x.id)).toEqual([1, 2, 3]);
+    expect(answers[0]!.result.content[0]!.text).toBe('seen fill:a,fill:a@,fill:a@b');
+    expect(answers[2]!.result.content[0]!.text).toBe('seen fill:a,fill:a@,fill:a@b,fill:x,fill:xy,click:');
+  });
+
+  it('a step that fails ends the call with that answer, and the next call still runs', async () => {
+    const { child, answers, ask } = stepped({ EMAIL: 'bad!' });
+    ask(1, 'fill_form', { elements: [{ uid: '9', value: 'bad' }, { uid: '1', value: 'EMAIL' }] });
+    ask(2, 'click', { uid: '3' });
+    await expect.poll(() => answers.length).toBe(2);
+    child.kill();
+    expect(answers[0]).toMatchObject({ id: 1, result: { isError: true, content: [{ text: 'no such element' }] } });
+    expect(answers[1]!.result.content[0]!.text).toBe('seen fill:bad,click:');
+  });
+});
+
+describe('attached to the desktop app\'s browser (plan 53)', () => {
+  const a = { tool: 'chrome-devtools' as const, outputDir: '/jobs/j1/ui-check/shots', secretsFile: '/jobs/j1/ui-check/secrets.env', attach: { browserUrl: 'http://127.0.0.1:9333', marker: 'm-42' } };
+
+  it('connects to the running browser instead of starting one, with the same privacy switches and no network rule for the shared browser', () => {
+    const p = proxyArgs(browserMcpServer({ ...a, origins: ['http://localhost:5055'] }).args.slice(1));
+    expect(p).toMatchObject({ tool: 'chrome-devtools', origins: ['http://localhost:5055'], outputDir: a.outputDir, secretsFile: a.secretsFile, attach: 'm-42' });
+    expect(p.child).toEqual(expect.arrayContaining(['--browserUrl', 'http://127.0.0.1:9333', '--workspace', a.outputDir,
+      '--no-usage-statistics', '--no-performance-crux', '--redactNetworkHeaders', '--no-javascript-evaluation', '--no-file-navigations', '--no-page-id-routing']));
+    expect(p.child.join(' ')).not.toMatch(/--headless|--isolated|--channel|--viewport|--allowedUrlPattern|--attach|--origins|--secrets|--output-dir/);
+  });
+
+  it('a question may open any site: no origins reach the proxy', () => {
+    const s = browserMcpServer({ ...a, origins: [] });
+    expect(s.args).not.toContain('--origins');
+    expect(proxyArgs(s.args.slice(1))).toMatchObject({ origins: [], attach: 'm-42' });
+    expect(proxyArgs(browserMcpServer({ tool: 'chrome-devtools', origins: ['http://localhost:5055'], outputDir: '/o', secretsFile: '/s' }).args.slice(1)).attach).toBeNull();
+  });
+
+  const call = (name: string, args: Record<string, unknown> = {}, id = 7) => ({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } });
+
+  it('the guard keeps the session to its one tab: no listing, selecting, opening or closing pages', () => {
+    const g = devtoolsGuard({ origins: [], outputDir: '/out', secrets: {}, attached: true });
+    for (const name of ['list_pages', 'select_page', 'new_page', 'close_page']) {
+      expect(g(call(name, { pageId: 1, url: 'https://example.com/' }))).toEqual({ reply: { jsonrpc: '2.0', id: 7, result: { isError: true, content: [{ type: 'text', text: expect.stringContaining('one tab') }] } } });
+    }
+    expect('forward' in g(call('navigate_page', { type: 'url', url: 'https://uat-admin.example.ae/settings' }))).toBe(true);
+    expect('forward' in g(call('take_snapshot'))).toBe(true);
+    const held = devtoolsGuard({ origins: ['http://localhost:5055'], outputDir: '/out', secrets: {}, attached: true });
+    expect('reply' in held(call('navigate_page', { type: 'url', url: 'https://example.com/' }))).toBe(true);
+    expect('forward' in held(call('navigate_page', { type: 'url', url: 'http://localhost:5055/x' }))).toBe(true);
+  });
+
+  // A stand-in for Chrome DevTools MCP attached to a browser with three pages; it echoes every call's name in order.
+  const fake = (pages: string) => `const seen = []; require('readline').createInterface({ input: process.stdin }).on('line', l => { const m = JSON.parse(l);
+    if (m.method !== 'tools/call') { process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: {} }) + '\\n'); return; }
+    seen.push(m.params.name + (m.params.arguments && m.params.arguments.pageId ? ':' + m.params.arguments.pageId : ''));
+    const text = m.params.name === 'list_pages' ? ${JSON.stringify(pages)} : m.params.name === 'navigate_page' ? 'Successfully navigated.\\n' + ${JSON.stringify(pages)} + '\\n## Console\\n1: a log line' : 'seen ' + seen.join(',');
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text }] } }) + '\\n'); });`;
+  const run = (pages: string) => {
+    const child = spawn(process.execPath, ['-e', fake(pages)], { stdio: ['pipe', 'pipe', 'pipe'] });
+    const input = new PassThrough();
+    const output = new PassThrough();
+    runProxy(child, { input, output, error: new PassThrough() }, { redact: l => l, guard: devtoolsGuard({ origins: [], outputDir: '/out', secrets: {}, attached: true }), attach: { marker: 'm-42' } });
+    const answers: Array<{ id: number; result: { isError?: boolean; content: Array<{ text: string }> } }> = [];
+    createInterface({ input: output }).on('line', l => answers.push(JSON.parse(l)));
+    return { child, input, answers };
+  };
+  const PAGES = '## Pages\n1: Toolbar (file:///app/toolbar.html) [selected]\n2: UAT admin (https://uat-admin.example.ae/)\n3: Waiting for the agent (http://127.0.0.1:4777/waiting/m-42)';
+
+  it('the proxy selects the session\'s own tab before the agent\'s first call, and the agent never sees that happen', async () => {
+    const { child, input, answers } = run(PAGES);
+    input.write(JSON.stringify({ jsonrpc: '2.0', id: 0, method: 'initialize', params: { capabilities: {} } }) + '\n');
+    input.write(JSON.stringify(call('navigate_page', { type: 'url', url: 'http://localhost:5055/' }, 1)) + '\n');
+    input.write(JSON.stringify(call('take_snapshot', {}, 2)) + '\n');
+    await expect.poll(() => answers.length).toBe(3);
+    child.kill();
+    expect(answers.map(x => x.id)).toEqual([0, 1, 2]);
+    expect(answers[2]!.result.content[0]!.text).toBe('seen list_pages,select_page:3,navigate_page,take_snapshot');
+  });
+
+  it('a page id the agent gives is replaced with its own tab\'s, so no call reaches the operator\'s tabs or another session\'s', async () => {
+    const { child, input, answers } = run(PAGES);
+    input.write(JSON.stringify(call('click', { uid: '1_2', pageId: 2 }, 1)) + '\n');
+    input.write(JSON.stringify(call('take_screenshot', { pageId: 1 }, 2)) + '\n');
+    await expect.poll(() => answers.length).toBe(2);
+    child.kill();
+    expect(answers[1]!.result.content[0]!.text).toBe('seen list_pages,select_page:3,click:3,take_screenshot:3');
+  });
+
+  it('an answer that lists the browser\'s pages shows the agent only its own', async () => {
+    const { child, input, answers } = run(PAGES);
+    input.write(JSON.stringify(call('navigate_page', { type: 'url', url: 'http://localhost:5055/' }, 1)) + '\n');
+    await expect.poll(() => answers.length).toBe(1);
+    child.kill();
+    expect(answers[0]!.result.content[0]!.text).toBe('Successfully navigated.\n## Pages\n3: Waiting for the agent (http://127.0.0.1:4777/waiting/m-42)\n## Console\n1: a log line');
+  });
+
+  it('a tab the operator closed while the session ran is answered as gone, and no later call reaches the browser', async () => {
+    const closing = `const seen = []; require('readline').createInterface({ input: process.stdin }).on('line', l => { const m = JSON.parse(l); seen.push(m.params.name);
+      const text = m.params.name === 'list_pages' ? ${JSON.stringify(PAGES)} : m.params.name === 'click' ? 'Error: The selected page has been closed. Call list_pages to see open pages.' : 'seen ' + seen.join(',');
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { ...(m.params.name === 'click' ? { isError: true } : {}), content: [{ type: 'text', text }] } }) + '\\n'); });`;
+    const child = spawn(process.execPath, ['-e', closing], { stdio: ['pipe', 'pipe', 'pipe'] });
+    const input = new PassThrough();
+    const output = new PassThrough();
+    runProxy(child, { input, output, error: new PassThrough() }, { redact: l => l, guard: devtoolsGuard({ origins: [], outputDir: '/out', secrets: {}, attached: true }), attach: { marker: 'm-42' } });
+    const answers: Array<{ id: number; result: { isError?: boolean; content: Array<{ text: string }> } }> = [];
+    createInterface({ input: output }).on('line', l => answers.push(JSON.parse(l)));
+    input.write(JSON.stringify(call('take_snapshot', {}, 1)) + '\n');
+    input.write(JSON.stringify(call('click', { uid: '1_2' }, 2)) + '\n');
+    await expect.poll(() => answers.length).toBe(2);
+    input.write(JSON.stringify(call('take_snapshot', {}, 3)) + '\n');
+    await expect.poll(() => answers.length).toBe(3);
+    child.kill();
+    expect(answers[0]!.result.content[0]!.text).toBe('seen list_pages,select_page,take_snapshot');
+    for (const x of answers.slice(1)) expect(x.result).toEqual({ isError: true, content: [{ type: 'text', text: expect.stringContaining('tab for this session is gone') }] });
+    expect(answers[2]!.result.content[0]!.text).not.toContain('list_pages');
+  });
+
+  it('when the tab is gone every call is answered with that, and nothing reaches another page', async () => {
+    const { child, input, answers } = run('## Pages\n1: UAT admin (https://uat-admin.example.ae/) [selected]');
+    input.write(JSON.stringify(call('take_snapshot', {}, 1)) + '\n');
+    input.write(JSON.stringify(call('click', { uid: '1_2' }, 2)) + '\n');
+    await expect.poll(() => answers.length).toBe(2);
+    child.kill();
+    for (const x of answers) expect(x.result).toEqual({ isError: true, content: [{ type: 'text', text: expect.stringContaining('tab for this session is gone') }] });
+  });
+});
+
+describe('a download in the app browser (plan 53)', () => {
+  it('names each finished file once, with its size and where it is, and never a file still being written', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'rn-dl-'));
+    const notes = downloadNotes(join(dir, 'downloads'));
+    expect(notes.peek()).toBeNull();
+    mkdirSync(join(dir, 'downloads'));
+    writeFileSync(join(dir, 'downloads', '.report.xlsx.part'), 'half');
+    expect(notes.peek()).toBeNull();
+    writeFileSync(join(dir, 'downloads', 'report.xlsx'), 'x'.repeat(2048));
+    expect(notes.peek()).toBe(`Downloaded: report.xlsx (2 KB), saved to ${join(dir, 'downloads', 'report.xlsx')}`);
+    expect(notes.peek()).toContain('report.xlsx');
+    notes.told();
+    expect(notes.peek()).toBeNull();
+    writeFileSync(join(dir, 'downloads', 'b.csv'), 'a,b');
+    expect(notes.peek()).toBe(`Downloaded: b.csv (3 bytes), saved to ${join(dir, 'downloads', 'b.csv')}`);
+  });
+
+  it('the proxy adds the line to the answer of the agent\'s next browser call, and to no other message', async () => {
+    const fake = `require('readline').createInterface({ input: process.stdin }).on('line', l => { const m = JSON.parse(l);
+      process.stdout.write(JSON.stringify(m.method === 'tools/list' ? { jsonrpc: '2.0', id: m.id, result: { tools: [] } } : { jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: 'clicked' }] } }) + '\\n'); });`;
+    const child = spawn(process.execPath, ['-e', fake], { stdio: ['pipe', 'pipe', 'pipe'] });
+    const input = new PassThrough();
+    const output = new PassThrough();
+    let pending: string | null = null;
+    let told = 0;
+    runProxy(child, { input, output, error: new PassThrough() }, { redact: l => l, guard: devtoolsGuard({ origins: [], outputDir: '/out', secrets: {} }), notes: { peek: () => pending, told: () => { told++; pending = null; } } });
+    const answers: Array<{ id: number; result: { content?: Array<{ text: string }> } }> = [];
+    createInterface({ input: output }).on('line', l => answers.push(JSON.parse(l)));
+    const call = (id: number, method: string) => input.write(JSON.stringify({ jsonrpc: '2.0', id, method, params: { name: 'click', arguments: {} } }) + '\n');
+    call(1, 'tools/call');
+    await vi.waitFor(() => expect(answers).toHaveLength(1));
+    pending = 'Downloaded: report.xlsx (2 KB), saved to /out/downloads/report.xlsx';
+    call(2, 'tools/list');
+    await vi.waitFor(() => expect(answers).toHaveLength(2));
+    call(3, 'tools/call');
+    await vi.waitFor(() => expect(answers).toHaveLength(3));
+    call(4, 'tools/call');
+    await vi.waitFor(() => expect(answers).toHaveLength(4));
+    child.kill();
+    expect(answers[0]!.result.content!.map(c => c.text)).toEqual(['clicked']);
+    expect(answers[1]!.result.content).toBeUndefined();
+    expect(answers[2]!.result.content!.map(c => c.text)).toEqual(['clicked', 'Downloaded: report.xlsx (2 KB), saved to /out/downloads/report.xlsx']);
+    expect(answers[3]!.result.content!.map(c => c.text)).toEqual(['clicked']);
+    expect(told).toBe(1);
   });
 });

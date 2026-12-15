@@ -13,6 +13,7 @@
     "start": "node scripts/start.mjs",
     "open": "node scripts/open.mjs",
     "service": "node scripts/service.mjs",
+    "desktop": "tsc -b && electron apps/desktop",
     "test": "vitest run",
     "build": "tsc -b",
     "typecheck": "tsc -b && tsc -p apps/web",

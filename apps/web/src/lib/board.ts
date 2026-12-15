@@ -1,5 +1,6 @@
 import { awaitsOperatorCheck, unsentPrComments, type JobState, type Template } from '@runner-next/core';
 import type { JobCard } from './api';
+import { inAppWords } from './desktop';
 
 export interface Column { id: string; title: string; kind: 'phase' | 'gate' | 'needs_you' | 'done'; jobs: JobState[] }
 
@@ -48,7 +49,7 @@ export type Group = 'needs_you' | 'running' | 'done';
 export const jobGroup = (job: JobState): Group =>
   job.status === 'waiting' || job.status === 'needs_input' ? 'needs_you' : job.status === 'done' || job.status === 'cancelled' ? 'done' : 'running';
 
-const VERB: Record<string, string> = { Read: 'Reading', Edit: 'Editing', MultiEdit: 'Editing', Write: 'Writing', Bash: 'Running', Grep: 'Searching for', Glob: 'Listing', WebFetch: 'Fetching', WebSearch: 'Searching the web for' };
+const VERB: Record<string, string> = { Read: 'Reading', Edit: 'Editing', MultiEdit: 'Editing', Write: 'Writing', Bash: 'Running', runner_check: 'Running', Grep: 'Searching for', Glob: 'Listing', WebFetch: 'Fetching', WebSearch: 'Searching the web for' };
 const shortTarget = (t: string) => t.startsWith('/') ? t.split('/').slice(-2).join('/') : t.length > 48 ? `${t.slice(0, 48)}…` : t;
 const human = (s: string) => s.replace(/_/g, ' ');
 
@@ -60,7 +61,7 @@ export function stateLine(job: JobState, card: JobCard): { text: string; tone: T
     return { text: !job.prUrl || job.prUrl.startsWith('local://') ? 'Branch ready' : job.prState === 'merged' ? 'Pull request merged · mark complete' : `Pull request ${job.prState ?? 'open'}`, tone: 'wait' };
   }
   if (job.status === 'waiting') return { text: job.gate === 'push_gate' ? 'Ready to push' : job.gate === 'plan' ? 'Plan ready for approval' : `Waiting at ${human(job.gate ?? 'a gate')}`, tone: 'wait' };
-  if (awaitsOperatorCheck(job)) return { text: 'Check it in your Chrome', tone: 'wait' };
+  if (awaitsOperatorCheck(job)) return { text: inAppWords('Check it in your Chrome'), tone: 'wait' };
   if (job.status === 'needs_input') return { text: `${TITLES[job.phase ?? ''] ?? human(job.phase ?? 'Job')}: ${human(job.reason ?? 'needs your input')}`, tone: 'fail' };
   if (job.status === 'paused') return { text: 'Paused', tone: 'idle' };
   if (job.status === 'done') return { text: 'Done', tone: 'done' };

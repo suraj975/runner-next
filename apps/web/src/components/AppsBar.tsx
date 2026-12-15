@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { touchedApps, type Environment, type JobState, type PortHolder, type Preview } from '@runner-next/core';
 import type { Command } from '../lib/api';
+import { desktop, inAppWords } from '../lib/desktop';
 import { Button } from './ui';
 import { Popover, PopoverContent, PopoverTrigger } from './shadcn/popover';
 
@@ -146,18 +147,24 @@ export function AppsBar({ environment, environments = [], previews, changedFiles
   const hasMenu = startToo.length + switchTo.length + withOutput.length > 0;
   const pick = (act: () => void) => () => { setMenuOpen(false); act(); };
 
+  const app = desktop();
   const chip = (name: string): ReactNode => {
     const preview = previews[name];
     const dot = (tone: string) => <span className={`size-1.5 shrink-0 rounded-full ${tone}`} />;
     const label = <span className="truncate font-medium text-ink-900">{name}</span>;
     if (preview?.status === 'ready' && preview.url) {
       return (
-        <li key={name} aria-label={name} className="min-w-0">
+        <li key={name} aria-label={name} className={app ? 'flex min-w-0 items-center gap-1' : 'min-w-0'}>
           <a href={preview.url} target="_blank" rel="noreferrer" className={`${chipBase} border-emerald-200 bg-emerald-50 hover:bg-emerald-100`}>
             {dot('bg-emerald-500')}{label}
             <span className="truncate font-mono text-[11px] text-emerald-700">{preview.url.replace(/^https?:\/\//, '').replace(/\/$/, '')}</span>
             <span className="font-medium text-emerald-800">Open</span>
           </a>
+          {app && (
+            <button type="button" aria-label={`Open ${name} in the app browser`} title="Open in the app browser, where the agent looks"
+              className={`${chipBase} ${big} shrink-0 border-ink-200 bg-white font-medium text-ink-700 hover:bg-ink-100`}
+              onClick={() => void app.openInAppBrowser(preview.url!)}>App browser</button>
+          )}
         </li>
       );
     }
@@ -203,12 +210,12 @@ export function AppsBar({ environment, environments = [], previews, changedFiles
         </div>
         <div className="flex min-w-0 flex-wrap items-center gap-1.5 max-sm:basis-full">
           {anyStarting && check.waitingFor && <span className="text-xs text-ink-500 max-sm:basis-full">The check opens when the {several ? 'apps are' : 'app is'} up</span>}
-          {upNow.length === 0 && canStart && toRun.length > 0 && canCheck && <Button tone="primary" className={`${big} max-sm:flex-1`} onClick={() => void runAndCheck()}>Run and check in Chrome</Button>}
+          {upNow.length === 0 && canStart && toRun.length > 0 && canCheck && <Button tone="primary" className={`${big} max-sm:flex-1`} onClick={() => void runAndCheck()}>{inAppWords('Run and check in Chrome')}</Button>}
           {upNow.length === 0 && canStart && toRun.length > 0 && <Button className={canCheck ? big : `${big} max-sm:flex-1`} onClick={() => void start(toRun)}>Just run</Button>}
           {!anyStarting && readyNow.length > 0 && canCheck && (
             <Button tone="primary" className={`${big} max-sm:flex-1`} onClick={() => void send({ type: 'attach', purpose: 'ui_check' })}
-              title="Starts a Claude session that tests each acceptance criterion in your own Chrome, using the Claude in Chrome extension and your Chrome profile. It cannot change code.">
-              {readyNow.length === 1 ? 'Check in Chrome' : readyNow.length === 2 ? 'Check both in Chrome' : 'Check all in Chrome'}
+              title={inAppWords('Starts a Claude session that tests each acceptance criterion in your own Chrome, using the Claude in Chrome extension and your Chrome profile. It cannot change code.')}>
+              {inAppWords(readyNow.length === 1 ? 'Check in Chrome' : readyNow.length === 2 ? 'Check both in Chrome' : 'Check all in Chrome')}
             </Button>
           )}
           {upNow.length > 0 && canStop && <Button className={big} onClick={stop}>Stop</Button>}

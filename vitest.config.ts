@@ -15,7 +15,7 @@ export default defineConfig({
     },
   },
   test: {
-    include: ['packages/*/test/**/*.test.ts', 'apps/*/src/**/*.test.tsx', 'scripts/test/**/*.test.ts'],
+    include: ['packages/*/test/**/*.test.ts', 'apps/*/src/**/*.test.tsx', 'apps/desktop/test/**/*.test.ts', 'scripts/test/**/*.test.ts'],
     testTimeout: 20000,
   },
 });

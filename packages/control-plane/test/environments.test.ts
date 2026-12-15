@@ -43,7 +43,7 @@ describe('environments', () => {
     expect((await inbox()).preview).toEqual({ name: 'UAT', apps: [
       { name: 'admin', command: 'npm run admin:uat', port: 5055, path: '/', startTimeoutSeconds: 120, changedPaths: [] },
       { name: 'portal', command: 'npm run portal:uat', port: 5056, path: '/', startTimeoutSeconds: 120, changedPaths: ['apps/portal/'] },
-    ], browserCheck: 'automatic' });
+    ], sites: [], browserCheck: 'automatic' });
     s.dispatcher.operator(id, { type: 'configure', config: { environment: 'Dev' } }, { kind: 'user', id: 'alice' });
     expect((await inbox()).preview).toMatchObject({ name: 'Dev', apps: [{ name: 'admin', command: 'npm run admin:dev' }] });
   });
@@ -79,7 +79,7 @@ describe('environments', () => {
       .run(JSON.stringify({ path: '/r', verify: [{ name: 't', command: 'true' }], preview: { command: 'pnpm portal:dev', port: 5056, path: '/', startTimeoutSeconds: 180 } }));
     migrate(db);
     const profile = new RepoStore(db).get('old')!.profile;
-    expect(profile.environments).toEqual([{ name: 'Default', apps: [{ name: 'app', command: 'pnpm portal:dev', port: 5056, path: '/', startTimeoutSeconds: 180, changedPaths: [] }], browserCheck: 'automatic' }]);
+    expect(profile.environments).toEqual([{ name: 'Default', apps: [{ name: 'app', command: 'pnpm portal:dev', port: 5056, path: '/', startTimeoutSeconds: 180, changedPaths: [] }], sites: [], browserCheck: 'automatic' }]);
     expect(profile.defaultEnvironment).toBe('Default');
     expect((profile as unknown as Record<string, unknown>).preview).toBeUndefined();
   });

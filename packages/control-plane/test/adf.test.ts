@@ -57,7 +57,13 @@ describe('adfToMarkdown', () => {
       { type: 'mediaSingle', attrs: { layout: 'center' }, content: [media('screen shot.png')] },
       { type: 'mediaGroup', content: [media('flow.png'), media('notes.md'), media()] },
     );
-    expect(adfToMarkdown(value)).toBe('Before:\n\n[image: screen shot.png]\n\n[image: flow.png] [file: notes.md] [image]');
-    expect(adfToMarkdown(value, f => f === 'flow.png' ? 'ABC-8-flow.png' : f.replace(/ /g, '_'))).toBe('Before:\n\n[image: screen_shot.png]\n\n[image: ABC-8-flow.png] [file: notes.md] [image]');
+    expect(adfToMarkdown(value)).toBe('Before:\n\n[image: screen shot.png]\n\n[image: flow.png] [file: notes.md] [attached file]');
+    expect(adfToMarkdown(value, f => f === 'flow.png' ? 'ABC-8-flow.png' : f.replace(/ /g, '_'))).toBe('Before:\n\n[image: screen_shot.png]\n\n[image: ABC-8-flow.png] [file: notes.md] [attached file]');
+  });
+
+  // Jira gives a file dropped into a comment no name. Written as "[image]", a contract in Markdown sent an agent looking for a picture it was never given.
+  it('a file in a comment that Jira does not name is an attached file, not an image', () => {
+    const value = doc(p(t('See this:')), p({ type: 'mediaInline', attrs: { id: 'uuid-2', collection: '', type: 'file' } }));
+    expect(adfToMarkdown(value)).toBe('See this:\n\n[attached file]');
   });
 });

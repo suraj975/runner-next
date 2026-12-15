@@ -353,6 +353,18 @@ describe('Send to fix under the reply that offers it (plan 46)', () => {
   const asked = [ev(1, '2026-12-10T10:00:01Z', { type: 'message.queued', messageId: 'm1', body: 'Right-align them on the phone too' })];
   const offer = (over: Partial<FixOffer> = {}): FixOffer => ({ fix: vi.fn(async () => {}), plan: vi.fn(async () => {}), ...over });
 
+  it('sits under the whole reply, though the agent offered it before writing the reply (plan 50)', () => {
+    const offeredFirst: ActivityItem[] = [
+      { seq: 1, phaseRunId: null, kind: 'tool_use', payload: { id: 't1', name: 'mcp__runner__offer_fix', input: { change } }, at: '2026-12-10T10:00:02Z' },
+      { seq: 2, phaseRunId: null, kind: 'fix_offer', payload: { change }, at: '2026-12-10T10:00:03Z' },
+      { seq: 3, phaseRunId: null, kind: 'text', payload: { text: 'Yes, that is a change to RefundTable.tsx.' }, at: '2026-12-10T10:00:04Z' },
+    ];
+    render(<ActivityStream items={offeredFirst} messages={operatorMessages(asked)} fixOffer={offer()} />);
+    const reply = screen.getByText(/Yes, that is a change/);
+    const chip = screen.getByRole('button', { name: 'Send to fix' });
+    expect(reply.compareDocumentPosition(chip) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   it('shows the chip with its line; Send to fix sends the line', async () => {
     const o = offer();
     render(<ActivityStream items={items} messages={operatorMessages(asked)} fixOffer={o} />);
@@ -428,5 +440,93 @@ describe('Update the plan under the reply that offers it (plan 48)', () => {
   it('is gone where the plan cannot be updated', () => {
     render(<ActivityStream items={items} messages={operatorMessages(asked)} fixOffer={{ fix: vi.fn(), plan: null }} />);
     expect(screen.queryByRole('button', { name: 'Update the plan' })).toBeNull();
+  });
+
+  it('names the files it touched from the repo root, not through the job folder (plan 50)', () => {
+    const at = (n: number) => `2026-12-11T10:00:0${n}Z`;
+    const items: ActivityItem[] = [
+      { seq: 1, phaseRunId: null, kind: 'tool_use', payload: { id: 't1', name: 'Edit', input: { file_path: '/data/jobs/73e90d23/worktree/multiply.mjs' } }, at: at(1) },
+      { seq: 2, phaseRunId: null, kind: 'tool_use', payload: { id: 't2', name: 'Write', input: { file_path: '/elsewhere/a/b/c.ts' } }, at: at(2) },
+      { seq: 3, phaseRunId: null, kind: 'text', payload: { text: 'Done' }, at: at(3) },
+    ];
+    render(<ActivityStream items={items} messages={[]} />);
+    const touched = screen.getByText(/Touched/).textContent!;
+    expect(touched).toContain('multiply.mjs');
+    expect(touched).not.toContain('worktree');
+    expect(touched).toContain('a/b/c.ts');
+  });
+});
+
+
+describe('verification in the chat (plan 54)', () => {
+  const check = (seq: number, id: string, name: string, command: string): ActivityItem =>
+    ({ seq, phaseRunId: 'v1', kind: 'tool_use', payload: { id, name: 'runner_check', input: { name, command } }, at: `2026-12-15T10:00:0${seq}Z` });
+  const ended = (seq: number, id: string, payload: Record<string, unknown>): ActivityItem =>
+    ({ seq, phaseRunId: 'v1', kind: 'tool_result', payload: { id, ...payload }, at: `2026-12-15T10:00:0${seq}Z` });
+
+  it('shows each check running, passed, failed with its exit code, or timed out, with the command', () => {
+    render(<ActivityStream phaseLabel={() => 'Verification · attempt 1'} items={[
+      check(1, 'c1', 'lint', 'pnpm lint'), ended(2, 'c1', { ok: true, exitCode: 0, durationMs: 42_000, timedOut: false }),
+      check(3, 'c2', 'test', 'pnpm test'), ended(4, 'c2', { ok: false, exitCode: 2, durationMs: 75_000, timedOut: false }),
+      check(5, 'c3', 'e2e', 'pnpm e2e'), ended(6, 'c3', { ok: false, exitCode: 143, durationMs: 1_200_000, timedOut: true }),
+      check(7, 'c4', 'build', 'pnpm build'),
+    ]} />);
+    for (const [line, command] of [['lint passed · 42s', 'pnpm lint'], ['test failed · exit 2 · 1m 15s', 'pnpm test'], ['e2e timed out · 20m 0s', 'pnpm e2e'], ['Running build', 'pnpm build']]) {
+      expect(screen.getByText(line!).parentElement!.textContent).toBe(`${line}${command}`);
+    }
+    expect(screen.getByText('Verification · attempt 1')).toBeTruthy();
+  });
+
+  it('a check whose phase stopped before it ended says stopped', () => {
+    render(<ActivityStream items={[check(1, 'c1', 'lint', 'pnpm lint')]} stoppedBy={() => 'stopped'} />);
+    expect(screen.getByText('lint · stopped').parentElement!.textContent).toBe('lint · stoppedpnpm lint');
+  });
+});
+
+describe('a look in Chrome in the chat (plan 52)', () => {
+  const url = 'https://uat-admin.example.com/settings';
+  const items: ActivityItem[] = [
+    { seq: 1, phaseRunId: 'p1', kind: 'tool_use', payload: { id: 't1', name: 'mcp__runner__ask_browser', input: { url, question: 'Same icon for Settings and System Config?' } }, at: '2026-12-14T10:00:00Z' },
+  ];
+  const question = (over: Record<string, unknown>) => ({
+    questionId: 'q1', phaseRunId: 'p1', url, question: 'Same icon for Settings and System Config?', status: 'asked' as const,
+    answer: null, reason: null, detail: null, screenshots: [], artifactId: null, ...over,
+  });
+
+  it('shows the page and the question, then the answer and its screenshots', async () => {
+    const loadArtifact = vi.fn(async () => JSON.stringify({ screenshots: [{ fileId: 'f1', name: 'menu.png' }] }));
+    const loadFile = vi.fn(async (a: string, f: string) => `blob:${a}/${f}`);
+    const { rerender } = render(<ActivityStream items={items} questions={[question({ status: 'started' })]} loadArtifact={loadArtifact} loadFile={loadFile} />);
+    const card = screen.getByRole('region', { name: 'Look in Chrome' });
+    expect(card.textContent).toContain('Same icon for Settings and System Config?');
+    expect(within(card).getByRole('link', { name: url }).getAttribute('href')).toBe(url);
+    expect(card.textContent).toContain('Chrome is looking');
+    rerender(<ActivityStream items={items} questions={[question({ status: 'answered', answer: 'Yes, both use the gear icon.', artifactId: 'a9' })]} loadArtifact={loadArtifact} loadFile={loadFile} />);
+    expect(screen.getByRole('region', { name: 'Look in Chrome' }).textContent).toContain('Yes, both use the gear icon.');
+    await waitFor(() => expect(loadFile).toHaveBeenCalledWith('a9', 'f1'));
+    expect(loadArtifact).toHaveBeenCalledWith('a9');
+  });
+
+  it('says why Chrome could not look, and waits its turn while another check runs', () => {
+    render(<ActivityStream items={items} questions={[question({ status: 'blocked', reason: 'sign_in_needed', detail: 'login.example.com asks for a code' })]} />);
+    expect(screen.getByRole('region', { name: 'Look in Chrome' }).textContent).toContain('Could not look: a sign-in it could not pass. login.example.com asks for a code');
+    cleanup();
+    render(<ActivityStream items={items} questions={[question({})]} />);
+    expect(screen.getByRole('region', { name: 'Look in Chrome' }).textContent).toContain('Waiting for Chrome');
+  });
+
+  // A look the runner refused left "Waiting for Chrome" in the chat for good.
+  it('a look from the chat finds its question, and one that was never asked says so once the call is over', () => {
+    const chat: ActivityItem[] = [{ ...items[0]!, phaseRunId: null }];
+    render(<ActivityStream items={chat} questions={[question({ phaseRunId: null, status: 'answered', answer: 'Three comments, none new.' })]} />);
+    expect(screen.getByRole('region', { name: 'Look in Chrome' }).textContent).toContain('Three comments, none new.');
+    cleanup();
+    render(<ActivityStream items={chat} questions={[]} />);
+    expect(screen.getByRole('region', { name: 'Look in Chrome' }).textContent).toContain('Waiting for Chrome');
+    cleanup();
+    render(<ActivityStream items={[...chat, { seq: 2, phaseRunId: null, kind: 'tool_result', payload: { id: 't1', ok: true }, at: '2026-12-14T10:00:01Z' }]} questions={[]} />);
+    const card = screen.getByRole('region', { name: 'Look in Chrome' });
+    expect(card.textContent).toContain('This look was not made; the agent\'s reply says why.');
+    expect(card.textContent).not.toContain('Waiting for Chrome');
   });
 });

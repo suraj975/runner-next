@@ -12,7 +12,7 @@ export type ErrorCode =
   | 'job_exists' | 'job_not_found' | 'job_terminal' | 'not_allowed_in_status'
   | 'stale_subject' | 'wrong_gate' | 'unknown_phase' | 'unknown_question' | 'agent_replying'
   | 'invalid_config' | 'stale_lease' | 'stale_phase_run' | 'not_startable' | 'invalid_event'
-  | 'terminal_busy' | 'terminal_attached' | 'pr_closed' | 'pr_gate_reject' | 'message_required' | 'comment_unanswered'
+  | 'terminal_busy' | 'terminal_attached' | 'browser_questions_used_up' | 'pr_closed' | 'pr_gate_reject' | 'message_required' | 'comment_unanswered'
   | 'pr_comment_not_found' | 'pr_comment_resolved';
 
 export class CommandError extends Error {
@@ -27,6 +27,9 @@ export interface DecideContext { now: string; actor: Actor; browserCheck?: Brows
 
 /** The system actor that sends a job to Fix when the unattended browser check fails criteria, and starts the check in the operator's Chrome. */
 export const BROWSER_CHECK_ACTOR = 'browser_check';
+
+/** How many looks in the operator's Chrome one phase run may ask for (plan 52). */
+export const MAX_BROWSER_QUESTIONS = 5;
 
 export type DecideRunnerContext = DecideContext;
 
@@ -174,7 +177,8 @@ export function decide(state: JobState | null, command: OperatorCommand, ctx: De
       requireStatus(state, PREVIEWABLE, 'recordUiCheck');
       if (!state.headCommit) throw new CommandError('not_allowed_in_status', 'there is no verified commit to check');
       const recorded = ev({ type: 'ui_check.recorded', artifactId: command.artifactId, commit: state.headCommit, passed: command.passed, failed: command.failed, notChecked: command.notChecked });
-      if (!awaitsOperatorCheck(state)) return [recorded];
+      // A check made from a later stage: its own session lets go of the job, and anyone else's stays.
+      if (!awaitsOperatorCheck(state)) return [recorded, ...(state.terminal?.purpose === 'ui_check' ? [ev({ type: 'terminal.detached', reason: 'exited' })] : [])];
       // The check the job waited for: the phase is complete, so the session that made it lets go of the job.
       const out = [recorded, ...(state.terminal ? [ev({ type: 'terminal.detached', reason: 'exited' })] : [])];
       const sent = browserCheckFix(out.reduce(reduce, state), ctx);
@@ -193,6 +197,17 @@ export function decide(state: JobState | null, command: OperatorCommand, ctx: De
         throw new CommandError('not_allowed_in_status', 'only the check session attached to a job that waits for its browser check can say it is blocked');
       }
       return [ev({ type: 'ui_check.blocked', reason: command.reason, detail: command.detail })];
+    case 'answerBrowserQuestion':
+    case 'blockBrowserQuestion': {
+      const q = state.browserQuestions.find(x => x.questionId === command.questionId);
+      if (state.terminal?.purpose !== 'browser_question' || q?.status !== 'started') {
+        throw new CommandError('not_allowed_in_status', `question ${command.questionId} is not open in an attached Chrome session`);
+      }
+      const done = command.type === 'answerBrowserQuestion'
+        ? ev({ type: 'browser_question.answered', questionId: q.questionId, answer: command.answer, screenshots: command.screenshots })
+        : ev({ type: 'browser_question.blocked', questionId: q.questionId, reason: command.reason, detail: command.detail });
+      return [done, ev({ type: 'terminal.detached', reason: 'exited' })];
+    }
     case 'previewStop':
       if (!state.previews[command.app]) throw new CommandError('not_allowed_in_status', `no ${command.app} preview is running`);
       return [ev({ type: 'preview.stopped', app: command.app, reason: 'operator', detail: '' })];
@@ -260,7 +275,7 @@ const WAIT_FOR_DETACH = new Set(['resume', 'decideGate', 'retry', 'rewind', 'sen
 
 const anyAppReady = (state: JobState): boolean => Object.values(state.previews).some(p => p.status === 'ready');
 
-const PHASE_RUN_FREE = new Set(['ui_check.blocked', 'pull_request.checked', 'pull_request.comments_read', 'preflight.passed', 'preflight.failed', 'cost.recorded', 'turn.started', 'turn.ended', 'verification.invalidated', 'terminal.detached', 'preview.ready', 'preview.failed', 'preview.stopped']);
+const PHASE_RUN_FREE = new Set(['browser_question.files', 'ui_check.blocked', 'pull_request.checked', 'pull_request.comments_read', 'preflight.passed', 'preflight.failed', 'cost.recorded', 'turn.started', 'turn.ended', 'verification.invalidated', 'terminal.detached', 'preview.ready', 'preview.failed', 'preview.stopped']);
 
 export function decideRunner(state: JobState, lease: LeaseView | null, command: RunnerCommand, ctx: DecideRunnerContext): JobEvent[] {
   if (lease === null || lease.generation !== command.generation) {
@@ -282,7 +297,9 @@ export function decideRunner(state: JobState, lease: LeaseView | null, command: 
     if (!(RUNNER_REPORT_EVENTS as readonly string[]).includes(report.type)) {
       throw new CommandError('invalid_event', `a runner may not report ${String(report.type)}`);
     }
-    if (!PHASE_RUN_FREE.has(report.type) && command.phaseRunId !== s.currentPhaseRunId) {
+    // The chat has no phase run of its own, also when it runs in the middle of a phase that waits for an answer.
+    const chatLook = command.phaseRunId === null && s.replying && report.type.startsWith('browser_question.');
+    if (!PHASE_RUN_FREE.has(report.type) && !chatLook && command.phaseRunId !== s.currentPhaseRunId) {
       throw new CommandError('stale_phase_run', `phase run ${command.phaseRunId} is not current (${s.currentPhaseRunId})`);
     }
     const parsed = JobEventSchema.safeParse({ ...report, jobId: state.id, at: ctx.now, actor: ctx.actor, phaseRunId: command.phaseRunId });
@@ -316,6 +333,22 @@ export function decideRunner(state: JobState, lease: LeaseView | null, command: 
     }
     if (event.type === 'ui_check.blocked' && !awaitsOperatorCheck(s)) {
       throw new CommandError('invalid_event', 'the job does not wait for the operator\'s browser check');
+    }
+    if (event.type === 'browser_question.asked') {
+      if (s.browserQuestions.some(q => q.questionId === event.questionId)) throw new CommandError('invalid_event', `question ${event.questionId} was asked already`);
+      // With no phase run the question comes from the chat, which may look only while its turn runs.
+      if (command.phaseRunId === null && !s.replying) throw new CommandError('invalid_event', 'a look in the browser needs a running phase or chat turn');
+      const asked = command.phaseRunId === null ? s.chatLooks : s.browserQuestions.filter(q => q.phaseRunId === command.phaseRunId).length;
+      if (asked >= MAX_BROWSER_QUESTIONS) {
+        throw new CommandError('browser_questions_used_up', `this ${command.phaseRunId === null ? 'reply' : 'phase'} has asked for ${MAX_BROWSER_QUESTIONS} looks in Chrome, the most it may`);
+      }
+    }
+    if (event.type === 'browser_question.started' || event.type === 'browser_question.blocked' || event.type === 'browser_question.files') {
+      const q = s.browserQuestions.find(x => x.questionId === event.questionId);
+      const open = q && (q.status === 'asked' || q.status === 'started');
+      if (!q || (event.type === 'browser_question.started' && (q.status !== 'asked' || s.terminal)) || (event.type === 'browser_question.blocked' && !open)) {
+        throw new CommandError('invalid_event', `${event.type} for question ${event.questionId}, which is ${q?.status ?? 'unknown'}`);
+      }
     }
     if (event.type === 'terminal.detached' && !s.terminal) {
       throw new CommandError('invalid_event', 'no terminal is attached');
@@ -359,6 +392,10 @@ export function decideRunner(state: JobState, lease: LeaseView | null, command: 
         s = reduce(s, approval);
       }
     }
+  }
+  const opening = command.events.find(e => e.type === 'browser_question.started');
+  if (opening && !s.terminal) {
+    out.push(makeEvent(state.id, { now: ctx.now, actor: { kind: 'system', id: BROWSER_CHECK_ACTOR } }, { type: 'terminal.attached', by: BROWSER_CHECK_ACTOR, purpose: 'browser_question' }));
   }
   if (awaitsOperatorCheck(s) && s.uiCheckAutoStart === 'due' && !s.terminal && anyAppReady(s)) {
     out.push(makeEvent(state.id, { now: ctx.now, actor: { kind: 'system', id: BROWSER_CHECK_ACTOR } }, { type: 'terminal.attached', by: BROWSER_CHECK_ACTOR, purpose: 'ui_check' }));

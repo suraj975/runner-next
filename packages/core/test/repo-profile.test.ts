@@ -51,6 +51,15 @@ describe('RepoProfileSchema', () => {
     expect(bad.error!.issues[0]!.message).toContain('standard-ui');
   });
 
+  it('defaults for new jobs name an agent as provider:model', () => {
+    const p = RepoProfileSchema.parse({ ...minimal, jobDefaults: { agent: 'claude:opus', review: 'codex:gpt-6.1', autopilot: true, subagents: false } });
+    expect(p.jobDefaults).toEqual({ agent: 'claude:opus', review: 'codex:gpt-6.1', autopilot: true, subagents: false });
+    expect(RepoProfileSchema.parse({ ...minimal, jobDefaults: { review: null } }).jobDefaults).toEqual({ review: null });
+    expect(RepoProfileSchema.safeParse({ ...minimal, jobDefaults: { agent: 'opus' } }).success).toBe(false);
+    expect(RepoProfileSchema.safeParse({ ...minimal, jobDefaults: { agent: 'gemini:pro' } }).success).toBe(false);
+    expect(RepoProfileSchema.safeParse({ ...minimal, jobDefaults: { model: 'opus' } }).success).toBe(false);
+  });
+
   it('rejects unknown keys', () => {
     expect(RepoProfileSchema.safeParse({ ...minimal, docker: true }).success).toBe(false);
   });

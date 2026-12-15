@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { JOB_FILE_LIMIT, phaseEntry, resolveEnvironment, type PhaseAgent, type Template } from '@runner-next/core';
+import { JOB_FILE_LIMIT, parseEntry, phaseEntry, resolveEnvironment, type PhaseAgent, type Template } from '@runner-next/core';
 import { api, type Repo, type SkillTemplateView } from '../lib/api';
 import { go } from '../lib/router';
 import { Button, ErrorText, Field, PageHeader, Select, Switch, inputClass } from '../components/ui';
 import { ModelPicker } from '../components/ModelPicker';
-import { useModels } from '../lib/models';
+import { CODEX_NO_SUBAGENTS, useModels } from '../lib/models';
 import { AttachButton, AttachmentChips, useAttachments } from '../components/Attachments';
 import { HeardSoFar, MicButton } from '../components/MicButton';
 import { useDictation } from '../lib/speech';
@@ -21,6 +21,15 @@ export function FormSection({ title, description, children }: { title: string; d
   );
 }
 
+const BUILT_IN_AGENT: PhaseAgent = { provider: 'claude', model: 'sonnet' };
+
+/** What a new job on the repo starts with: its defaults for new jobs (plan 49), else the built-in ones. */
+function startingChoices(repo: Repo | undefined) {
+  const d = repo?.profile.jobDefaults;
+  const agent = parseEntry(BUILT_IN_AGENT.provider, d?.agent) ?? BUILT_IN_AGENT;
+  return { agent, review: parseEntry(agent.provider, d?.review ?? undefined), autopilot: d?.autopilot ?? false, subagents: d?.subagents ?? false };
+}
+
 export function NewJobPage({ ticket = '' }: { ticket?: string }) {
   const [repos, setRepos] = useState<Repo[]>([]);
   const [templates, setTemplates] = useState<Template[]>([]);
@@ -28,12 +37,13 @@ export function NewJobPage({ ticket = '' }: { ticket?: string }) {
   const [skillTemplates, setSkillTemplates] = useState<SkillTemplateView[]>([]);
   const [envChoice, setEnvChoice] = useState<string | null>(null);
   const agents = useModels();
-  const [agent, setAgent] = useState<PhaseAgent>({ provider: 'claude', model: 'sonnet' });
+  const [agent, setAgent] = useState<PhaseAgent>(BUILT_IN_AGENT);
   const [review, setReview] = useState<PhaseAgent | null>(null);
   const [autopilot, setAutopilot] = useState(false);
   const [subagents, setSubagents] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [keyError, setKeyError] = useState<string | null>(null);
   const description = useRef<HTMLTextAreaElement>(null);
   const speech = useDictation(description, form.ticketText, ticketText => setForm(f => ({ ...f, ticketText })));
   const files = useAttachments({ limit: JOB_FILE_LIMIT, tooMany: `at most ${JOB_FILE_LIMIT} files can go with a job`, upload: f => api.uploadPending(f).then(u => u.id) });
@@ -53,7 +63,15 @@ export function NewJobPage({ ticket = '' }: { ticket?: string }) {
   const env = environments.find(e => e.name === envChoice) ?? repoDefault;
   // The repo's default pipeline until the operator picks one; then their pick stays when the repo changes.
   const templateId = form.templateId || repo?.profile.defaultTemplate || 'standard';
-  useEffect(() => { setEnvChoice(null); setForm(f => ({ ...f, skillTemplate: '' })); }, [form.repoId]);
+  useEffect(() => {
+    setEnvChoice(null);
+    setForm(f => ({ ...f, skillTemplate: '' }));
+    const start = startingChoices(repos.find(r => r.id === form.repoId));
+    setAgent(start.agent);
+    setReview(start.review);
+    setAutopilot(start.autopilot);
+    setSubagents(start.subagents);
+  }, [form.repoId, repos]);
 
   const set = (k: keyof typeof form) => (e: { target: { value: string } }) => setForm(f => ({ ...f, [k]: e.target.value }));
 
@@ -61,6 +79,7 @@ export function NewJobPage({ ticket = '' }: { ticket?: string }) {
     e.preventDefault();
     speech.abort();
     setError(null);
+    setKeyError(null);
     files.setProblem(null);
     setBusy('Creating…');
     try {
@@ -72,9 +91,11 @@ export function NewJobPage({ ticket = '' }: { ticket?: string }) {
       config.provider = agent.provider;
       config.model = agent.model;
       const reviewEntry = phaseEntry(agent.provider, review);
-      if (reviewEntry) config.phaseModels = { review: reviewEntry };
-      if (subagents) config.subagents = true;
-      if (autopilot) { config.autoApprovePlan = true; config.autoPush = true; }
+      // Sent even when off or empty, so the repo's default does not come back on the server.
+      config.phaseModels = reviewEntry ? { review: reviewEntry } : {};
+      config.subagents = subagents;
+      config.autoApprovePlan = autopilot;
+      config.autoPush = autopilot;
       if (form.skills) config.skills = form.skills.split(',').map(x => x.trim()).filter(Boolean);
       // Only a choice that differs from the repo's is kept on the job, so a later change to the repo's default still applies.
       if (env && env.name !== repoDefault?.name) config.environment = env.name;
@@ -87,7 +108,9 @@ export function NewJobPage({ ticket = '' }: { ticket?: string }) {
       });
       go(`/jobs/${job.id}`);
     } catch (err) {
-      setError(err instanceof Error ? `${(err as { code?: string }).code}: ${err.message}` : String(err));
+      const code = (err as { code?: string }).code;
+      if (err instanceof Error && code === 'ticket_not_found') setKeyError(err.message);
+      else setError(err instanceof Error ? `${code}: ${err.message}` : String(err));
     } finally {
       setBusy(null);
     }
@@ -103,7 +126,10 @@ export function NewJobPage({ ticket = '' }: { ticket?: string }) {
       )}
       <form onSubmit={submit} className="overflow-hidden rounded-xl border border-ink-200 bg-white">
         <FormSection title="Ticket" description="The Jira key, or your own key for a task that is not in Jira.">
-          <Field label="Ticket key"><input required className={`${inputClass} h-9 max-w-60 font-mono`} value={form.ticketKey} onChange={set('ticketKey')} placeholder="ABC-123" /></Field>
+          <Field label="Ticket key">
+            <input required aria-invalid={keyError !== null} className={`${inputClass} h-9 max-w-60 font-mono`} value={form.ticketKey} onChange={e => { setKeyError(null); set('ticketKey')(e); }} placeholder="ABC-123" />
+            {keyError && <span role="alert" aria-label="Ticket key problem" className="mt-1.5 block text-xs text-rose-700">{keyError}</span>}
+          </Field>
           <Field label="Description" hint="For a Jira ticket: extra context only; the ticket, its acceptance criteria, comments and attachments decide what is done. For a task that is not in Jira: what needs to be done.">
             <textarea ref={description} aria-label="Description" className={`${inputClass} min-h-36 leading-6`} value={form.ticketText} onChange={set('ticketText')} onPaste={files.onPaste} placeholder="Optional for a Jira ticket. For a task not in Jira: what should be done, and how we will know it is done" />
           </Field>
@@ -114,7 +140,7 @@ export function NewJobPage({ ticket = '' }: { ticket?: string }) {
           <section aria-label="Files" {...files.dropTarget(busy === null)}
             className={`space-y-2 rounded-lg border border-dashed p-3 ${files.dragging ? 'border-brand bg-ink-50' : 'border-ink-300'}`}>
             <p className="text-[13px] font-medium text-ink-900">Files</p>
-            <p className="text-xs leading-5 text-ink-500">Screenshots (PNG, JPEG, GIF, WebP) and text files (.md, .txt, .json, .yaml, .csv, .log), up to {JOB_FILE_LIMIT}. Every phase's agent reads them first, with the ticket. Paste a screenshot into the description or drop files here.</p>
+            <p className="text-xs leading-5 text-ink-500">Screenshots (PNG, JPEG, GIF, WebP), text files (.md, .txt, .json, .yaml, .csv, .log) and PDF or Word files, up to {JOB_FILE_LIMIT}. Every phase's agent reads them first, with the ticket. Paste a screenshot into the description or drop files here.</p>
             <AttachButton onPick={files.add} disabled={busy !== null} label="Attach files" className="w-full sm:w-auto" />
             <AttachmentChips files={files.files} disabled={busy !== null} onRemove={files.remove} />
             {files.problem && <p role="alert" className="text-xs text-rose-700">{files.problem}</p>}
@@ -150,7 +176,7 @@ export function NewJobPage({ ticket = '' }: { ticket?: string }) {
                       </button>
                     ))}
                   </div>
-                  {env && <p className="text-xs leading-5 text-ink-500">The preview and the browser check can run {env.apps.map(a => `${a.name} (localhost:${a.port})`).join(' and ')}. A running job can switch on its Config tab or from the Evidence tab.</p>}
+                  {env && env.apps.length > 0 && <p className="text-xs leading-5 text-ink-500">The preview and the browser check can run {env.apps.map(a => `${a.name} (localhost:${a.port})`).join(' and ')}. A running job can switch on its Config tab or from the Evidence tab.</p>}
                 </>}
           </div>
           <Field label="Start from branch" hint={<>The job works on its own new branch made from this one, and the pull request targets it. Leave empty for the repo's default{repo ? <> (<code className="font-mono">{repo.profile.defaultBase}</code>)</> : null}.</>}>
@@ -180,7 +206,7 @@ export function NewJobPage({ ticket = '' }: { ticket?: string }) {
             <Switch checked={autopilot} onChange={setAutopilot} label="Autopilot"
               hint="Runs every phase and opens the PR without approvals. A plan that needs your decision, a check that keeps failing or a blocking review finding still stops the job." />
             <Switch checked={subagents} onChange={setSubagents} label="Subagents"
-              hint="Lets the agent start helpers for parallel work, under the same sandbox and tool rules." />
+              hint={agent.provider === 'codex' ? CODEX_NO_SUBAGENTS : 'Lets the agent start helpers for parallel work, under the same sandbox and tool rules.'} />
           </div>
         </FormSection>
 

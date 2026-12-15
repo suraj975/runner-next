@@ -12,7 +12,7 @@ import { loadSkills, BUNDLED_SKILLS_DIR } from '../src/skills.js';
 
 const skills = loadSkills([BUNDLED_SKILLS_DIR]);
 const std = getTemplate('standard');
-const report = { steps: [{ title: 'Write hook', status: 'done', note: '' }], deviations: [] };
+const report = { steps: [{ title: 'Write hook', status: 'done', note: '' }], deviations: [], tests: { added: ['src/a.test.ts'], ran: ['npm test'] } };
 const shot: MessageAttachment = { id: 'up-1', name: 'the screen.png', kind: 'image', size: 4, mimeType: 'image/png' };
 const notes: MessageAttachment = { id: 'up-2', name: 'notes.md', kind: 'text', size: 2, mimeType: 'text/markdown' };
 const once = (steps: FakeStep[]): FakeScript => (_o, received) => received.length === 1 ? steps : [];

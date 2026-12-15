@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { z } from 'zod';
-import { toClaudeOptions, toClaudeCliArgs, mapResult, ClaudeAdapter, CostTracker, claudeModels } from '../src/claude.js';
+import { toClaudeOptions, toClaudeCliArgs, mapResult, usageLimitLine, ClaudeAdapter, CostTracker, claudeModels } from '../src/claude.js';
 import type { SessionOptions } from '../src/types.js';
 
 function options(over: Partial<SessionOptions> = {}): SessionOptions {
@@ -143,6 +143,27 @@ describe('toClaudeOptions', () => {
     expect(o.resume).toBe('sess-9');
     expect(o.systemPrompt).toEqual({ type: 'preset', preset: 'claude_code', append: 'phase: implementation' });
     expect(toClaudeOptions(options())).not.toHaveProperty('resume');
+  });
+});
+
+describe('a usage limit', () => {
+  const line = "You've hit your individual spend limit · your 5-hour limit resets 4:40pm (Asia/Dubai)";
+  const usage = { input_tokens: 0, output_tokens: 0 };
+
+  it('the refused request is the assistant message the SDK marks as rate limited; its text is the line', () => {
+    expect(usageLimitLine({ type: 'assistant', error: 'rate_limit', message: { content: [{ type: 'text', text: line }] } })).toBe(line);
+    expect(usageLimitLine({ type: 'assistant', error: 'rate_limit', message: { content: [] } })).toBe('the agent reported a usage limit');
+  });
+
+  it('an ordinary answer, another error and another kind of message are not a limit', () => {
+    expect(usageLimitLine({ type: 'assistant', message: { content: [{ type: 'text', text: line }] } })).toBeNull();
+    expect(usageLimitLine({ type: 'assistant', error: 'overloaded', message: { content: [{ type: 'text', text: 'busy' }] } })).toBeNull();
+    expect(usageLimitLine({ type: 'result', error: 'rate_limit' })).toBeNull();
+  });
+
+  it('a turn that ended on the limit says so with the line, though the SDK calls it a success', () => {
+    expect(mapResult({ type: 'result', subtype: 'success', total_cost_usd: 0, usage }, 'm', false, 0, line)).toMatchObject({ type: 'turn_end', reason: 'usage_limit', error: line });
+    expect(mapResult({ type: 'result', subtype: 'success', total_cost_usd: 0, usage }, 'm', false, 0, null).reason).toBe('completed');
   });
 });
 

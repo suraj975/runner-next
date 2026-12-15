@@ -62,6 +62,30 @@ describe('JiraTracker.fetchTicket', () => {
     expect(calls[0]!.headers.authorization).toBe(`Basic ${Buffer.from('bot@acme.test:jira-token').toString('base64')}`);
   });
 
+  // A sub-task or a bug often says "the story's acceptance criteria are the test plan"; only the story's description reached the agent.
+  it('reads the parent\'s acceptance criteria, and names the tickets linked to this one', async () => {
+    const { fetchImpl, calls } = fakeJira({
+      '/rest/api/3/issue/ABC-7/comment': { comments: [] },
+      '/rest/api/3/issue/ABC-7?': issue('ABC-7', 'Sub-task', { parent: { key: 'ABC-2' }, issuelinks: [
+        { type: { name: 'Relates', inward: 'relates to', outward: 'relates to' }, outwardIssue: { key: 'ABC-9', fields: { summary: 'Export every column', status: { name: 'In Progress' }, issuetype: { name: 'Story' } } } },
+        { type: { name: 'Blocks', inward: 'is blocked by', outward: 'blocks' }, inwardIssue: { key: 'ABC-8', fields: { summary: 'The API', status: { name: 'Done' }, issuetype: { name: 'Task' } } } },
+      ] }),
+      '/rest/api/3/issue/ABC-2/comment': { comments: [] },
+      '/rest/api/3/issue/ABC-2?': issue('ABC-2', 'Story', { customfield_10001: adf('Given a filter, then only matching rows show') }),
+      '/rest/api/3/search/jql?': { issues: [] },
+    });
+    const t = await tracker(fetchImpl).fetchTicket('ABC-7');
+    expect(t.parent).toMatchObject({ key: 'ABC-2', type: 'Story', acceptanceCriteria: 'Given a filter, then only matching rows show' });
+    expect(t.links).toEqual([
+      { key: 'ABC-9', relation: 'relates to', summary: 'Export every column', type: 'Story', status: 'In Progress' },
+      { key: 'ABC-8', relation: 'is blocked by', summary: 'The API', type: 'Task', status: 'Done' },
+    ]);
+    expect(calls.find(c => c.url.includes('/issue/ABC-7?'))!.url).toContain('issuelinks');
+    const md = renderTicket(t);
+    expect(md).toMatch(/## Parent ABC-2: ABC-2 summary[\s\S]*### Acceptance criteria\n\nGiven a filter, then only matching rows show/);
+    expect(md).toContain('## Linked tickets\n\n- ABC-9 (relates to · Story · In Progress): Export every column\n- ABC-8 (is blocked by · Task · Done): The API');
+  });
+
   it('reads acceptance criteria and feature type only from the custom fields a site configures', async () => {
     const { fetchImpl, calls } = fakeJira({
       '/rest/api/3/issue/ABC-5/comment': { comments: [] },
@@ -93,7 +117,7 @@ describe('JiraTracker.fetchTicket', () => {
     expect(bug.attachments.map(a => [a.id, a.ticket, a.source, a.name, a.skipped])).toEqual([
       ['1', 'BUG-1', 'ticket', 'trace.txt', null],
       ['2', 'BUG-2', 'child', 'notes.md', null],
-      ['3', 'BUG-2', 'child', null, 'pdf'],
+      ['3', 'BUG-2', 'child', 'spec.pdf', null],
     ]);
     const search = new URL(calls.find(c => c.url.includes('search/jql'))!.url);
     expect(search.searchParams.get('maxResults')).toBe('20');
@@ -195,6 +219,13 @@ describe('JiraTracker.fetchTicket', () => {
     expect(err.message).not.toContain('jira-token');
   });
 
+  it('a missing issue in a project Jira has is a typo, not a task outside Jira', async () => {
+    const { fetchImpl } = fakeJira({ '/rest/api/3/project/ABC': { key: 'ABC', name: 'Acme' } });
+    const err = await tracker(fetchImpl).fetchTicket('ABC-9999').catch(e => e as TrackerError);
+    expect(err).toMatchObject({ code: 'issue_not_found' });
+    expect(err.message).toBe('ABC has no issue ABC-9999; check the key');
+  });
+
   it('rejects a key that is not a Jira key before calling Jira', async () => {
     const { fetchImpl, calls } = fakeJira({});
     await expect(tracker(fetchImpl).fetchTicket('../../admin')).rejects.toMatchObject({ code: 'ticket_not_found' });
@@ -223,7 +254,8 @@ describe('renderTicket', () => {
       attachments: [
         { id: '1', ticket: 'ABC-2', source: 'ticket', filename: 'a.png', mimeType: 'image/png', size: 10, kind: 'image', name: 'a.png', skipped: null },
         { id: '2', ticket: 'ABC-4', source: 'child', filename: 'api.md', mimeType: 'application/octet-stream', size: 10, kind: 'text', name: 'api.md', skipped: null },
-        { id: '3', ticket: 'ABC-1', source: 'parent', filename: 'spec.pdf', mimeType: 'application/pdf', size: 10, kind: null, name: null, skipped: 'pdf' },
+        { id: '3', ticket: 'ABC-1', source: 'parent', filename: 'spec.pdf', mimeType: 'application/pdf', size: 10, kind: 'document', name: 'spec.pdf', skipped: null },
+        { id: '4', ticket: 'ABC-1', source: 'parent', filename: 'old.pdf', mimeType: 'application/pdf', size: 10, kind: null, name: null, skipped: 'pdf' },
       ],
     };
     const md = renderTicket(t);
@@ -240,7 +272,8 @@ describe('renderTicket', () => {
     expect(md).toContain('**Ana** (2026-11-03):\nRate limit it');
     expect(md).toContain('- a.png (image, from the ticket ABC-2)');
     expect(md).toContain('- api.md (text, from sub-task ABC-4)');
-    expect(md).toContain('- spec.pdf (from the parent ABC-1): not downloaded, a PDF');
+    expect(md).toContain('- spec.pdf (document, from the parent ABC-1)');
+    expect(md).toContain('- old.pdf (from the parent ABC-1): not downloaded, a PDF');
     expect(md).not.toContain('Feature type');
   });
 });

@@ -48,13 +48,26 @@ describe('uploads for the chat box', () => {
     const { id } = await createJob(s);
     expect((await upload(id, file('fake.png', Buffer.from('<svg/>'), 'image/png'))).json.code).toBe('attachment_type');
     expect((await upload(id, file('a.svg', Buffer.from('<svg/>'), 'image/svg+xml'))).json.code).toBe('attachment_type');
-    expect((await upload(id, file('a.pdf', Buffer.from('%PDF-1.4'), 'application/pdf'))).json.code).toBe('attachment_type');
+    expect((await upload(id, file('a.pdf', Buffer.from('not a pdf'), 'application/pdf'))).json.code).toBe('attachment_type');
+    expect((await upload(id, file('a.docx', Buffer.from('not a zip')))).json.code).toBe('attachment_type');
+    expect((await upload(id, file('a.doc', Buffer.from('%PDF-1.4'), 'application/msword'))).json.code).toBe('attachment_type');
     expect((await upload(id, file('bin.txt', Buffer.from([0x41, 0, 0x42])))).json.code).toBe('attachment_type');
     const tooBigText = await upload(id, file('big.log', Buffer.alloc(512 * 1024 + 1, 0x61)));
     expect([tooBigText.status, tooBigText.json.code]).toEqual([413, 'attachment_too_large']);
     const big = Buffer.concat([PNG, Buffer.alloc(8 * 1024 * 1024)]);
     expect((await upload(id, file('big.png', big, 'image/png'))).json.code).toBe('attachment_too_large');
     expect((await upload('nope')).json.code).toBe('job_not_found');
+  });
+
+  it('takes a PDF or a Word file as a document, checked by its first bytes', async () => {
+    s = testServer();
+    const { id } = await createJob(s);
+    const pdf = await upload(id, file('spec.pdf', Buffer.from('%PDF-1.7\n...'), 'application/pdf'));
+    expect(pdf.json.upload).toMatchObject({ kind: 'document', mimeType: 'application/pdf' });
+    const docx = await upload(id, file('contract.docx', Buffer.from([0x50, 0x4b, 0x03, 0x04, 1, 2, 3])));
+    expect(docx.json.upload).toMatchObject({ kind: 'document', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' });
+    const got = await call('GET', `/jobs/${id}/uploads/${pdf.json.upload.id}`);
+    expect(got.res.headers['content-type']).toBe('application/pdf');
   });
 
   it('a 6 MB image fits the body limit', async () => {

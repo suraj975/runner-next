@@ -86,4 +86,16 @@ describe('UI check record', () => {
     expect(code(replay(upTo(7)), { type: 'recordUiCheck', artifactId: 'a1', passed: 0, failed: 0, notChecked: 1 })).toBe('not_allowed_in_status');
     expect(code(replay(upTo(5)), { type: 'recordUiCheck', artifactId: 'a1', passed: 0, failed: 0, notChecked: 1 })).toBe('not_allowed_in_status');
   });
+
+  // A check with screenshots is held first and lets go there; one that names none is recorded at once, and its session sat attached until it stalled.
+  it('a check made from the push stage lets its session go when it is recorded, and leaves any other session attached', () => {
+    const up = report(apply(replay(upTo(13)), { type: 'previewStart', app: 'admin' }), [{ type: 'preview.ready', app: 'admin', url: 'http://localhost:5055/' }]);
+    const checking = apply(up, { type: 'attach', purpose: 'ui_check' });
+    expect(checking.terminal).toMatchObject({ purpose: 'ui_check' });
+    const events = decide(checking, { type: 'recordUiCheck', artifactId: 'a1', passed: 2, failed: 0, notChecked: 1 }, ctx);
+    expect(events.map(e => e.type)).toEqual(['ui_check.recorded', 'terminal.detached']);
+    expect(events.reduce(reduce, checking).terminal).toBeNull();
+    const driving = apply(up, { type: 'attach' });
+    expect(decide(driving, { type: 'recordUiCheck', artifactId: 'a2', passed: 1, failed: 0, notChecked: 0 }, ctx).map(e => e.type)).toEqual(['ui_check.recorded']);
+  });
 });

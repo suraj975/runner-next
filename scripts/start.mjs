@@ -98,7 +98,7 @@ const envFile = name => existsSync(join(root, name)) ? [`--env-file=${join(root,
 run('control plane', [...envFile('control-plane.env'), cpMain, '--config', setup.controlPlaneConfig]);
 await waitFor(`${CONTROL_PLANE_URL}/healthz`, 'the control plane');
 mkdirSync(home, { recursive: true, mode: 0o700 });
-writeRunning(home, resolve(setup.controlPlaneConfig));
+writeRunning(home, resolve(setup.controlPlaneConfig), node);
 run('runner', [...envFile('runner.env'), runnerMain, '--config', setup.runnerConfig]);
 run('web', [vite, 'preview', 'apps/web', '--host', '127.0.0.1', '--port', String(WEB_PORT), '--strictPort']);
 await waitFor(webUrl, 'the web UI');

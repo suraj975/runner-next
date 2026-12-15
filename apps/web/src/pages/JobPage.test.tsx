@@ -110,4 +110,23 @@ describe('JobPage', () => {
     fireEvent.click(within(alert).getByRole('button', { name: 'Stop it and retry' }));
     await waitFor(() => expect(commands).toEqual([['job-4031', { type: 'previewStop', app: 'admin' }], ['job-3811', { type: 'retry' }]]));
   });
+
+  it('a changed file\'s link opens the Changes tab at that file (plan 51)', async () => {
+    job = atUiCheck();
+    const set = { base: 'a', head: 'b', additions: 1, deletions: 0, truncated: false,
+      files: [{ path: 'src/sum.mjs', status: 'modified', additions: 1, deletions: 0, binary: false, patch: '@@ -1 +1 @@\n-a\n+b', truncated: false }] };
+    answers.artifacts = async () => [{ artifactId: 'd1', kind: 'diff', revision: 1 }];
+    answers.artifact = async () => ({ content: JSON.stringify(set) });
+    window.location.hash = '#/jobs/job-3811?file=src%2Fsum.mjs';
+    Element.prototype.scrollIntoView ??= () => {};
+    try {
+      render(<JobPage id="job-3811" file="src/sum.mjs" />);
+      await waitFor(() => expect(screen.getAllByRole('button', { name: /Changes/ }).some(b => b.getAttribute('aria-current') === 'page')).toBe(true));
+      expect(document.querySelector('[data-path="src/sum.mjs"]')).toBeTruthy();
+      expect(window.location.hash).toBe('#/jobs/job-3811');
+    } finally {
+      delete answers.artifacts;
+      delete answers.artifact;
+    }
+  });
 });

@@ -56,6 +56,24 @@ describe('buildTranscript', () => {
     expect((blocks[2] as { paths: string[] }).paths).toEqual(['/w/src/a.ts', '/w/src/b.ts']);
   });
 
+  it('a check the runner runs is its own block, with how it ended (plan 54)', () => {
+    const run = (s: number, id: string, name: string, command: string) => use(s, id, 'runner_check', { name, command }, 'v1');
+    const ended = (s: number, id: string, payload: Record<string, unknown>): ActivityItem => ({ seq: ++seq, phaseRunId: 'v1', kind: 'tool_result', payload: { id, ...payload }, at: at(s) });
+    const blocks = buildTranscript([
+      run(1, 'c1', 'lint', 'pnpm lint'), ended(2, 'c1', { ok: true, exitCode: 0, durationMs: 42_000, timedOut: false }),
+      run(3, 'c2', 'test', 'pnpm test'), ended(4, 'c2', { ok: false, exitCode: 2, durationMs: 9_000, timedOut: false }),
+      run(5, 'c3', 'build', 'pnpm build'),
+    ], [], () => 'Verification · attempt 1');
+    expect(blocks.map(b => b.kind)).toEqual(['phase', 'check', 'check', 'check']);
+    expect(blocks.slice(1)).toMatchObject([
+      { name: 'lint', command: 'pnpm lint', ok: true, exitCode: 0, durationMs: 42_000, timedOut: false },
+      { name: 'test', command: 'pnpm test', ok: false, exitCode: 2, durationMs: 9_000 },
+      { name: 'build', command: 'pnpm build', ok: null, durationMs: null, stopped: null },
+    ]);
+    const stopped = buildTranscript([run(1, 'c9', 'lint', 'pnpm lint')], [], () => 'Verification', () => 'stopped');
+    expect(stopped[1]).toMatchObject({ kind: 'check', ok: null, stopped: 'stopped' });
+  });
+
   it('a call without a result yet is pending', () => {
     const [g] = buildTranscript([use(1, 't1', 'Bash', { command: 'npm run build' })], []) as ToolGroup[];
     expect(g!.calls[0]!.ok).toBeNull();

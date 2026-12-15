@@ -13,7 +13,7 @@ const MAX_SCREENSHOT_BYTES = 2 * 1024 * 1024;
 export const UI_CHECK_BODY_LIMIT = 64 * 1024 * 1024;
 
 export const UiCheckInput = z.object({
-  source: z.enum(['claude-in-chrome', 'headless', 'operator']).default('operator'),
+  source: z.enum(['claude-in-chrome', 'app-browser', 'headless', 'operator']).default('operator'),
   url: z.string().url(),
   criteria: z.array(z.object({
     criterion: z.string().min(1),

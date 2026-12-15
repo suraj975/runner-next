@@ -13,6 +13,11 @@ export type Block =
   | { kind: 'files'; key: string; at: string; paths: string[] }
   | { kind: 'browser_check'; key: string; at: string; artifactId: string }
   | { kind: 'fix_offer'; key: string; at: string; change: string; offer: 'fix' | 'plan' }
+  /** A phase's question to the operator's Chrome (plan 52); `nth` tells apart the same question asked again in the run. */
+  /** `over`: the agent's call has returned, so a look with no question recorded was never made. */
+  | { kind: 'browser_question'; key: string; at: string; phaseRunId: string | null; url: string; question: string; nth: number; over: boolean }
+  /** A command the runner runs in verification (plan 54); `ok` is null while it runs. */
+  | { kind: 'check'; key: string; at: string; name: string; command: string; ok: boolean | null; stopped: Stop | null; exitCode: number | null; durationMs: number | null; timedOut: boolean }
   | ToolGroup;
 
 /** A browser check recorded on the job, found in its events. */
@@ -36,7 +41,8 @@ export const stepLabel = (name: string) => PHASE_TOOLS[bare(name)] ?? null;
 export function buildTranscript(items: ActivityItem[], messages: OperatorMessage[], phaseLabel?: (phaseRunId: string) => string,
   stoppedBy?: (phaseRunId: string | null) => Stop | null, checks: BrowserCheckRef[] = []): Block[] {
   const results = new Map<string, boolean>();
-  for (const i of items) if (i.kind === 'tool_result') results.set(String(i.payload.id), Boolean(i.payload.ok));
+  const ends = new Map<string, Record<string, unknown>>();
+  for (const i of items) if (i.kind === 'tool_result') { results.set(String(i.payload.id), Boolean(i.payload.ok)); ends.set(String(i.payload.id), i.payload); }
 
   const rows = [
     ...items.filter(i => i.kind !== 'tool_result').map(item => ({ at: item.at, item, message: null as OperatorMessage | null, check: null as BrowserCheckRef | null })),
@@ -48,6 +54,10 @@ export function buildTranscript(items: ActivityItem[], messages: OperatorMessage
   let phase: string | null = null;
   let group: ToolGroup | null = null;
   let touched: string[] = [];
+  // The agent offers a change before it writes its reply; the chips go under the reply, so the offer waits until the
+  // turn ends: the next message, check, phase or the end of the stream.
+  let offer: Block | null = null;
+  const placeOffer = () => { if (offer) blocks.push(offer); offer = null; };
   const closeRun = (at: string) => {
     if (touched.length) blocks.push({ kind: 'files', key: `f${blocks.length}`, at, paths: touched });
     touched = [];
@@ -55,24 +65,27 @@ export function buildTranscript(items: ActivityItem[], messages: OperatorMessage
   for (const { item, message, check } of rows) {
     if (check) {
       group = null;
+      placeOffer();
       blocks.push({ kind: 'browser_check', key: check.key, at: check.at, artifactId: check.artifactId });
       continue;
     }
     if (message) {
       group = null;
+      placeOffer();
       blocks.push({ kind: 'operator', key: `m${message.id}`, at: message.at, message });
       continue;
     }
     if (!item) continue;
     if (phaseLabel && item.phaseRunId && item.phaseRunId !== phase) {
       closeRun(item.at);
+      placeOffer();
       phase = item.phaseRunId;
       group = null;
       blocks.push({ kind: 'phase', key: `p${item.seq}`, at: item.at, label: phaseLabel(item.phaseRunId) });
     }
     if (item.kind === 'fix_offer') {
       group = null;
-      blocks.push({ kind: 'fix_offer', key: `o${item.seq}`, at: item.at, change: String(item.payload.change ?? ''), offer: item.payload.kind === 'plan' ? 'plan' : 'fix' });
+      offer = { kind: 'fix_offer', key: `o${item.seq}`, at: item.at, change: String(item.payload.change ?? ''), offer: item.payload.kind === 'plan' ? 'plan' : 'fix' };
       continue;
     }
     if (item.kind === 'text') {
@@ -86,6 +99,23 @@ export function buildTranscript(items: ActivityItem[], messages: OperatorMessage
     const call: ToolCall = { id, name: String(item.payload.name ?? 'tool'), input: item.payload.input, ok, at: item.at, stopped: ok === null ? stoppedBy?.(item.phaseRunId) ?? null : null };
     const path = category(call.name) === 'edit' ? filePath(call.input) : null;
     if (path && !touched.includes(path)) touched.push(path);
+    if (bare(call.name) === 'ask_browser') {
+      group = null;
+      const input = (call.input ?? {}) as { url?: unknown; question?: unknown };
+      const url = String(input.url ?? ''), question = String(input.question ?? '');
+      const nth = blocks.filter(b => b.kind === 'browser_question' && b.phaseRunId === item.phaseRunId && b.url === url && b.question === question).length;
+      blocks.push({ kind: 'browser_question', key: `q${item.seq}`, at: item.at, phaseRunId: item.phaseRunId, url, question, nth, over: ok !== null });
+      continue;
+    }
+    if (call.name === 'runner_check') {
+      group = null;
+      const input = (call.input ?? {}) as { name?: unknown; command?: unknown };
+      const end = ends.get(id);
+      const num = (v: unknown) => typeof v === 'number' ? v : null;
+      blocks.push({ kind: 'check', key: `c${item.seq}`, at: item.at, name: String(input.name ?? 'check'), command: String(input.command ?? ''), ok, stopped: call.stopped ?? null,
+        exitCode: num(end?.exitCode), durationMs: num(end?.durationMs), timedOut: end?.timedOut === true });
+      continue;
+    }
     if (stepLabel(call.name)) {
       group = null;
       blocks.push({ kind: 'step', key: `s${item.seq}`, at: item.at, call });
@@ -98,6 +128,7 @@ export function buildTranscript(items: ActivityItem[], messages: OperatorMessage
     group.calls.push(call);
   }
   closeRun(rows.at(-1)?.at ?? '');
+  placeOffer();
   return blocks;
 }
 

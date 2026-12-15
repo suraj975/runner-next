@@ -22,7 +22,7 @@ function client(attachments: ReturnType<typeof att>[], fail: string[] = []) {
 }
 
 describe('ensureAttachments', () => {
-  it('downloads images and text within the caps into the job folder and skips the rest', async () => {
+  it('downloads images, text and documents within the caps into the job folder and skips the rest', async () => {
     const jobDir = tempDir('rn-att-');
     const c = client([
       att('1', 'flow.png', 'image/png', 1000),
@@ -38,14 +38,14 @@ describe('ensureAttachments', () => {
     const files = await ensureAttachments(c as never, 'job-1' as never, jobDir, () => {}, async () => {});
     expect(files.map(f => [f.name, f.kind, f.source, f.ticket])).toEqual([
       ['flow.png', 'image', 'ticket', 'ABC-7'], ['contract.json', 'text', 'ticket', 'ABC-7'], ['.._.._etc_evil_name.md', 'text', 'ticket', 'ABC-7'],
-      ['api.md', 'text', 'child', 'ABC-8'], ['ABC-1-flow.png', 'image', 'parent', 'ABC-1'],
+      ['spec.pdf', 'document', 'ticket', 'ABC-7'], ['api.md', 'text', 'child', 'ABC-8'], ['ABC-1-flow.png', 'image', 'parent', 'ABC-1'],
     ]);
     for (const f of files) {
       expect(f.path.startsWith(join(jobDir, 'attachments') + '/')).toBe(true);
       expect(existsSync(f.path)).toBe(true);
     }
     expect(readFileSync(files[0]!.path, 'utf8')).toBe('bytes of 1');
-    expect(c.attachment.mock.calls.map(x => x[1])).toEqual(['1', '2', '6', '8', '9']);
+    expect(c.attachment.mock.calls.map(x => x[1])).toEqual(['1', '2', '6', '7', '8', '9']);
   });
 
   it('a failed download is skipped, the rest are kept, and the result is reused next time', async () => {
@@ -93,7 +93,7 @@ describe('attachments reach the agent', () => {
   it('the analysis prompt lists the files by absolute path with where each came from, and says to read them before planning', () => {
     const p = prompt('analysis');
     expect(p).toContain('## Ticket attachments');
-    expect(p).toContain('Read the images and Markdown files before planning');
+    expect(p).toContain("Read the images, Markdown files and documents' text before planning");
     expect(p).toContain('- /data/jobs/j/attachments/flow.png (image, from the ticket ABC-7)');
     expect(p).toContain('- /data/jobs/j/attachments/api.md (text, from sub-task ABC-8)');
     expect(p).toContain('- /data/jobs/j/attachments/epic.png (image, from the parent ABC-1)');
@@ -104,7 +104,7 @@ describe('attachments reach the agent', () => {
     const fix = { ...replay(upTo(3)), fixRequest: { body: 'Use the contract', by: 'op' } };
     const p = prompt('implementation', fix as never);
     expect(p).toContain('## Sent back to fix by the operator');
-    expect(p).toContain('Read the images and Markdown files before you start');
+    expect(p).toContain("Read the images, Markdown files and documents' text before you start");
     expect(p).toContain('- /data/jobs/j/attachments/flow.png (image, from the ticket ABC-7)');
   });
 

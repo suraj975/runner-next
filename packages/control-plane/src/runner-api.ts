@@ -16,6 +16,9 @@ import { UI_CHECK_BODY_LIMIT, UiCheckInput, buildUiCheck, completeHeldUiCheck } 
 import { registerSignInRoutes } from './sign-ins.js';
 import { registerSecretRoutes, type RunnerSecrets } from './secrets.js';
 import { randomUUID } from 'node:crypto';
+import { basename } from 'node:path';
+
+const BROWSER_SHOT_BYTES = 2 * 1024 * 1024;
 import type { TrackerSource, TicketContext } from './jira/tracker.js';
 import type { Db } from './db.js';
 import { UploadStore, sendUpload } from './uploads.js';
@@ -94,7 +97,7 @@ export function registerRunnerRoutes(app: FastifyInstance, deps: RunnerRouteDeps
     const { generation } = z.object({ generation: z.number().int().positive() }).strict().parse(req.body);
     const job = requireJob(store, req.params.id);
     requireLease(job.id as JobId, generation, req.actor);
-    if (job.terminal?.purpose !== 'ui_check') throw new HttpError(409, 'no UI check session is attached', 'not_allowed_in_status');
+    if (job.terminal?.purpose !== 'ui_check' && job.terminal?.purpose !== 'browser_question') throw new HttpError(409, 'no UI check or Chrome question session is attached', 'not_allowed_in_status');
     return deps.tokens.createJobToken(job.id, job.terminal.by);
   });
 
@@ -207,6 +210,29 @@ export function registerRunnerRoutes(app: FastifyInstance, deps: RunnerRouteDeps
     const job = requireJob(store, req.params.id);
     requireLease(job.id as JobId, body.generation, req.actor);
     return completeHeldUiCheck({ store, dispatcher, repos, newId: randomUUID, clock }, job, body.files);
+  });
+
+  // The screenshots a Chrome question's session saved on the runner's machine, kept with its answer (plan 52).
+  app.post<Params>('/runner/jobs/:id/browser-question-files', { ...runner, bodyLimit: UI_CHECK_BODY_LIMIT }, async (req) => {
+    const body = z.object({
+      generation: z.number().int().positive(), questionId: z.string().min(1),
+      files: z.array(z.object({ name: z.string().min(1).max(1024), mimeType: z.enum(['image/png', 'image/jpeg']), base64: z.string().min(1) }).strict()).max(10),
+    }).strict().parse(req.body);
+    const job = requireJob(store, req.params.id);
+    requireLease(job.id as JobId, body.generation, req.actor);
+    const q = job.browserQuestions.find(x => x.questionId === body.questionId);
+    if (!q || q.status !== 'answered' || q.artifactId) throw new HttpError(409, `question ${body.questionId} has no answer waiting for its screenshots`, 'not_allowed_in_status');
+    const now = clock();
+    const files = body.files.filter(f => q.screenshots.includes(f.name) && Buffer.byteLength(f.base64, 'base64') <= BROWSER_SHOT_BYTES)
+      .map(f => ({ id: randomUUID(), name: basename(f.name), mimeType: f.mimeType, bytes: Buffer.from(f.base64, 'base64') }));
+    return store.transaction(() => {
+      const a = store.putArtifact(job.id, q.phaseRunId as PhaseRunId | null, { kind: 'browser_question', content: JSON.stringify({
+        questionId: q.questionId, url: q.url, question: q.question, answer: q.answer, screenshots: files.map(f => ({ fileId: f.id, name: f.name })),
+      }) });
+      for (const f of files) store.putArtifactFile(a.artifactId, f, now);
+      const { state } = dispatcher.runner(job.id as JobId, { type: 'report', generation: body.generation, phaseRunId: null, events: [{ type: 'browser_question.files', questionId: q.questionId, artifactId: a.artifactId } as RunnerReport] }, req.actor);
+      return { job: state, artifactId: a.artifactId };
+    });
   });
 
   app.post<Params>('/runner/jobs/:id/activity', runner, async (req) => {

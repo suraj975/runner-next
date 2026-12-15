@@ -26,6 +26,7 @@ in step with the codes in the control plane and core, so a new code needs a line
 | `invalid_plan` | Fix the plan the message names, then submit it again. |
 | `invalid_request` | Fix the field the message names. |
 | `unknown_repo` | Register the repository first, on the Repos page. |
+| `ticket_not_found` | Check the key: Jira has the project but not that issue. For a task that is not in Jira, use a key whose project Jira does not have, and add a description. |
 | `unknown_environment` | Use one of the environments the message lists, or add it to the repo's profile. |
 | `artifact_not_found` | The artifact id is wrong, or belongs to another job. |
 | `file_not_found` | The file is not part of that artifact. |
@@ -90,6 +91,7 @@ in step with the codes in the control plane and core, so a new code needs a line
 | Code | What to do |
 |---|---|
 | `domain_invalid` | Use a host name such as `learn.microsoft.com`, or `*.example.com` for its subdomains. |
+| `invalid_link_rule` | Fix the link rule the message names: an https address, `{number}` or `{id}` at most once each, and only placeholders the text to look for has. |
 | `domain_exists` | That domain is already allowed there. |
 | `domain_not_found` | That domain is not on the list. |
 | `lesson_not_found` | That lesson does not exist; reload the Lessons page. |

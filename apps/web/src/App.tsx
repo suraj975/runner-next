@@ -6,6 +6,7 @@ import { signInWithCode } from './lib/sign-in';
 import { useTheme, type ThemePref } from './lib/theme';
 import { BoardPage } from './pages/BoardPage';
 import { JobPage } from './pages/JobPage';
+import { KeyPage } from './pages/KeyPage';
 import { NewJobPage } from './pages/NewJobPage';
 import { ReposPage } from './pages/ReposPage';
 import { SkillsPage } from './pages/SkillsPage';
@@ -93,7 +94,8 @@ export function App() {
       </header>
       <main className={route.page === 'job' ? '' : 'mx-auto w-full max-w-[1200px] px-4 pt-6 pb-24 sm:px-6 sm:pt-8 md:pb-10'}>
         {route.page === 'board' && <BoardPage query={route.q} />}
-        {route.page === 'job' && <JobPage key={route.id} id={route.id} />}
+        {route.page === 'job' && <JobPage key={route.id} id={route.id} {...(route.file ? { file: route.file } : {})} />}
+        {route.page === 'key' && <KeyPage key={route.key} ticketKey={route.key} />}
         {route.page === 'new' && <NewJobPage key={route.ticket} ticket={route.ticket} />}
         {route.page === 'repos' && <ReposPage />}
         {route.page === 'skills' && <SkillsPage />}

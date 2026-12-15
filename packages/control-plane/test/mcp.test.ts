@@ -4,6 +4,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import type { JobId, PhaseRunId } from '@runner-next/core';
 import { JOB, standardRun } from '../../core/test/fixtures.js';
 import { testServer, type TestServer } from './helpers.js';
+import { RepoStore } from '../src/repos.js';
 
 let s: TestServer;
 const clients: Client[] = [];
@@ -41,7 +42,7 @@ describe('MCP server', () => {
     s = testServer();
     const c = await connect(s.userToken);
     const { tools } = await c.listTools();
-    expect(tools.map(t => t.name).sort()).toEqual(['allowed_domain_add', 'allowed_domain_list', 'allowed_domain_remove', 'job_activity', 'job_approve', 'job_artifact', 'job_command', 'job_comments', 'job_create', 'job_get', 'job_list', 'job_pause', 'job_reject', 'job_resume', 'job_submit_ui_check', 'job_ui_check_blocked', 'job_upload', 'job_wait', 'lesson_drop', 'lesson_keep', 'lesson_list', 'mcp_server_list', 'mcp_server_save', 'repo_create', 'repo_list', 'runner_secret_list', 'skill_guide', 'skill_save', 'skill_template_save', 'skill_templates_list']);
+    expect(tools.map(t => t.name).sort()).toEqual(['allowed_domain_add', 'allowed_domain_list', 'allowed_domain_remove', 'job_activity', 'job_answer_browser_question', 'job_approve', 'job_artifact', 'job_browser_question_blocked', 'job_command', 'job_comments', 'job_create', 'job_get', 'job_list', 'job_pause', 'job_reject', 'job_resume', 'job_submit_ui_check', 'job_ui_check_blocked', 'job_upload', 'job_wait', 'lesson_drop', 'lesson_keep', 'lesson_list', 'mcp_server_list', 'mcp_server_save', 'repo_create', 'repo_list', 'runner_secret_list', 'skill_guide', 'skill_save', 'skill_template_save', 'skill_templates_list']);
     for (const t of tools) expect(t.description!.length).toBeGreaterThan(20);
   });
 
@@ -54,6 +55,16 @@ describe('MCP server', () => {
     expect((await call(c, 'job_upload', { jobId: id, name: 'x.png', dataBase64: Buffer.from('nope').toString('base64') })).text).toMatch(/^attachment_type/);
     expect((await call(c, 'job_command', { jobId: id, command: { type: 'message', body: '', attachmentIds: [up.json.upload.id] } })).isError).toBe(false);
     expect(s.store.queuedMessages(id)[0]!.attachments).toEqual([up.json.upload]);
+  });
+
+  it('job_create starts from the repo\'s defaults, and an explicit false turns one off', async () => {
+    s = testServer();
+    new RepoStore(s.db).update('repo-1', { path: '/tmp/repo-1', verify: [{ name: 'test', command: 'true' }], jobDefaults: { agent: 'claude:opus', autopilot: true, subagents: true } });
+    const c = await connect(s.userToken);
+    const on = (await call(c, 'job_create', { ticketKey: 'BOT-4', repoId: 'repo-1', ticketText: 'x' })).json.job;
+    expect(on.config).toMatchObject({ model: 'opus', autoApprovePlan: true, autoPush: true, subagents: true });
+    const off = (await call(c, 'job_create', { ticketKey: 'BOT-5', repoId: 'repo-1', ticketText: 'x', autopilot: false, subagents: false })).json.job;
+    expect(off.config).toMatchObject({ model: 'opus', autoApprovePlan: false, autoPush: false, subagents: false });
   });
 
   it('job_upload without a job id makes a pending upload that job_create takes in attachmentIds', async () => {

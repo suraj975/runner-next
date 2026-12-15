@@ -48,3 +48,37 @@ describe('commitHref', () => {
     expect(commitHref('53f928f', { ...github, code: null })).toBeNull();
   });
 });
+
+describe('more links (plan 51)', () => {
+  const rules = [
+    { name: 'Incidents', pattern: 'INC{number}', url: 'https://desk.example.com/incident/{number}' },
+    { name: 'Jira look-alike', pattern: 'EST-{number}', url: 'https://wrong.example.com/{number}' },
+  ];
+  const l: Links = { ...azure, rules, jobProjects: ['EST', 'MANUAL'], jobId: 'job-1', files: ['src/pages/JobPage.tsx', 'multiply.mjs', 'a/index.ts', 'b/index.ts'] };
+  const parts = (text: string) => splitRefs(text, l).filter(p => typeof p !== 'string');
+
+  it('links the operator\'s rules, and a built-in link wins over a rule', () => {
+    expect(parts('Timeout in INC4821, like EST-1.')).toEqual([
+      { text: 'INC4821', href: 'https://desk.example.com/incident/4821' },
+      { text: 'EST-1', href: 'https://acme.atlassian.net/browse/EST-1' },
+    ]);
+  });
+
+  it('opens the job of a key that is not in Jira, here in the app', () => {
+    expect(parts('Same as MANUAL-60; not OTHER-2.')).toEqual([{ text: 'MANUAL-60', href: '#/key/MANUAL-60', internal: true }]);
+    expect(parts('MANUAL-60 and EST-2')[1]).toEqual({ text: 'EST-2', href: 'https://acme.atlassian.net/browse/EST-2' });
+  });
+
+  it('opens a changed file in the Changes tab, by path or by a name only one changed file has', () => {
+    expect(parts('Changed src/pages/JobPage.tsx and multiply.mjs. Also JobPage.tsx.')).toEqual([
+      { text: 'src/pages/JobPage.tsx', href: '#/jobs/job-1?file=src%2Fpages%2FJobPage.tsx', internal: true },
+      { text: 'multiply.mjs', href: '#/jobs/job-1?file=multiply.mjs', internal: true },
+      { text: 'JobPage.tsx', href: '#/jobs/job-1?file=src%2Fpages%2FJobPage.tsx', internal: true },
+    ]);
+  });
+
+  it('leaves a name two changed files share, an unchanged file, and part of a longer name as text', () => {
+    expect(parts('index.ts, utils.mjs, multiply.mjs.bak, old/multiply.mjs')).toEqual([]);
+    expect(parts('a/index.ts')).toEqual([{ text: 'a/index.ts', href: '#/jobs/job-1?file=a%2Findex.ts', internal: true }]);
+  });
+});

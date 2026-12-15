@@ -4,13 +4,14 @@ import { StoredJobConfigSchema, type JobState } from './schemas.js';
 import { getPhase, nextStep, phaseIndex, previousAgentPhase, templateFor, type Template } from './templates.js';
 
 /** Bump when the shape or meaning of JobState changes; stored projections are then rebuilt from the events. */
-export const REDUCER_VERSION = 15;
+export const REDUCER_VERSION = 16;
 
 /**
  * Failures another attempt cannot change: the job stops for the operator on the first one, whatever attempts are left.
- * A port in use stays in use, and an `operator` environment's browser check is the operator's to make.
+ * A port in use stays in use, an account's usage limit lasts until it resets, and an `operator` environment's browser
+ * check is the operator's to make.
  */
-const STOPS_AT_ONCE = new Set(['stalled', 'branch_moved', 'preview_port_in_use', 'ui_check_by_operator']);
+const STOPS_AT_ONCE = new Set(['stalled', 'branch_moved', 'preview_port_in_use', 'ui_check_by_operator', 'usage_limit']);
 // The agent produced nothing, so the phase it would hand back to has nothing to act on: run this phase again.
 const NO_OUTPUT = new Set(['missing_output', 'provider_error', 'provider_unavailable', 'mcp_env_missing']);
 
@@ -57,7 +58,7 @@ export function reduce(state: JobState | null, event: JobEvent): JobState {
       spentUsd: 0, currentPhaseRunId: null,
       attempts: {}, lastFailureFingerprint: {},
       planRevision: 0, approvedPlanRevision: null, planReadiness: null,
-      pendingQuestionId: null, pausedFrom: null, worktreeResetPending: false, fixRequest: null, fixComments: null, planUpdate: null, checkRequest: null, replying: false, uiCheckFailed: 0, uiCheckSkippedBy: null, uiCheckAutoStart: null, uiCheckBlocked: null, uiCheckSubmitted: null, browserFixRounds: 0, followUps: [], followUpOpen: false, prCheckPending: false, prClosed: null, prGate, prState: null, prComments: [], prCommentsReadAt: null, prCommentsReadPending: false, prCommentRounds: [], trustedInputsChanged: [], terminal: null, previews: {},
+      pendingQuestionId: null, pausedFrom: null, worktreeResetPending: false, fixRequest: null, fixComments: null, planUpdate: null, checkRequest: null, replying: false, chatLooks: 0, uiCheckFailed: 0, uiCheckSkippedBy: null, uiCheckAutoStart: null, uiCheckBlocked: null, uiCheckSubmitted: null, browserFixRounds: 0, followUps: [], followUpOpen: false, prCheckPending: false, prClosed: null, prGate, prState: null, prComments: [], prCommentsReadAt: null, prCommentsReadPending: false, prCommentRounds: [], trustedInputsChanged: [], terminal: null, browserQuestions: [], previews: {},
       eventSeq: 1,
     };
   }
@@ -328,8 +329,27 @@ export function reduce(state: JobState | null, event: JobEvent): JobState {
     case 'terminal.detached':
       s.terminal = null;
       break;
+    case 'browser_question.asked':
+      s.browserQuestions = [...s.browserQuestions, {
+        questionId: event.questionId, phaseRunId: event.phaseRunId, url: event.url, question: event.question,
+        status: 'asked', answer: null, reason: null, detail: null, screenshots: [], artifactId: null,
+      }];
+      if (event.phaseRunId === null) s.chatLooks += 1;
+      break;
+    case 'browser_question.started':
+    case 'browser_question.answered':
+    case 'browser_question.blocked':
+    case 'browser_question.files':
+      s.browserQuestions = s.browserQuestions.map(q => q.questionId !== event.questionId ? q
+        : event.type === 'browser_question.started' ? { ...q, status: 'started' }
+        : event.type === 'browser_question.answered' ? { ...q, status: 'answered', answer: event.answer, screenshots: event.screenshots }
+        : event.type === 'browser_question.blocked' ? { ...q, status: 'blocked', reason: event.reason, detail: event.detail }
+        : { ...q, artifactId: event.artifactId });
+      if (event.type === 'browser_question.blocked' && s.terminal?.purpose === 'browser_question') s.terminal = null;
+      break;
     case 'turn.started':
       s.replying = true;
+      s.chatLooks = 0;
       break;
     case 'turn.ended':
       s.replying = false;

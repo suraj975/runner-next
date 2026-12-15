@@ -16,12 +16,12 @@ import { buildPhasePrompt, buildSystemPrompt, gateContext, reminderFor, type Pha
 import { selectSkills, skillReport, SKILL_PHASES, type Skill, type SkillPhase } from './skills.js';
 import { McpEnvMissingError, sessionMcpServers, withoutMcpEnv, type McpValues } from './mcp-servers.js';
 import type { InstallPackagesInput } from './install-packages.js';
-import { attachmentsDir, fetchMessageFiles, withFiles } from './attachments.js';
+import { attachmentLines, attachmentsDir, fetchMessageFiles, savedAttachments, withFiles } from './attachments.js';
 import type { ChangeSet } from './git.js';
 
 export type PhaseOutcome =
   | { kind: 'succeeded' }
-  | { kind: 'failed'; reason: 'missing_output' | 'provider_error' | 'changes_requested' | 'stalled' | 'mcp_env_missing'; detail: string }
+  | { kind: 'failed'; reason: 'missing_output' | 'provider_error' | 'changes_requested' | 'stalled' | 'mcp_env_missing' | 'usage_limit'; detail: string }
   | { kind: 'aborted' };
 
 /** A provider session kept open for a job; `key` changes when access or tools change, forcing a resumed restart. */
@@ -223,6 +223,12 @@ interface OpenArgs {
   systemPromptKey?: string;
 }
 
+/** The ticket's and the operator's files of the job, for a chat that may not continue the phase's session. */
+function jobFiles(jobDir: string): string[] {
+  const files = savedAttachments(jobDir);
+  return files.length ? ['Files of this job (from the ticket, its sub-tasks and parent, and from the operator); read them with the Read tool when they matter:', attachmentLines(files)] : [];
+}
+
 async function openSession(deps: AgentPhaseDeps, a: OpenArgs): Promise<{ live: LiveSession; reused: boolean; skills: Skill[] }> {
   const skills = a.skillPhase ? selectSkills(deps.skills, a.skillPhase, skillChoices(a.profile.skillSwitches, a.job.config.skills)) : [];
   // Skill text is part of the system prompt, so an edited skill starts a resumed session rather than reusing this one.
@@ -315,6 +321,8 @@ export async function runAgentPhase(deps: AgentPhaseDeps, a: {
   currentDomains?: () => Promise<string[]>;
   /** Installs packages in the worktree on the host (plan 45); write phases offer it as `install_packages`. */
   install?: (input: InstallPackagesInput) => Promise<{ ok: boolean; text: string }>;
+  /** Asks the operator's Chrome about a page and waits for the answer (plan 52); the phase offers it as `ask_browser`. */
+  askBrowser?: (url: string, question: string) => Promise<string>;
 }): Promise<PhaseOutcome> {
   const { client } = deps;
   const jobId = a.job.id;
@@ -328,6 +336,8 @@ export async function runAgentPhase(deps: AgentPhaseDeps, a: {
   let domains = a.allowedDomains;
   /** A site the operator allowed while the session ran; the session starts again with it when the turn ends. */
   let allowedHost: string | null = null;
+  /** Chrome questions in flight: the agent waits on them, so it is not stalled. */
+  let looking = 0;
   const withMessageFiles = async (m: { body: string; attachments?: MessageAttachment[] }) =>
     withFiles(m.body, await fetchMessageFiles(client, jobId, dirname(a.worktree), m.attachments, deps.log ?? (() => {})));
 
@@ -366,6 +376,12 @@ export async function runAgentPhase(deps: AgentPhaseDeps, a: {
       validation = v;
     },
     proposeLesson: p => client.proposeLesson(jobId, a.generation, p),
+    ...(a.askBrowser ? {
+      async askBrowser(url: string, q: string) {
+        looking++;
+        try { return await a.askBrowser!(url, q); } finally { looking--; }
+      },
+    } : {}),
   };
   const built = buildPhaseTools(a.phase, sink);
   // An agent that took over from another agent can read the earlier conversation the hand-off left out.
@@ -492,7 +508,7 @@ export async function runAgentPhase(deps: AgentPhaseDeps, a: {
       if (next.kind === 'poll') {
         lastPoll = Date.now();
         if (!await poll()) return finish({ kind: 'aborted' });
-        if (paused || question || !busy) lastHeard = Date.now();
+        if (paused || question || looking > 0 || !busy) lastHeard = Date.now();
         else if (stallMs > 0 && Date.now() - lastHeard >= stallMs) {
           if (nudged) {
             return finish({ kind: 'failed', reason: 'stalled', detail: `no activity for ${Math.round(2 * stallMs / 60_000)} minute(s) after one nudge` });
@@ -520,6 +536,7 @@ export async function runAgentPhase(deps: AgentPhaseDeps, a: {
           inputTokens: ev.usage.inputTokens, outputTokens: ev.usage.outputTokens, cachedTokens: ev.usage.cachedTokens,
         }]);
       }
+      if (ev.reason === 'usage_limit') return finish({ kind: 'failed', reason: 'usage_limit', detail: ev.error ?? 'the agent reported a usage limit' });
       if (ev.reason === 'interrupted') {
         if (paused) continue;
         return finish({ kind: 'failed', reason: 'provider_error', detail: 'the turn was interrupted outside the runner' });
@@ -583,6 +600,8 @@ export async function answerWithoutAgent(client: ControlPlaneClient, a: { job: J
 export async function runDiscussionTurn(deps: AgentPhaseDeps, a: {
   job: JobState; generation: number; phaseRunId: PhaseRunId | null; profile: RepoProfile; allowedDomains: string[]; worktree: string;
   messages: Array<{ messageId: string; body: string; attachments?: MessageAttachment[] }>; builderSessionId: string | null;
+  /** Asks the operator's browser about a page, as a phase does; the chat's own looks are counted per turn. */
+  askBrowser?: (url: string, question: string) => Promise<string>;
 }): Promise<void> {
   const { client } = deps;
   const report = (events: Array<Record<string, unknown> & { type: string }>) => client.report(a.job.id, a.generation, a.phaseRunId, events);
@@ -597,6 +616,7 @@ export async function runDiscussionTurn(deps: AgentPhaseDeps, a: {
     async askOperator() { return 'The operator is reading this conversation; put your question in your reply instead.'; },
     // Same tools as the phase, so the phase's session is reused; the operator answers in the chat, not mid-turn.
     async requestDomain(host) { return a.allowedDomains.includes(host) ? 'already' : 'in_reply'; },
+    askBrowser: a.askBrowser ?? (async () => 'This runner has no browser to look with. Name the page and what to look for in your reply, and the operator looks.'),
     async offerFix(change, kind) {
       if (kind === 'plan' && !allowedActions(a.job).includes('updatePlan')) return 'Update the plan is not available now: the job is not past review or has no plan. Describe what was missed in your reply instead.';
       if (kind === 'fix' && !allowedActions(a.job).includes('sendBackToFix')) return 'Send to fix is not available now: the job is not past review. Describe the change in your reply instead.';
@@ -619,6 +639,7 @@ export async function runDiscussionTurn(deps: AgentPhaseDeps, a: {
       systemPrompt: [
         `You are discussing ticket ${a.job.ticketKey} with the operator while the job waits (${a.job.status}${a.job.gate ? ` at gate ${a.job.gate}` : ''}).`,
         'Access is read-only. Answer the operator.' + (analysisId ? ' If the plan should change, call `submit_plan` with the full revised plan.' : ''),
+        ...jobFiles(dirname(a.worktree)),
       ].join('\n'),
       builderSessionId: a.builderSessionId,
       // At the plan gate the chat may revise the plan, so it keeps the analysis skills (and session).

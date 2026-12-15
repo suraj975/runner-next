@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Runner Next</title>
+<style>
+  :root { color-scheme: light dark; --bg: #f9f9fb; --card: #fff; --border: #e8e8ec; --text: #1c2024; --muted: #60646c; --brand: #2f6fd0; --code: #f0f0f3; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #111113; --card: #18191b; --border: #2e3135; --text: #edeef0; --muted: #b0b4ba; --brand: #3e7bd6; --code: #212225; } }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: var(--bg); color: var(--text); font: 14px/1.5 system-ui, sans-serif; }
+  main { width: min(520px, calc(100vw - 48px)); padding: 28px; border: 1px solid var(--border); border-radius: 14px; background: var(--card); text-align: center; }
+  h1 { margin: 0 0 6px; font-size: 17px; }
+  p { margin: 0 0 16px; color: var(--muted); }
+  button { padding: 8px 16px; border: 0; border-radius: 8px; background: var(--brand); color: #fff; font: 600 14px system-ui, sans-serif; cursor: pointer; }
+  button:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+  pre, code { font: 12px ui-monospace, Menlo, Consolas, monospace; background: var(--code); border-radius: 6px; }
+  code { padding: 2px 6px; }
+  pre { margin: 0 0 16px; padding: 10px; text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 180px; overflow: auto; }
+</style>
+</head>
+<body>
+<main aria-live="polite">
+  <h1 id="title">Runner Next is not running</h1>
+  <p id="line"></p>
+  <pre id="detail" hidden></pre>
+  <button id="start" type="button" hidden>Start Runner Next</button>
+</main>
+<script>
+  const $ = id => document.getElementById(id);
+  const render = state => {
+    const kind = state?.kind ?? 'stopped';
+    $('title').textContent = kind === 'no_node' ? 'Node 22 is needed' : kind === 'starting' ? 'Starting Runner Next…' : kind === 'failed' ? 'Runner Next did not start' : 'Runner Next is not running';
+    $('line').innerHTML = '';
+    if (kind === 'no_node') $('line').append('No Node 22 or newer was found on the PATH, in nvm or in the usual install folders. Install it (for example ', Object.assign(document.createElement('code'), { textContent: 'nvm install 22' }), '), then open the app again.');
+    else if (kind === 'starting') $('line').textContent = 'The first start builds the app and can take a minute.';
+    else if (kind === 'failed') $('line').textContent = 'The last lines it wrote:';
+    else $('line').textContent = 'Nothing answers on this machine yet. Starting it here leaves it running after you quit the app.';
+    $('detail').hidden = kind !== 'failed';
+    $('detail').textContent = state?.detail ?? '';
+    $('start').hidden = kind !== 'stopped' && kind !== 'failed';
+    $('start').textContent = kind === 'failed' ? 'Try again' : 'Start Runner Next';
+  };
+  $('start').addEventListener('click', () => window.runnerStart.start());
+  window.runnerStart.onState(render);
+  window.runnerStart.state().then(render);
+</script>
+</body>
+</html>

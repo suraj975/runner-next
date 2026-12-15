@@ -91,12 +91,12 @@ describe('acceptance evidence', () => {
   it('the implementation report and the review carry one result per acceptance criterion', async () => {
     const { ImplementationReportSchema, ReviewSchema } = await import('../src/phase-tools.js');
     const report = ImplementationReportSchema.parse({
-      steps: [{ title: 's', status: 'done', note: '' }], deviations: [],
+      steps: [{ title: 's', status: 'done', note: '' }], deviations: [], tests: { added: ['src/a.test.ts'], ran: ['npm test'] },
       acceptance: [{ criterion: 'Search is disabled while a date is empty', status: 'met', evidence: 'useCreditBalanceRequests.test.ts "disables search"; npm test -- my-app passed' }],
     });
     expect(report.acceptance[0]!.status).toBe('met');
-    expect(ImplementationReportSchema.parse({ steps: [], deviations: [] }).acceptance).toEqual([]);
-    expect(ImplementationReportSchema.safeParse({ steps: [], deviations: [], acceptance: [{ criterion: 'c', status: 'met', evidence: '' }] }).success).toBe(false);
+    expect(ImplementationReportSchema.parse({ steps: [], deviations: [], tests: { added: ['a.test.ts'], ran: [] } }).acceptance).toEqual([]);
+    expect(ImplementationReportSchema.safeParse({ steps: [], deviations: [], tests: { added: ['a.test.ts'], ran: [] }, acceptance: [{ criterion: 'c', status: 'met', evidence: '' }] }).success).toBe(false);
     const review = ReviewSchema.parse({ verdict: 'approve', findings: [], acceptance: [{ criterion: 'c', status: 'not_met', note: 'no test covers it' }] });
     expect(review.acceptance).toEqual([{ criterion: 'c', status: 'not_met', note: 'no test covers it' }]);
   });

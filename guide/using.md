@@ -48,6 +48,9 @@ the progress line: finished phases have a green tick, the line is green up to wh
 failed last time (verification, say) has a red ring. The tabs:
 
 - **Activity**: the agent's live transcript, your messages, and the chat box.
+  Verification has no agent: Runner Next runs your project's checks itself, and the chat shows each one as it runs
+  ("Running lint", then "lint passed · 42s" or "lint failed · exit 1"), then one sentence with the result. A failed
+  check's last lines are in the chat; its full output is on the Evidence tab.
 - **Plan**: summary, acceptance criteria, steps with their files, risks, decisions to pick, and every revision.
 - **Changes**: the verified change, file by file.
 - **Evidence**: each check's output, the review's findings, and the browser check with screenshots.
@@ -257,6 +260,28 @@ session was closed or detached, or wrote nothing for the runner's `stallMinutes`
 starts the apps and the check again, after any job already waiting. **Continue without a browser check**, beside
 the line's buttons, goes on with no check; Evidence and the push approval then say "Browser check skipped by" and
 your name.
+
+Any phase, and the agent when you talk to it in the chat while the job waits, can also ask your Chrome to look at a page: the agent calls `ask_browser` with an address and a question,
+for a page that needs sign-in, an app that draws itself in the browser, or how something looks. A separate Claude
+session opens it in your Chrome, only looks (it never submits, posts, approves, deletes or sends anything), and
+answers in a few sentences with screenshots; the phase goes on with the answer. It takes its turn with the browser
+checks, one Chrome session at a time, and gives up after 10 minutes. The chat shows each question as a card: the
+page, the question, and the answer, or why Chrome could not look. A phase may ask 5 times, and each reply in the chat 5 times. List an environment's
+sites on the Repos page (**+ Add site**, with **Needs sign-in** ticked for one that asks for a login) so every phase
+knows the addresses: the job's commands may fetch a site that needs no sign-in, and the agent looks at the others in Chrome.
+
+**With the desktop app open** (`npm run desktop`, see [Install](install.md#the-desktop-app)), the check "In my
+Chrome" and `ask_browser` use the app's own **App browser** in place of Chrome. Each session gets one tab, named
+with the ticket and "UI check" or "question" and marked with a dot while the agent drives it and a tick when it has
+finished; the agent cannot open, list or switch to any other tab, and its tab does not come to the front while you
+use another. Sign in to a site there once, in a tab of your own (**App browser** beside a running app's address on
+the job page, or beside a site on the Repos page), and the sign-in stays for the next check. The test login, when the
+repo has one, is typed by the runner a character at a time, so the session never sees the password and a sign-in page
+loses none of it. A finished tab stays until you close it or the same check runs again. A download never
+opens a file dialog: a check's tab saves the file in the check's own folder and the session is told its name and size,
+and a tab of your own saves to your Downloads folder. The result names "the app browser" as
+its source. Inside the app the buttons and the job page say "the app browser" where a web browser says "Chrome". With the app
+closed, everything above runs in Chrome as before, and in a web browser the board is the same either way.
 
 A browser check is about one commit. Once the job's code has changed, the banner turns grey and reads "Browser
 check of an earlier commit: N failed then. Not checked since the last change.", and the push approval says

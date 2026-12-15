@@ -6,6 +6,7 @@ import type { Stop } from '../lib/transcript';
 import { StopNotice } from '../components/StopNotice';
 import { JobLessons } from '../components/LessonCard';
 import { operatorCheckNotice } from '../lib/stop-notice';
+import { inAppWords } from '../lib/desktop';
 import { proof, type ProofItem } from '../lib/proof';
 import { Diff } from '../components/JobList';
 import { JobSidebar } from '../components/JobSidebar';
@@ -14,6 +15,7 @@ import { TITLES } from '../lib/board';
 import { useMedia } from '../lib/media';
 import { ActionBar, ProofLine } from '../components/ActionBar';
 import { branchHref, LinksContext, ticketHref, type Links } from '../lib/links';
+import { replace } from '../lib/router';
 import { type FixOffer, ActivityStream, browserChecks, DownloadTimeline, operatorMessages, Timeline } from '../components/Activity';
 import { PlanView } from '../components/PlanView';
 import { TerminalPanel } from '../components/TerminalPanel';
@@ -38,7 +40,7 @@ import { ModelPicker } from '../components/ModelPicker';
 import { QuestionPicker } from '../components/QuestionPicker';
 import { DomainRequest } from '../components/DomainRequest';
 import { Composer } from '../components/Composer';
-import { useModels } from '../lib/models';
+import { useModels, CODEX_NO_SUBAGENTS } from '../lib/models';
 import type { AgentModels } from '../lib/api';
 import { useScrollFade } from '../lib/scroll-fade';
 import { phaseStates, type PhaseState } from '../lib/phase-states';
@@ -49,7 +51,7 @@ const NO_PREVIEWS: JobState['previews'] = {};
 
 type Tab = 'activity' | 'plan' | 'changes' | 'evidence' | 'comments' | 'ticket' | 'terminal' | 'config' | 'timeline';
 
-export function JobPage({ id }: { id: string }) {
+export function JobPage({ id, file }: { id: string; file?: string }) {
   const models = useModels();
   const [view, setView] = useState<JobView | null>(null);
   const [events, setEvents] = useState<StoredEvent[]>([]);
@@ -78,6 +80,14 @@ export function JobPage({ id }: { id: string }) {
   const [sheet, setSheet] = useState<'approve' | 'more' | 'steps' | null>(null);
   const [theme, setTheme] = useTheme();
   const { jobs, cards } = useJobs(5000);
+
+  // A changed file's link in the chat (plan 51); the address is put back so the same link works again.
+  useEffect(() => {
+    if (!file || !changes) return;
+    setFocusFile({ path: file, at: Date.now() });
+    setTab('changes');
+    replace(`/jobs/${encodeURIComponent(id)}`);
+  }, [file, changes, id]);
 
   const refresh = useCallback(async () => {
     const [v, artifacts, cs] = await Promise.all([api.job(id), api.artifacts(id), api.comments(id)]);
@@ -220,7 +230,7 @@ export function JobPage({ id }: { id: string }) {
   const working = job.status === 'running' && template.phases.find(p => p.id === job.phase)?.kind === 'agent';
   const card = cards[job.id] ?? NO_CARD;
   const workNow = workState(job, events);
-  const work = workNow && { ...workNow, tool: job.status === 'running' && card.now ? `${card.now.tool}${card.now.target ? ` ${card.now.target}` : ''}` : null };
+  const work = workNow && { ...workNow, tool: job.status === 'running' && card.now ? card.now.tool === 'runner_check' ? card.now.target : `${card.now.tool}${card.now.target ? ` ${card.now.target}` : ''}` : null };
   const title = card.title ?? job.ticketKey;
   const atPrGate = job.status === 'waiting' && job.gate === 'pr_gate';
   const ended = job.status === 'done' || job.status === 'cancelled';
@@ -228,7 +238,7 @@ export function JobPage({ id }: { id: string }) {
   const summary: ProofItem[] = job.gate === 'push_gate' ? proof(evidence, job.headCommit, job.uiCheckSkippedBy)
     : job.gate === 'plan' ? [{ ok: null, text: `Plan revision ${job.planRevision}${job.planReadiness === 'needs_decision' ? ' · has decisions for you' : ''}` }] : [];
   const status = working ? `Working · ${TITLES[job.phase ?? ''] ?? job.phase}` : job.status === 'waiting' ? `Waiting for you · ${TITLES[job.gate ?? ''] ?? job.gate ?? ''}`
-    : job.status === 'paused' ? 'Paused' : awaitsOperatorCheck(job) ? 'Waiting for you · check it in your Chrome' : job.status === 'needs_input' ? 'Stopped: needs your input' : job.status === 'done' ? 'Done' : job.status === 'cancelled' ? 'Cancelled' : job.status === 'queued' ? 'Queued for a runner' : '';
+    : job.status === 'paused' ? 'Paused' : awaitsOperatorCheck(job) ? inAppWords('Waiting for you · check it in your Chrome') : job.status === 'needs_input' ? 'Stopped: needs your input' : job.status === 'done' ? 'Done' : job.status === 'cancelled' ? 'Cancelled' : job.status === 'queued' ? 'Queued for a runner' : '';
 
   // Review comments get their own section, so a long review never pushes the chat out of view.
   const showComments = hasPullRequest(job) && (atPrGate || job.prCommentRounds.length > 0);
@@ -405,10 +415,10 @@ export function JobPage({ id }: { id: string }) {
     ticket: <TicketView context={ticket?.context ?? null} text={ticket?.text ?? null} downloads={downloads(events)} />,
     terminal: job.terminal
       ? <div className="space-y-2">
-          <p className="text-sm font-medium text-ink-900">{job.terminal.purpose === 'ui_check' ? `UI check with Claude · started by ${job.terminal.by}` : `Terminal · attached by ${job.terminal.by}`}</p>
+          <p className="text-sm font-medium text-ink-900">{job.terminal.purpose === 'ui_check' ? `UI check with Claude · started by ${job.terminal.by}` : job.terminal.purpose === 'browser_question' ? inAppWords('Claude is looking at a page in your Chrome for this phase') : `Terminal · attached by ${job.terminal.by}`}</p>
           {job.terminal.purpose === 'ui_check' && (
             <p className="text-xs text-ink-600">
-              Claude is checking the running apps in your Chrome (Claude in Chrome extension) and also shows in the Claude app as "{job.ticketKey} UI check".
+              {inAppWords('Claude is checking the running apps in your Chrome (Claude in Chrome extension)')} and also shows in the Claude app as "{job.ticketKey} UI check".
               It reports to the Evidence tab when done. <span className="font-medium">Detach terminal</span> stops it.
             </p>
           )}
@@ -442,7 +452,7 @@ export function JobPage({ id }: { id: string }) {
     <div key={k} role="tabpanel" aria-label={tabs.find(t => t.id === k)!.label} hidden={current !== k} className={wide ? 'p-4' : 'py-4'}>{panels[k]}</div>
   ));
 
-  const links: Links | null = view.links ? { ...view.links, branch: job.branch } : null;
+  const links: Links | null = view.links ? { ...view.links, branch: job.branch, jobId: id, files: changes?.set.files.filter(f => f.status !== 'deleted').map(f => f.path) ?? [] } : null;
   if (wide) {
     return (
       <LinksContext.Provider value={links}>
@@ -461,7 +471,7 @@ export function JobPage({ id }: { id: string }) {
                   {attention}
                 </div>
               </div>
-              <ActivityStream items={activity} messages={messages} checks={checks} phaseLabel={phaseLabel} stoppedBy={stoppedBy} work={work} fixOffer={fixOffer} className="min-h-0 flex-1 px-6" />
+              <ActivityStream items={activity} messages={messages} checks={checks} questions={job.browserQuestions} phaseLabel={phaseLabel} stoppedBy={stoppedBy} work={work} fixOffer={fixOffer} className="min-h-0 flex-1 px-6" />
               {composer(false)}
             </main>
           </ResizablePanel>
@@ -516,7 +526,7 @@ export function JobPage({ id }: { id: string }) {
       </div>
       <div className="px-4">
         <div hidden={current !== 'activity'}>
-          <ActivityStream items={activity} messages={messages} checks={checks} phaseLabel={phaseLabel} stoppedBy={stoppedBy} work={work} fixOffer={fixOffer} className="" />
+          <ActivityStream items={activity} messages={messages} checks={checks} questions={job.browserQuestions} phaseLabel={phaseLabel} stoppedBy={stoppedBy} work={work} fixOffer={fixOffer} className="" />
           {current === 'activity' && composer(true)}
         </div>
         {panelArea}
@@ -841,7 +851,7 @@ function EditorButton({ worktree, editor, onEditor }: { worktree: { runner: stri
 /** The runner's latest report of which planned attachments it downloaded. */
 function downloads(events: StoredEvent[]): Downloads | null {
   const last = [...events].reverse().find(e => e.event.type === 'attachments.downloaded')?.event as Extract<StoredEvent['event'], { type: 'attachments.downloaded' }> | undefined;
-  return last ? { downloaded: last.downloaded, failed: last.failed } : null;
+  return last ? { downloaded: last.downloaded, failed: last.failed, ...(last.noText ? { noText: last.noText } : {}) } : null;
 }
 
 function AnswerBox({ question, options, onAnswer }: { question: string; options: string[]; onAnswer: (a: string) => Promise<void> }) {
@@ -927,7 +937,7 @@ function ConfigPanel({ config, agentPhases, currentPhase, revision, agents, live
         </div>
         <div className="space-y-3 rounded-lg border border-ink-200 p-3">
           <Switch checked={auto} onChange={setAuto} label="Autopilot" hint="Approve a ready plan and a passing review without you." />
-          <Switch checked={sub} onChange={setSub} label="Subagents" hint="The agent may start helpers; they keep the same sandbox and tool rules." />
+          <Switch checked={sub} onChange={setSub} label="Subagents" hint={agent.provider === 'codex' ? CODEX_NO_SUBAGENTS : 'The agent may start helpers; they keep the same sandbox and tool rules.'} />
         </div>
         <div className="flex justify-end"><Button type="submit" tone="primary">Apply</Button></div>
       </form>

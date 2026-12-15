@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyReply } from 'fastify';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import {
-  JOB_FILE_LIMIT, MESSAGE_ATTACHMENT_LIMITS, claimsImage, imageTypeOf, messageAttachmentProblem, messageTextType,
+  JOB_FILE_LIMIT, MESSAGE_ATTACHMENT_LIMITS, claimsImage, imageTypeOf, messageAttachmentProblem, messageDocumentType, messageTextType,
   type Actor, type JobId, type MessageAttachment,
 } from '@runner-next/core';
 import type { Db } from './db.js';
@@ -49,6 +49,10 @@ export class UploadStore {
       if (!found) throw new HttpError(400, `${name} is not a PNG, JPEG, GIF or WebP image`, 'attachment_type');
       kind = 'image';
       mimeType = found;
+    } else if (messageDocumentType(name)) {
+      mimeType = messageDocumentType(name)!;
+      if (!startsAsDocument(bytes, mimeType)) throw new HttpError(400, `${name} is not a ${mimeType === 'application/pdf' ? 'PDF' : 'Word (.docx)'} file`, 'attachment_type');
+      kind = 'document';
     } else {
       if (!isText(bytes)) throw new HttpError(400, `${name} is not a text file`, 'attachment_type');
       kind = 'text';
@@ -111,6 +115,12 @@ export class UploadStore {
       return { id: r.id, name: r.name, kind: r.kind, size: r.size, mimeType: r.mime_type };
     });
   }
+}
+
+/** A PDF starts `%PDF-`; a .docx is a zip, which starts `PK\x03\x04`. */
+function startsAsDocument(bytes: Buffer, mimeType: string): boolean {
+  const head = mimeType === 'application/pdf' ? Buffer.from('%PDF-') : Buffer.from([0x50, 0x4b, 0x03, 0x04]);
+  return bytes.subarray(0, head.length).equals(head);
 }
 
 function isText(bytes: Buffer): boolean {

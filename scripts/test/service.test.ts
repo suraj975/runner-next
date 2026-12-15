@@ -35,6 +35,8 @@ describe('the login service', () => {
     expect(plist).toContain('<key>RunAtLoad</key>\n  <true/>');
     expect(plist).toContain('<key>SuccessfulExit</key>\n    <false/>');
     expect(plist).toContain('<key>ThrottleInterval</key>\n  <integer>30</integer>');
+    // Without it launchd runs the service below every app and terminal, and the board waits while the machine is busy.
+    expect(plist).toContain('<key>ProcessType</key>\n  <string>Interactive</string>');
     expect(plist).toContain('<string>/Users/user/.runner-next/logs/service.log</string>');
   });
 

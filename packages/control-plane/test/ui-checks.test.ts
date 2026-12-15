@@ -89,7 +89,7 @@ describe('UI checks', () => {
 });
 
 describe('the UI check session token', () => {
-  it('sees only four tools for its own job, can submit the check, and dies with the session', async () => {
+  it('sees only the session tools for its own job, can submit the check, and dies with the session', async () => {
     const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
     const { StreamableHTTPClientTransport } = await import('@modelcontextprotocol/sdk/client/streamableHttp.js');
     s = testServer();
@@ -110,7 +110,7 @@ describe('the UI check session token', () => {
     expect(token).toMatch(/^rn_j_/);
     const client = new Client({ name: 'ui-check', version: '1' });
     await client.connect(new StreamableHTTPClientTransport(new URL(`${url}/mcp`), { requestInit: { headers: { authorization: `Bearer ${token}` } } }));
-    expect((await client.listTools()).tools.map(t => t.name).sort()).toEqual(['job_artifact', 'job_get', 'job_submit_ui_check', 'job_ui_check_blocked']);
+    expect((await client.listTools()).tools.map(t => t.name).sort()).toEqual(['job_answer_browser_question', 'job_artifact', 'job_browser_question_blocked', 'job_get', 'job_submit_ui_check', 'job_ui_check_blocked']);
     const call = async (name: string, args: Record<string, unknown>) => (await client.callTool({ name, arguments: args })) as { content: Array<{ text: string }>; isError?: boolean };
     expect((await call('job_get', { jobId: other })).content[0]!.text).toMatch(/^out_of_scope: /);
     // Saying it is blocked is for the job's own browser check; at the push approval there is none to block.

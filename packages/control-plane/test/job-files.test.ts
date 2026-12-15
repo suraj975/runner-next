@@ -47,7 +47,7 @@ describe('files on New job', () => {
     const bob = s.auth(s.tokens.create('user', 'bob', 'test'));
     expect((await s.app.inject({ method: 'GET', url: `/uploads/${up.json.upload.id}`, headers: bob })).json().code).toBe('upload_not_found');
     expect((await s.app.inject({ method: 'GET', url: `/uploads/${up.json.upload.id}` })).statusCode).toBe(401);
-    expect((await pending(file('a.pdf', Buffer.from('%PDF'), 'application/pdf'))).json.code).toBe('attachment_type');
+    expect((await pending(file('a.zip', Buffer.from('PK'), 'application/zip'))).json.code).toBe('attachment_type');
   });
 
   it('a job without a tracker claims its files and lists them as from you in the ticket context', async () => {

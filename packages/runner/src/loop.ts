@@ -12,7 +12,7 @@ import { branchName, changedFiles, createWorktree, diffText, ensureBranch, fileA
 import { acquireLock, LockHeldError } from './lock.js';
 import { answerFromRecord, answerWithoutAgent, runAgentPhase, runDiscussionTurn, type LiveSession, type AgentPhaseDeps } from './agent-phase.js';
 import type { PhaseContext } from './prompts.js';
-import { fingerprint, runVerification, verifiedCommitDrift } from './verify.js';
+import { checkItem, fingerprint, runVerification, verificationSummary, verifiedCommitDrift } from './verify.js';
 import { pullRequestBody, pullRequestTitle, replyToPrComments, runPush, type CodeHost } from './push.js';
 import type { Skill } from './skills.js';
 import { attachmentsDir, ensureAttachments, fetchMessageFiles, savedAttachments, type DownloadOutcome } from './attachments.js';
@@ -21,12 +21,14 @@ import { runInstall } from './install-packages.js';
 import { repoWebOf } from './code-hosts.js';
 import { buildHandoff } from './handoff.js';
 import { CLEANUP_EVERY_MS, cleanupWorktrees, everyInterval } from './cleanup.js';
-import { browserMcpServer } from './browser-mcp.js';
+import { openAgentTab, type AgentTab, type AppBrowser } from './app-browser.js';
+import { browserMcpServer, downloadsDirOf } from './browser-mcp.js';
 import { defaultSpawnLogin, SignInWorker, type SpawnLogin } from './sign-in.js';
 import { bringDependencyDirs, DependencyDirError } from './dependency-dirs.js';
 import { withoutMcpEnv } from './mcp-servers.js';
 import { applyPendingSecrets, withSavedSecrets, type SecretStore } from './secrets.js';
 import { readInstructions, readRepoSkills, RepoSkillError, skillsForJob } from './job-skills.js';
+import { askInChrome } from './browser-questions.js';
 import { agentTerminal, claudeTerminal, runTerminal, uiCheckBrief, type TerminalRequest, type TerminalSpec } from './terminal.js';
 import { ATTACHABLE, modelFor, prCommentsKey } from '@runner-next/core';
 import { deniedReadPaths, sessionEnv } from './agent-phase.js';
@@ -48,6 +50,8 @@ export interface RunnerDeps {
   spawnLogin?: SpawnLogin;
   /** What an attached terminal runs; the agent's own CLI by default. */
   terminal?: (r: TerminalRequest) => TerminalSpec;
+  /** The desktop app's browser when it is running (plan 53); absent or null, and a check or a question uses Claude in Chrome. */
+  appBrowser?: () => AppBrowser | null;
   /** How often a job waiting at the PR approval has its pull request's state read; 5 minutes by default. */
   prCheckEveryMs?: number;
   /** How long an app's start waits for a port another job's app holds; the preview manager's 10 seconds by default. */
@@ -64,6 +68,7 @@ const PHASE_DETAIL_MAX = 2000;
 const DIFF_CAPS = { maxFileBytes: 200 * 1024, maxTotalBytes: 2 * 1024 * 1024 };
 const exec = promisify(execFile);
 const MAX_SHOT_BYTES = 2 * 1024 * 1024;
+const BROWSER_QUESTION_WAIT_MS = 10 * 60_000;
 const SHOT_TYPES: Record<string, string> = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png' };
 
 const sleep = (ms: number, signal?: AbortSignal) => new Promise<void>(resolve => {
@@ -142,7 +147,7 @@ async function buildContext(deps: RunnerDeps, job: JobState, phaseId: string, re
     attachments,
     ...(phaseId === 'ui_check' ? { designImages: designImages(jobDir, attachments) } : {}),
     requestFiles: await fetchMessageFiles(deps.client, job.id, jobDir, sentFiles, deps.log ?? (() => {})),
-    implementationReport: followUp ? (await deps.client.latestArtifact(job.id, 'implementation_report'))?.content ?? null : null,
+    implementationReport: followUp || phaseId === 'review' ? (await deps.client.latestArtifact(job.id, 'implementation_report'))?.content ?? null : null,
     job, phase, attemptNo: job.attempts[phaseId] ?? 1, repoName,
     ticket: ticket?.content ?? null, plan: plan?.content ?? null,
     verification: verification?.content ?? null, review: review?.content ?? null, feedbackKind,
@@ -266,7 +271,7 @@ export async function driveJob(deps: RunnerDeps, claim: Claim, signal?: AbortSig
         for (const [app, p] of Object.entries(job.previews)) {
           if (p.status !== 'failed' && !state.previews.running(jobId, app)) stale.push({ type: 'preview.stopped', app, reason: 'exited', detail: 'the runner restarted; start the preview again' });
         }
-        if (job.terminal?.purpose === 'ui_check') stale.push({ type: 'terminal.detached', reason: 'exited' });
+        if (job.terminal?.purpose === 'ui_check' || job.terminal?.purpose === 'browser_question') stale.push({ type: 'terminal.detached', reason: 'exited' });
         if (stale.length > 0) {
           await report(null, stale).catch(e => log(`job ${jobId}: ${e instanceof Error ? e.message : String(e)}`));
           continue;
@@ -331,8 +336,8 @@ export async function driveJob(deps: RunnerDeps, claim: Claim, signal?: AbortSig
           await report(null, [{ type: 'preflight.failed', check: `provider:${missing}`, output: `${missing} is not installed on this runner` }]);
           continue;
         }
-        if (templateFor(job).phases.some(p => p.id === 'ui_check') && !(inbox.preview ?? resolveEnvironment(profile, job.config.environment))) {
-          await report(null, [{ type: 'preflight.failed', check: 'ui_check_preview', output: 'the pipeline checks the app in a browser, but the repo profile has no environment to run it in' }]);
+        if (templateFor(job).phases.some(p => p.id === 'ui_check') && !(inbox.preview ?? resolveEnvironment(profile, job.config.environment))?.apps.length) {
+          await report(null, [{ type: 'preflight.failed', check: 'ui_check_preview', output: 'the pipeline checks the app in a browser, but the job\'s environment has no app to run' }]);
           continue;
         }
         const providers = requiredProviders(job).map(n => deps.adapters[n]!);
@@ -528,7 +533,8 @@ export async function driveJob(deps: RunnerDeps, claim: Claim, signal?: AbortSig
         const owner = state.sessions.get(jobId)?.provider ?? inbox.builderProvider ?? agentFor(job, getPhase(templateFor(job), 'analysis')).provider;
         const adapter = deps.adapters[owner] ?? null;
         if (adapter) {
-          await runDiscussionTurn(await phaseDeps(adapter, await skillsForJob({ runner: deps.skills, client, job, worktree, profile, template: inbox.skillTemplate })), { job, generation, phaseRunId: null, profile, allowedDomains: await domainsFor(owner, inbox), worktree, messages: inbox.messages, builderSessionId: inbox.builderSessionId });
+          await runDiscussionTurn(await phaseDeps(adapter, await skillsForJob({ runner: deps.skills, client, job, worktree, profile, template: inbox.skillTemplate })), { job, generation, phaseRunId: null, profile, allowedDomains: await domainsFor(owner, inbox), worktree, messages: inbox.messages, builderSessionId: inbox.builderSessionId,
+            askBrowser: (url, question) => askBrowser(job, null, url, question) });
           continue;
         }
       }
@@ -575,7 +581,15 @@ export async function driveJob(deps: RunnerDeps, claim: Claim, signal?: AbortSig
     rmSync(shotsDir, { recursive: true, force: true });
   }
 
-  /** A fresh Claude session that checks the preview in the operator's Chrome and reports through a job-scoped token. */
+  /** A tab of the desktop app's browser for one session of this job; null when the app is not running. */
+  async function appTab(title: string, downloadsDir: string): Promise<AgentTab | null> {
+    const app = deps.appBrowser?.() ?? null;
+    const tab = app ? await openAgentTab(app, title, fetch, downloadsDir) : null;
+    if (tab) log(`job ${jobId}: ${title} in the app browser`);
+    return tab;
+  }
+
+  /** A fresh Claude session that checks the preview in the operator's Chrome, or in the app browser when it runs, and reports through a job-scoped token. */
   async function runUiCheckSession(job: JobState): Promise<'detached' | 'exited' | 'stalled'> {
     // One empty folder for every UI check session, so Claude Code's trust prompt is answered once, not per job.
     const workspace = join(cfg.dataDir, 'ui-check-workspace');
@@ -586,27 +600,64 @@ export async function driveJob(deps: RunnerDeps, claim: Claim, signal?: AbortSig
     mkdirSync(shotsDir, { recursive: true });
     const { token, tokenId } = await client.uiCheckToken(jobId, generation);
     const mcpConfigPath = join(dir, 'mcp.json');
-    writeFileSync(mcpConfigPath, JSON.stringify({ mcpServers: { 'runner-next': { type: 'http', url: `${cfg.controlPlaneUrl.replace(/\/$/, '')}/mcp`, headers: { Authorization: `Bearer ${token}` } } } }), { mode: 0o600 });
+    const secretsFile = join(dir, 'secrets.env');
+    const tab = await appTab(`${job.ticketKey} · UI check`, downloadsDirOf(shotsDir));
     try {
       const plan = await client.latestArtifact(jobId, 'plan');
       let criteria: string[] = [];
       try { criteria = (JSON.parse(plan?.content ?? '{}') as { acceptanceCriteria?: string[] }).acceptanceCriteria ?? []; } catch { criteria = []; }
       const withSaved = await withSavedSecrets(deps.env, deps.secrets);
       const login = Object.fromEntries(['PREVIEW_LOGIN_EMAIL', 'PREVIEW_LOGIN_PASSWORD'].flatMap(k => withSaved[k] ? [[k, withSaved[k]!]] : []));
+      const apps = Object.entries(job.previews).flatMap(([name, p]) => p.status === 'ready' && p.url ? [{ name, url: p.url }] : []);
+      // In the app browser the proxy types the test login, so it goes into the proxy's file and not the session's environment.
+      if (tab) writeFileSync(secretsFile, Object.entries(login).map(([k, v]) => `${k}=${v}`).join('\n') + '\n', { mode: 0o600 });
+      const browser = tab ? browserMcpServer({ tool: 'chrome-devtools', origins: [...new Set(apps.map(a => new URL(a.url).origin))], outputDir: shotsDir, secretsFile, attach: tab }) : null;
+      writeFileSync(mcpConfigPath, JSON.stringify({ mcpServers: {
+        'runner-next': { type: 'http', url: `${cfg.controlPlaneUrl.replace(/\/$/, '')}/mcp`, headers: { Authorization: `Bearer ${token}` } },
+        ...(browser ? { browser: { command: browser.command, args: browser.args } } : {}),
+      } }), { mode: 0o600 });
       const template = templateFor(job);
       // Always Claude (Claude in Chrome); a first phase on another agent leaves Claude its default model.
       const first = agentFor(job, getPhase(template, template.phases.find(p => p.kind === 'agent')!.id));
       return await runTerminal({ cfg, client, spec: deps.terminal ?? claudeTerminal, log, signal }, {
         provider: 'claude', job, generation, worktree, profile, allowedDomains: [], access: 'read', model: first.provider === 'claude' ? first.model : '',
         sessionId: null, writablePaths: [], deniedReadPaths: deniedReadPaths(cfg.dataDir),
-        env: { ...uiCheckEnv(withoutMcpEnv(sessionEnv(cfg.allowApiKey), await client.mcpServers()), login), TMPDIR: shotsDir }, purpose: 'ui_check', cwd: workspace,
-        uiCheck: { mcpConfigPath, readDir: attachmentsDir(jobDir), brief: uiCheckBrief({ ticketKey: job.ticketKey, jobId, criteria, designImages: designImages(jobDir, savedAttachments(jobDir)), testLogin: Boolean(login.PREVIEW_LOGIN_EMAIL && login.PREVIEW_LOGIN_PASSWORD), apps: Object.entries(job.previews).flatMap(([name, p]) => p.status === 'ready' && p.url ? [{ name, url: p.url }] : []) }) },
+        env: { ...uiCheckEnv(withoutMcpEnv(sessionEnv(cfg.allowApiKey), await client.mcpServers()), tab ? {} : login), TMPDIR: shotsDir }, purpose: 'ui_check', cwd: workspace,
+        uiCheck: {
+          mcpConfigPath, readDir: attachmentsDir(jobDir), browser: tab ? 'app' : 'chrome', shotsDir,
+          brief: uiCheckBrief({ ticketKey: job.ticketKey, jobId, criteria, designImages: designImages(jobDir, savedAttachments(jobDir)), testLogin: Boolean(login.PREVIEW_LOGIN_EMAIL && login.PREVIEW_LOGIN_PASSWORD), apps, browser: tab ? 'app' : 'chrome' }),
+        },
         ...(cfg.stallMinutes > 0 ? { idleMs: cfg.stallMinutes * 60_000 } : {}),
       });
     } finally {
       rmSync(mcpConfigPath, { force: true });
+      rmSync(secretsFile, { force: true });
+      await tab?.done();
       await client.revokeUiCheckToken(jobId, generation, tokenId).catch(e => log(`job ${jobId}: revoke UI check token: ${e instanceof Error ? e.message : String(e)}`));
     }
+  }
+
+  /** A phase's question to the operator's Chrome, or the chat's while the job waits: a fresh session in its turn on the Chrome line, as the browser checks (plan 52). */
+  async function askBrowser(job: JobState, phaseRunId: PhaseRunId | null, url: string, question: string): Promise<string> {
+    const withSaved = await withSavedSecrets(deps.env, deps.secrets);
+    const login = Object.fromEntries(['PREVIEW_LOGIN_EMAIL', 'PREVIEW_LOGIN_PASSWORD'].flatMap(k => withSaved[k] ? [[k, withSaved[k]!]] : []));
+    const workspace = join(cfg.dataDir, 'ui-check-workspace');
+    mkdirSync(workspace, { recursive: true });
+    const template = templateFor(job);
+    const first = agentFor(job, getPhase(template, template.phases.find(p => p.kind === 'agent')!.id));
+    return askInChrome({
+      client, controlPlaneUrl: cfg.controlPlaneUrl, dir: join(jobDir, 'browser-question'), shotsDir: join(jobDir, 'browser-question', 'shots'),
+      queue: state.chromeChecks, pollMs: Math.max(20, cfg.pollSeconds * 1000), waitMs: BROWSER_QUESTION_WAIT_MS,
+      env: async () => uiCheckEnv(withoutMcpEnv(sessionEnv(cfg.allowApiKey), await client.mcpServers()), login),
+      testLogin: Boolean(login.PREVIEW_LOGIN_EMAIL && login.PREVIEW_LOGIN_PASSWORD), model: first.provider === 'claude' ? first.model : '', log,
+      ...(signal ? { signal } : {}), appTab,
+      runSession: async r => runTerminal({ cfg, client, spec: deps.terminal ?? claudeTerminal, log, signal: r.signal }, {
+        provider: 'claude', job, generation, worktree, profile, allowedDomains: [], access: 'read', model: first.provider === 'claude' ? first.model : '',
+        sessionId: null, writablePaths: [], deniedReadPaths: deniedReadPaths(cfg.dataDir), env: r.env, purpose: 'browser_question', cwd: workspace,
+        uiCheck: { mcpConfigPath: r.mcpConfigPath, brief: r.brief, browser: r.browser, shotsDir: r.shotsDir },
+        ...(cfg.stallMinutes > 0 ? { idleMs: cfg.stallMinutes * 60_000 } : {}),
+      }),
+    }, { job, generation, phaseRunId, url, question });
   }
 
   type StartedApps = { failed: string; portInUse?: boolean; holder?: PortHolder } | { apps: EnvironmentApp[]; running: Array<{ name: string; url: string; changedPaths: string[] }> };
@@ -614,7 +665,7 @@ export async function driveJob(deps: RunnerDeps, claim: Claim, signal?: AbortSig
   /** The apps the job's change touches, started one after the other; an app already up is taken as it is. */
   async function startTouchedApps(inbox: Inbox, exited: (app: string, detail: string) => void = () => {}): Promise<StartedApps> {
     const environment = inbox.preview ?? resolveEnvironment(profile, inbox.job.config.environment);
-    if (!environment) return { failed: 'the repo profile has no environment to run the app in' };
+    if (!environment?.apps.length) return { failed: 'the job\'s environment has no app to run' };
     const apps = touchedApps(environment, await changedFiles(worktree, inbox.job.baseCommit!));
     const running: Array<{ name: string; url: string; changedPaths: string[] }> = [];
     for (const app of apps) {
@@ -698,6 +749,7 @@ export async function driveJob(deps: RunnerDeps, claim: Claim, signal?: AbortSig
       const ctx = await buildContext(deps, job, phaseId, claim.repo.name, worktree, jobDir, profile,
         outcome => report(phaseRunId, [{ type: 'attachments.downloaded', ...outcome }]), handoff);
       ctx.lessons = inbox.lessons ?? [];
+      ctx.sites = environment?.sites.length ? { environment: environment.name, sites: environment.sites } : null;
       const skills = await skillsForJob({ runner: deps.skills, client, job, worktree, profile, template: inbox.skillTemplate });
       let uiCheck: Parameters<typeof runAgentPhase>[1]['uiCheck'];
       if (phaseId === 'ui_check') {
@@ -722,6 +774,7 @@ export async function driveJob(deps: RunnerDeps, claim: Claim, signal?: AbortSig
           job, generation, phaseRunId, phase, profile, allowedDomains: await domainsFor(adapter.name, inbox), worktree, ctx, builderSessionId, ...(uiCheck ? { uiCheck } : {}),
           currentDomains: async () => domainsFor(adapter.name, await client.inbox(jobId, generation)),
           install: input => runInstall(deps.run, worktree, input),
+          askBrowser: (url, question) => askBrowser(job, phaseRunId, url, question),
         });
       } finally {
         if (phaseId === 'ui_check') {
@@ -731,11 +784,14 @@ export async function driveJob(deps: RunnerDeps, claim: Claim, signal?: AbortSig
       }
       if (outcome.kind === 'aborted' || signal?.aborted) return;
       if (outcome.kind === 'succeeded') await report(phaseRunId, [{ type: 'phase.succeeded', phaseId }]);
-      else await report(phaseRunId, [{ type: 'phase.failed', phaseId, reason: outcome.reason, ...(outcome.reason === 'mcp_env_missing' ? { detail: outcome.detail.slice(0, PHASE_DETAIL_MAX) } : {}) }]);
+      else await report(phaseRunId, [{ type: 'phase.failed', phaseId, reason: outcome.reason, ...(outcome.reason === 'mcp_env_missing' || outcome.reason === 'usage_limit' ? { detail: outcome.detail.slice(0, PHASE_DETAIL_MAX) } : {}) }]);
       return;
     }
     if (phaseId === 'verification') {
-      const { result, setupRan, setupHash } = await runVerification({ run: deps.run }, {
+      // The chat follows the checks as they run (plan 54); a line that cannot be posted never fails the verification.
+      const say = (items: Parameters<typeof client.activity>[3]) => client.activity(jobId, generation, phaseRunId, items)
+        .catch(e => log(`job ${jobId}: verification line not posted: ${e instanceof Error ? e.message : String(e)}`));
+      const { result, setupRan, setupHash } = await runVerification({ run: deps.run, onStep: step => say([checkItem(step)]) }, {
         worktree, jobDir, baseCommit: job.baseCommit!, profile, ticketKey: job.ticketKey,
         lastSetup: existsSync(setupMarker) ? readFileSync(setupMarker, 'utf8').trim() : null,
       });
@@ -743,6 +799,7 @@ export async function driveJob(deps: RunnerDeps, claim: Claim, signal?: AbortSig
         mkdirSync(jobDir, { recursive: true });
         writeFileSync(setupMarker, setupHash);
       }
+      await say([{ kind: 'text', payload: { text: verificationSummary(result) } }]);
       const fp = fingerprint(result);
       // What the operator reviews before approving the push: the verified commit, file by file.
       const changes = result.headCommit !== job.baseCommit
