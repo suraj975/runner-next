@@ -57,6 +57,9 @@ The agent never commits or pushes. The runner commits after your checks pass and
 
 ## Quick start
 
+On Windows, start with the [native Windows desktop and .NET quick start](WINDOWS.md#quick-start-for-a-net-developer).
+Git for Windows and the Codex CLI are required even for Claude jobs.
+
 Requirements: Node 22, git, a Claude Code login (subscription) or Codex, and on macOS `sandbox-exec` (built in);
 on Linux `bwrap` and `socat`.
 

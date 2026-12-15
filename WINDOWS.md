@@ -5,13 +5,137 @@ The Windows code lives in `packages/runner/src/windows/` and `scripts/lib/window
 One fix found in the Windows test applies everywhere: a retry after a failed preflight runs the preflight again
 (see "Second test, 11 December").
 
-## Next: the desktop app and a .NET API
+## Quick start for a .NET developer
 
-`main` was merged in on 15 December: the desktop app with its own browser, downloads there, verification in the
-chat, and more. None of it has run on Windows. [WINDOWS-DESKTOP-CHECK.md](WINDOWS-DESKTOP-CHECK.md) is the list to
-go through and fix; that file is deleted when it is done, and its results go in a dated section here.
+Use Windows 11, Node 22 with npm, Git for Windows (including Git Bash), and the .NET SDK your API needs.
+Use a short local path. Install Claude Code and sign in with `claude` then `/login` for Claude jobs. Install
+the Codex CLI even for Claude jobs because it supplies the native Windows sandbox (MXC). No WSL is needed.
 
-## Windows test status
+In PowerShell, start in a folder where you can create a clone. Skip the global install if you already have
+the CLI. The first launch can take time while Electron downloads.
+
+```powershell
+npm.cmd install -g @openai/codex
+git clone --branch windows https://github.com/suraj975/runner-next.git
+Set-Location runner-next
+npm.cmd ci
+npm.cmd run windows:check
+npm.cmd run desktop
+```
+
+Check for zero failures before starting a job. Click **Start Runner Next** if offered. Quitting the app leaves
+the servers running. For foreground servers you can stop with Ctrl+C, start `npm.cmd start` in another
+terminal first. This is a source checkout. There is no Windows installer yet.
+
+In the **API repository**, run `dotnet --version` and `dotnet --list-sdks`. If a version is missing, install
+the SDK requested by `global.json`. Check `git config user.name` and `git config user.email` and set any missing
+Git identity for your own commits. Start with a disposable local repo containing one committed solution,
+an API with Swagger enabled in Development, and tests. Only use repos you trust. Setup, verification and
+preview commands run on the host in Git Bash.
+
+In **Repos**, use the local repository path and its actual base branch. Adapt these profile fields to your
+project. Change `src/Api`, the port and the Swagger path together with your launch settings.
+
+```json
+{
+  "setup": ["dotnet restore"],
+  "verify": [
+    { "name": "build", "command": "dotnet build -c Release --no-restore -warnaserror" },
+    { "name": "test", "command": "dotnet test -c Release --no-build" }
+  ],
+  "codeHost": { "type": "local" },
+  "environments": [{
+    "name": "Local",
+    "browserCheck": "operator",
+    "apps": [{
+      "name": "api",
+      "command": "ASPNETCORE_ENVIRONMENT=Development dotnet run --project src/Api -c Release --no-build --urls http://localhost:5080",
+      "port": 5080,
+      "path": "/swagger"
+    }]
+  }]
+}
+```
+
+Keep Electron open and create a `standard` job from a description. Try “Add GET /orders/export returning
+orders.csv, document it in Swagger and add a test.” Check the plan, build and test lines, downloaded CSV
+and changed files before approving a local push. A live job uses the selected provider's account.
+
+- Stop the preview before rebuilding if MSBuild reports a locked DLL or executable. If port 5080 is busy,
+  stop the other preview or change both port settings. Open Swagger only after the Release build succeeds.
+- For a deeply nested solution use a short, private folder for new jobs. Before first start, you can set
+  `$env:RUNNER_NEXT_HOME = "$env:USERPROFILE\rn"` for the PowerShell session. Use that same home for the
+  server, app and checks. Changing it later opens a separate set of settings and jobs.
+- If `dotnet format` reports ENDOFLINE, align Git checkout rules with the project's `.editorconfig`. For
+  example, a project requiring CRLF for C# can declare `*.cs text eol=crlf` in its own `.gitattributes`.
+- For HTTPS use the project's configured address and trusted development certificate. For a private feed,
+  complete a local restore with your credential provider first. Keep credentials out of the profile.
+- [Windows limitations](#not-on-windows-yet) and the test record below cover what remains unverified.
+
+## The desktop app and a .NET API, 15 December 2026
+
+Windows 11 x64 build 26300, Node 22.24.0, Git for Windows 2.55.0, Electron 45.7.0,
+.NET SDK 11.0.101 targeting net10.0 (10.0.405 also installed), Codex CLI 0.177.0, Claude Code 2.1.341.
+Native Windows, disposable homes and local Git remotes. No WSL or paid model calls.
+The desktop and MCP tests used real Electron. The workflow test used FakeAdapter with real Git,
+restore, build, tests, review gates and a local push. The sandbox and browser were also exercised
+separately. This run does not certify a live provider from ticket to push.
+
+### Fixes and checks
+
+- **Desktop** (`d53f997`). MXC could reach Chromium's unauthenticated discovery endpoint over loopback.
+  The Windows browser now uses a private pipe and authenticated local bridge. The control file gets an
+  explicit Windows ACL before the token is written. Windows receives a taskbar overlay, consistent permission
+  decisions, safer duplicate and device filenames, additional Node lookup paths and a graceful shutdown to save recent sign-ins.
+- **Runner** (`968dbc7`). Browser sessions were refused. Windows now launches limited ConPTY sessions
+  with no built-in shell, edits or broad reads. Fixed Windows paths, SDK and Codex discovery, restore tracking,
+  preview ownership and cleanup. Added chat guidance for excessive path length and locked MSBuild output. Extended protection to the desktop profile and .NET user secrets.
+- **Tests** (`609477f`). The initial suite had 45 failures, 1,704 passes and one skip. Windows path separators,
+  CRLF, shell syntax, native PTYs and platform-specific expectations affected the baseline. The Windows run
+  skips tests requiring Unix service managers or a fake macOS Keychain, plus the existing platform skip.
+- **Final checks**. Typecheck passed. Windows tests 89/89, desktop and verification selection 76/76,
+  native MXC checks 45/45. Full suite 1,754 passed, 10 skipped, no failures across 198 files. The selections overlap the full suite. The additional Windows diagnostic test was run separately after the full suite had collected verification tests.
+
+The numbers below refer to the December desktop checklist. “Held” describes the specific scope in the row.
+Manual checks outside that scope are listed separately.
+
+| Check | Outcome on this machine |
+| --- | --- |
+| 1.1–3 | Held after the fixes above. Two clean installs, including the Electron download at launch and native node-pty. |
+| 1.4 | Not tried with live Claude to avoid account usage. The local job recorded setup, build and test activity. |
+| 2.1–2 | Failed before the runner fix. ConPTY lifecycle, browser arguments and evidence read checks now pass, including sibling and junction denials. No live Claude hook invocation. Interactive attachment stays disabled. |
+| 2.3–4 | Failed before the desktop fix. The scratch ACL is now restricted to the owner, SYSTEM and administrators. Device names and invalid characters have tests. Duplicate downloads passed in Electron. |
+| 2.5 | Held for service status and tests. No persistent task installed and no sign-out on this machine. |
+| 2.6 | Failed in the previous install guide. Windows Task Scheduler instructions corrected in this report's commit. |
+| 3.1–3 | Held. Started the servers from Electron, opened the signed-in board and verified the discovery record and both loopback listeners. |
+| 3.4–5 | Held for a second launch with the same home and starting Node 22. Two simultaneous homes ran separately. Alternate Node managers have simulated lookup tests only. |
+| 3.6–9 | Badge API fixed in the desktop commit. Bitmap and clearing tested. Space-containing homes and clone paths worked. Taskbar appearance, tray scaling and OS protocol registration not tried to avoid changing desktop settings. |
+| 3.10 | Held in web bridge tests. No separate manual Edge session. |
+| 3.11–13 | Held in control endpoint tests for authentication, size, URL and marker handling. Live checks rejected invalid tokens, malformed and oversized payloads, unsafe URLs, invalid titles, relative paths and bad markers. |
+| 3.14–16 | No Node or desktop globals in page JavaScript. Notification query initially said granted while the request was denied. Both now say denied. New-tab export worked. Toolbar rendering, camera, location and file popups not separately inspected. |
+| 3.17–18 | Failed before the desktop fix. A new synthetic sign-in was lost at quit. Now it survives a restart and stays out of a second profile. No manual last-tab close sequence. |
+| 3.19–24 | Held for plain, blob, new-tab, duplicate and delayed downloads. Verified bytes, numbered names, partial file before completion and a one-time notification. Cancellation, automatic empty-tab closure and the user's Downloads folder not separately checked. |
+| 3.25–28 | Held with two concurrent MCP clients. Swagger, background screenshots, clicks, masked synthetic password, tab controls and outside-origin refusals worked. No external sign-in or validation as you type. |
+| 3.29–31 | Confirm dialog accepted. Reusing a session name replaced its finished tab and preserved a running one. Alert and operator-closing a live session not tried. |
+| 3.32 | Held. A killed browser restarted after the minimum uptime with a new control key. |
+| 3.33 | Held on direct launch. After killing only the test shell the browser exited in about 0.2 s. Under a debugger the PID check timed out. A stale discovery file may remain. The runner ignores dead PIDs. |
+| 3.34 | Not tried mid-check. A normal quit leaves the separately started servers running. |
+| 3.35 | Failed before the desktop fix. Afterward MXC got 401 at both endpoints and EPERM reading the control file. Loopback itself is still available for local tests. |
+| 4.1–3 | Held with a local job and a separate MXC build and test. A missing global.json SDK was named. Approval and verification activity were recorded. |
+| 4.4–5 | Preview started twice and released its port both times. An intentional rebuild while running failed with a Windows file lock. Stopping the preview allowed both rebuilds to pass. |
+| 4.6 | Held in a real app-browser session with Swagger and the orders.csv export. No model-generated evidence report. |
+| 4.7 | Not tried with HTTPS. Used loopback HTTP without changing certificate trust. |
+| 4.8 | Held. Review and the local push gate covered just the API and its test. |
+| 4.9–10 | Not tried with a remote job or live Codex. The runner's Codex home was signed out. No external test repository was created. |
+| 4.11–12 | Held for EF Core SQLite and two xUnit tests on host and inside MXC. LocalDB unavailable. MXC denied a synthetic UserSecrets file. No real secret was used. |
+| 4.13 | Private feed not tried. Public restore passed. Previously a changed project could reuse stale assets. The runner fix tracks project, solution, SDK, NuGet, lock and central build files. |
+| 4.14–16 | Reproduced ENDOFLINE with an LF checkout and a CRLF-only formatter. Matching line endings passed. Git cleanup handles long paths, but SDK restore failed on the 266-character sample path. The short copy passed. No usage-limit event. |
+| 5.1–2 | Held for competing previews on the same port and two browser sessions with separate download directories. No two paid jobs. |
+| 6.1–3 | Held for the source installation in a fresh clone. Added the Windows quick start and corrected the installation guide. |
+| 6.4–5 | Followed local setup steps and tested the shared setup guide references. No live agent onboarding, integrations or exhaustive error review. For MSBuild file locks use the steps above. |
+| 7.1–4 | Results recorded here, checks rerun and temporary checklist retired. Publishing only to the requested Windows PR. |
+
+## Earlier Windows test status
 
 **A real Claude job passed on native Windows on 11 December** (Windows 11, Node 22.24.0, Codex CLI 0.177.0,
 Claude Code 2.1.341), after the three fixes below. `npm run windows:check` printed `"passed": 41, "failed": 0`.
@@ -245,10 +369,9 @@ Worth knowing, not Windows-specific:
 
 - Windows 10 or 11, Node 22, npm.
 - Git for Windows (git-scm.com). The runner finds its `sh.exe` from the `git` on PATH.
-- A Codex CLI with the MXC sandbox, as `codex.exe` on PATH. It is needed for Claude jobs too: it runs Claude's commands.
-  `npm i -g @openai/codex` puts only `codex.cmd` on PATH: add the folder that holds the real `codex.exe`,
-  `%APPDATA%\npm\node_modules\@openai\codex\node_modules\@openai\codex-win32-x64\vendor\x86_64-pc-windows-msvc\bin`,
-  to your user PATH, and open a new terminal.
+- A Codex CLI with MXC. The runner looks for `codex.exe` on PATH and in the standard global npm package
+  behind `codex.cmd`. For a custom installation put the directory containing the real `codex.exe` on PATH,
+  reopen PowerShell and rerun the sandbox checks.
 - For Claude jobs, Claude Code signed in (`claude` then `/login`). For Codex jobs, the runner's Codex home signed in, as on
   the Mac.
 
@@ -316,7 +439,7 @@ It adds a Task Scheduler task, "Runner Next", that runs at logon and writes to `
 ## Not on Windows yet
 
 - **Allowed domains for Codex jobs:** Codex's own sessions still run with the network off; Claude jobs get the domains.
-- **Terminal sessions:** refused with `windows_no_terminal`. That is the attach terminal, and also a browser check
-  that runs in a terminal session: the operator's Chrome check and Check UI with Claude. A job whose environment
-  uses one stops at its UI check with that reason. The headless browser check (`standard-ui` with Playwright) works.
-- **A blocked preview port:** the preview cannot name the program holding the port (it says "another process").
+- **Interactive terminal attachment** is still refused with `windows_no_terminal`. Browser checks have a separate
+  guarded launch path. Use the app browser for checks that need a test login.
+- **Preview locks** can block a rebuild while the API is running. Stop the preview first.
+- **Desktop distribution** is from source. The live provider and corporate environment gaps are in the December 15 report.

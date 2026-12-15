@@ -59,7 +59,8 @@ npm run service -- install
 - **Board slow while the machine is busy?** On macOS a service installed by an older copy runs below
   your apps and waits its turn. Run `npm run service -- install` again.
 - `npm run service -- status` says whether it is running; `npm run service -- uninstall` stops it and removes it.
-- **Platforms:** macOS (a launchd agent) and Linux (a systemd user unit). Not Windows yet.
+- **Platforms:** macOS (a launchd agent), Linux (a systemd user unit) and Windows (a Task Scheduler task at logon).
+  On Windows use `npm.cmd run service -- status` to check it. The task starts the servers. Open Electron separately.
 
 ### Open the board as an app
 
@@ -85,7 +86,8 @@ The app has a second window, the **App browser**: a browser with tabs and its ow
 page run in a tab there, not in your Chrome, so they need no Chrome extension and no Claude sign-in in Chrome. Sign
 in to your UAT there once. See [Preview and browser checks](using.md#preview-and-browser-checks).
 
-It is written for macOS, Windows and Linux and has been run on macOS. There is no installer yet: it runs from the
+On Windows, follow the [desktop quick start](../WINDOWS.md#quick-start-for-a-net-developer) and run
+`npm.cmd run desktop` in PowerShell. The source app has been tested on Windows 11 and macOS. It runs from the
 repository, and `runner-next://job/<id>` links, which open a job in the app, wait for the installer on macOS and
 Linux.
 
