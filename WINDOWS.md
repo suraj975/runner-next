@@ -5,6 +5,12 @@ The Windows code lives in `packages/runner/src/windows/` and `scripts/lib/window
 One fix found in the Windows test applies everywhere: a retry after a failed preflight runs the preflight again
 (see "Second test, 11 December").
 
+## Next: the desktop app and a .NET API
+
+`main` was merged in on 15 December: the desktop app with its own browser, downloads there, verification in the
+chat, and more. None of it has run on Windows. [WINDOWS-DESKTOP-CHECK.md](WINDOWS-DESKTOP-CHECK.md) is the list to
+go through and fix; that file is deleted when it is done, and its results go in a dated section here.
+
 ## Windows test status
 
 **A real Claude job passed on native Windows on 11 December** (Windows 11, Node 22.24.0, Codex CLI 0.177.0,
