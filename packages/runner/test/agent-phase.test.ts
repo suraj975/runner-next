@@ -1,5 +1,6 @@
 import { describe, it, expect, afterEach } from 'vitest';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { getPhase, getTemplate, parseMcpServer, type JobState, type McpServer, type PhaseRunId } from '@runner-next/core';
 import { FakeAdapter, type FakeScript, type FakeStep } from '@runner-next/providers';
 import { deniedReadPaths, runAgentPhase, runDiscussionTurn, type AgentPhaseDeps } from '../src/agent-phase.js';
@@ -107,12 +108,20 @@ describe('added MCP servers', () => {
   });
 });
 
+const INSTALL_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
+
 describe('deniedReadPaths', () => {
   it('keeps every agent away from cloud keys, the runner\'s config and both agents\' sign-ins', () => {
     const home = homedir();
-    expect(deniedReadPaths('/data')).toEqual([
+    expect(deniedReadPaths('/data', [])).toEqual([
       join(home, '.ssh'), join(home, '.aws'), join(home, '.config', 'gcloud'), join('/data', 'config'), join('/data', 'codex-home'), join(home, '.codex'),
+      join(INSTALL_ROOT, 'runner.env'), join(INSTALL_ROOT, 'control-plane.env'),
     ]);
+  });
+
+  it('and from the secrets files the runner itself was started with, wherever they are', () => {
+    const denied = deniedReadPaths('/data', ['--no-warnings', '--env-file=/etc/rn/secrets.env', '--env-file-if-exists', 'local.env', '--env-file=/etc/rn/secrets.env']);
+    expect(denied.slice(-2)).toEqual([resolve('/etc/rn/secrets.env'), resolve('local.env')]);
   });
 });
 

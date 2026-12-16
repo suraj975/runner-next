@@ -33,7 +33,8 @@ npm start
   `npm run open`, on this computer, while Runner Next runs: it opens the board signed in. The board always moves
   itself to `http://127.0.0.1:5173`, so `localhost:5173` shares the same sign-in.
 - **Secrets** (Jira, GitHub, Azure DevOps, the test login) go in `control-plane.env` and `runner.env` at the repo
-  root, from the examples in `examples/`; `npm start` passes them on when the files exist.
+  root, from the examples in `examples/`; `npm start` passes them on when the files exist. `npm run env:check`
+  says which are set, without showing a value.
 - **Another device:** Settings, then Sign in another device, makes a link for it.
 - **Ctrl-C** stops all three. Closing the lid pauses them and they carry on when the machine wakes; after a
   restart, run `npm start` again. Jobs, history and sign-ins are kept: a job belongs to its repository, and its

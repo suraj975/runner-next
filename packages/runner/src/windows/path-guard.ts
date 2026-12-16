@@ -107,7 +107,10 @@ export function createWindowsPathGuard(a: WindowsGuardConfig): (call: { name: st
     const input = (call.input ?? {}) as Record<string, unknown>;
     if (READ_TOOLS.has(call.name)) {
       const raw = input.file_path ?? input.path ?? input.notebook_path;
-      return (typeof raw === 'string' ? judge(raw, true) : null) ?? ALLOW;
+      if (typeof raw !== 'string') return ALLOW;
+      // A search prints what it finds, so one that starts above a denied path is refused as well.
+      const searched = call.name === 'Grep' ? pathOf(raw)?.toLowerCase() : undefined;
+      return judge(raw, true) ?? (searched && denied.some(d => within(searched, d)) ? deny('denied_path') : ALLOW);
     }
     if (call.name !== 'Bash') return ALLOW;
     for (const words of commands(String(input.command ?? ''))) {

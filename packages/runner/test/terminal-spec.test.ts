@@ -11,6 +11,13 @@ const request = (over: Partial<TerminalRequest> = {}): TerminalRequest => ({
 });
 
 describe('the attach terminal', () => {
+  it('hands the Claude terminal\'s tool hook the paths no agent may read', () => {
+    const spec = claudeTerminal(request({ provider: 'claude', model: 'sonnet' }));
+    const settings = JSON.parse(spec.args[spec.args.indexOf('--settings') + 1]!) as { hooks: { PreToolUse: Array<{ hooks: Array<{ command: string }> }> } };
+    const encoded = settings.hooks.PreToolUse[0]!.hooks[0]!.command.split(' ').at(-1)!;
+    expect(JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'))).toMatchObject({ deniedReadPaths: ['/home/me/.ssh'] });
+  });
+
   it.runIf(process.platform === 'win32')('gives Windows browser sessions only their MCP tools and scoped reads', () => {
     for (const purpose of ['ui_check', 'browser_question'] as const) {
       const spec = claudeTerminal(request({ provider: 'claude', purpose, env: { PATH: '', NPM_TOKEN: 'canary' },

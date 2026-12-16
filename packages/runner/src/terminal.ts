@@ -186,7 +186,7 @@ export function codexTerminal(r: TerminalRequest): TerminalSpec {
 export function claudeTerminal(r: TerminalRequest): TerminalSpec {
   if (r.purpose === 'ui_check') return claudeUiCheck(r);
   if (r.purpose === 'browser_question') return claudeBrowserQuestion(r);
-  const hook = `${JSON.stringify(process.execPath)} ${JSON.stringify(HOOK_SCRIPT)} ${encodeHookConfig({ access: r.access, worktree: r.worktree, forbiddenPaths: r.profile.forbiddenPaths })}`;
+  const hook = `${JSON.stringify(process.execPath)} ${JSON.stringify(HOOK_SCRIPT)} ${encodeHookConfig({ access: r.access, worktree: r.worktree, forbiddenPaths: r.profile.forbiddenPaths, deniedReadPaths: r.deniedReadPaths })}`;
   return {
     file: 'claude',
     args: toClaudeCliArgs({

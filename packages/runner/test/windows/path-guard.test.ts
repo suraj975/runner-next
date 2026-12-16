@@ -146,3 +146,26 @@ describe('the guard for a job', () => {
     expect(guardConfigFor(worktree, home)).toEqual(windows);
   });
 });
+
+describe('windows path guard: the runner\'s own secrets files', () => {
+  const env = 'C:\\src\\runner-next\\runner.env';
+  const g = createWindowsPathGuard({ ...windows, deniedPaths: [...windows.deniedPaths, env] });
+  const tool = (name: string, input: Record<string, unknown>) => g({ name, input });
+
+  it('refuses a read of the file by a file tool or a command, in any case and with either slash', () => {
+    expect(tool('Read', { file_path: env })).toEqual(DENIED);
+    expect(tool('Read', { file_path: 'c:/SRC/runner-next/RUNNER.ENV' })).toEqual(DENIED);
+    expect(tool('Bash', { command: `type ${env}` })).toEqual(DENIED);
+    expect(tool('Bash', { command: 'Get-Content /c/src/runner-next/runner.env' })).toEqual(DENIED);
+  });
+
+  it('refuses a search of a folder that holds a denied path, and no other', () => {
+    expect(tool('Grep', { pattern: 'PAT', path: 'C:\\src\\runner-next' })).toEqual(DENIED);
+    expect(tool('Grep', { pattern: 'PAT', path: 'C:\\' })).toEqual(DENIED);
+    expect(tool('Grep', { pattern: 'PAT', path: home })).toEqual(DENIED);
+    expect(tool('Grep', { pattern: 'PAT', path: worktree })).toEqual(ALLOW);
+    expect(tool('Grep', { pattern: 'PAT' })).toEqual(ALLOW);
+    expect(tool('Glob', { pattern: '*.md', path: 'C:\\src\\runner-next' })).toEqual(ALLOW);
+    expect(tool('Read', { file_path: 'C:\\src\\runner-next\\README.md' })).toEqual(ALLOW);
+  });
+});

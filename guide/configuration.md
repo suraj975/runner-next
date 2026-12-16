@@ -92,7 +92,12 @@ user on macOS (service `runner-next:control-plane`) and in `<dataDir>/secrets.js
 
 ### `runner.env`
 
-Keep it `chmod 600`. Every variable below is removed from the agent's environment.
+Keep it `chmod 600`. Every variable below is removed from the agent's environment, and an agent's commands and
+file tools are refused this file and `control-plane.env`.
+
+To see which are set without showing a value, run `npm run env:check`. It prints each name as `set`, `empty`,
+`placeholder` or `not set`. `npm run env:check -- AZURE_DEVOPS_EXT_PAT` also fails unless that name is set. An
+agent helping with setup uses this and does not open the file.
 
 | Variable | For |
 |---|---|

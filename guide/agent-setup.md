@@ -88,7 +88,8 @@ All of these are on the **Settings** page; the person types the values there, no
   `PREVIEW_LOGIN_PASSWORD` there, for a test account only.
 
 Values saved in Settings are stored in the machine's keychain (or a file readable only by the person) and win
-over the env files. The env files (`control-plane.env`, `runner.env`, from `examples/`) are the other way.
+over the env files. The env files (`control-plane.env`, `runner.env`, from `examples/`) are the other way. Never
+open an env file to check it: `npm run env:check` says which names are set and shows no value.
 
 ## 5. A first job
 

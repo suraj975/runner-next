@@ -70,6 +70,8 @@ and changed files before approving a local push. A live job uses the selected pr
   example, a project requiring CRLF for C# can declare `*.cs text eol=crlf` in its own `.gitattributes`.
 - For HTTPS use the project's configured address and trusted development certificate. For a private feed,
   complete a local restore with your credential provider first. Keep credentials out of the profile.
+- A token for pull requests or a feed goes in `runner.env` in this folder. `npm.cmd run env:check` says whether
+  it is set, without showing it; an agent's commands and file tools are refused that file.
 - [Windows limitations](#not-on-windows-yet) and the test record below cover what remains unverified.
 - Found something that does not work? [Open an issue](https://github.com/suraj975/runner-next/issues) with the JSON `npm.cmd run windows:check`
   prints, your Windows, Node and .NET SDK versions, and the error line from the job page or the `npm.cmd start`

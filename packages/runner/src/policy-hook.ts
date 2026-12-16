@@ -3,7 +3,7 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { createPolicy } from './policy.js';
 
-export interface HookConfig { access: 'read' | 'write'; worktree: string; forbiddenPaths: string[] }
+export interface HookConfig { access: 'read' | 'write'; worktree: string; forbiddenPaths: string[]; deniedReadPaths?: string[] }
 
 export const encodeHookConfig = (c: HookConfig) => Buffer.from(JSON.stringify(c)).toString('base64url');
 

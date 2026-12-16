@@ -56,3 +56,13 @@ describe('the Windows tool policy', () => {
       .toEqual({ allow: false, reason: 'read_only_phase' });
   });
 });
+
+describe('windows policy: paths the runner denies besides the fixed list', () => {
+  const p = windowsPolicy(base(), { access: 'read', worktree, forbiddenPaths: [], home, deniedPaths: ['C:\\src\\runner-next\\runner.env'] });
+
+  it('keeps the file tools and the shell tool away from them', () => {
+    expect(p({ name: 'Read', input: { file_path: 'c:/src/runner-next/runner.env' } })).toEqual({ allow: false, reason: 'denied_path' });
+    expect(p({ name: 'mcp__runner__shell', input: { command: 'type C:\\src\\runner-next\\runner.env' } })).toEqual({ allow: false, reason: 'denied_path' });
+    expect(p({ name: 'Read', input: { file_path: 'c:/src/runner-next/README.md' } })).toEqual({ allow: true });
+  });
+});

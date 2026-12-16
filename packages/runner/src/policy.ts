@@ -3,6 +3,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import type { ToolDecision } from '@runner-next/providers';
 
 const EDIT_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
+const READ_TOOLS = new Set(['Read', 'Glob', 'Grep']);
 const GIT_WRITE = /\bgit\s+(push|commit|remote|config)\b/;
 const WRITING_COMMAND = /(^|[;&|]\s*)(rm|mv|cp|tee|npm|pnpm|yarn|dotnet|make)\b/;
 const QUOTED = /"[^"]*"|'[^']*'/g;
@@ -31,10 +32,20 @@ function realish(path: string): string {
 }
 
 /** A guardrail in front of the OS sandbox, not a replacement for it. */
-export function createPolicy(a: { access: 'read' | 'write'; worktree: string; forbiddenPaths: string[] }): (call: { name: string; input: unknown }) => ToolDecision {
+export function createPolicy(a: { access: 'read' | 'write'; worktree: string; forbiddenPaths: string[]; deniedReadPaths?: string[] }): (call: { name: string; input: unknown }) => ToolDecision {
   const root = realish(resolve(a.worktree));
+  const denied = (a.deniedReadPaths ?? []).map(p => realish(resolve(p)));
+  const within = (dir: string, target: string) => !/^\.\.($|[\\/])/.test(relative(dir, target)) && !isAbsolute(relative(dir, target));
   return call => {
     const input = (call.input ?? {}) as Record<string, unknown>;
+    // Claude's file tools run in its own process, outside the sandbox that keeps a command from these paths.
+    if (READ_TOOLS.has(call.name)) {
+      const raw = input.file_path ?? input.path;
+      if (typeof raw !== 'string' || !raw) return ALLOW;
+      const target = realish(resolve(a.worktree, raw));
+      const search = call.name === 'Grep';
+      return denied.some(d => within(d, target) || (search && within(target, d))) ? deny('denied_path') : ALLOW;
+    }
     if (EDIT_TOOLS.has(call.name)) {
       if (a.access === 'read') return deny('read_only_phase');
       const raw = String(input.file_path ?? input.notebook_path ?? input.path ?? '');

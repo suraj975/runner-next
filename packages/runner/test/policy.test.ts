@@ -109,3 +109,31 @@ describe('policy hook for the terminal CLI', () => {
     expect(hookDecision(cfg, { tool_name: 'Read', tool_input: { file_path: '/w/a.ts' } })).toBe('');
   });
 });
+
+describe('files no agent may read', () => {
+  const DENIED = { allow: false, reason: 'denied_path' };
+  const p = createPolicy({ access: 'write', worktree: wt, forbiddenPaths, deniedReadPaths: ['/srv/rn/runner.env', '/home/u/.ssh'] });
+  const tool = (name: string, input: Record<string, unknown>) => p({ name, input });
+
+  it('refuses a read of a denied file, or of anything in a denied folder, however the path is written', () => {
+    expect(tool('Read', { file_path: '/srv/rn/runner.env' })).toEqual(DENIED);
+    expect(tool('Read', { file_path: '../../../../srv/rn/runner.env' })).toEqual(DENIED);
+    expect(tool('Read', { file_path: '/home/u/.ssh/id_ed25519' })).toEqual(DENIED);
+    expect(tool('Grep', { pattern: 'PAT', path: '/srv/rn/runner.env' })).toEqual(DENIED);
+    expect(tool('Glob', { pattern: '*', path: '/home/u/.ssh' })).toEqual(DENIED);
+  });
+
+  it('refuses a search of a folder that holds one, since a search prints what it finds', () => {
+    expect(tool('Grep', { pattern: 'PAT', path: '/srv/rn' })).toEqual(DENIED);
+    expect(tool('Grep', { pattern: 'PAT', path: '/' })).toEqual(DENIED);
+  });
+
+  it('leaves every other read alone', () => {
+    expect(tool('Read', { file_path: '/srv/rn/README.md' })).toEqual({ allow: true });
+    expect(tool('Read', { file_path: 'src/a.ts' })).toEqual({ allow: true });
+    expect(tool('Grep', { pattern: 'PAT' })).toEqual({ allow: true });
+    expect(tool('Grep', { pattern: 'PAT', path: wt })).toEqual({ allow: true });
+    expect(tool('Glob', { pattern: '*.md', path: '/srv/rn' })).toEqual({ allow: true });
+    expect(read({ name: 'Read', input: { file_path: '/srv/rn/runner.env' } })).toEqual({ allow: true });
+  });
+});

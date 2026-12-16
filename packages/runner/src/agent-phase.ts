@@ -2,7 +2,8 @@ import { historyTool } from './handoff.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { basename, dirname, extname, join } from 'node:path';
+import { basename, dirname, extname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   agentFor, allowedActions, DOMAIN_CHOICES, getPhase, lessonsForPhase, templateFor, modelFor, previousAgentPhase, skillChoices,
   type JobId, type JobState, type McpServer, type MessageAttachment, type PhaseDef, type PhaseRunId, type RepoProfile,
@@ -138,9 +139,29 @@ export function withScreenshots(report: { criteria: Array<{ screenshots: string[
   return { ...report, criteria, screenshots };
 }
 
-export function deniedReadPaths(dataDir: string): string[] {
+const INSTALL_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
+
+/** The secrets files Node loaded for this process: `--env-file` or `--env-file-if-exists`, with `=` or a space. */
+function envFiles(execArgv: string[]): string[] {
+  const files: string[] = [];
+  execArgv.forEach((arg, i) => {
+    const m = /^--env-file(?:-if-exists)?(?:=(.+))?$/.exec(arg);
+    const file = m && (m[1] ?? execArgv[i + 1]);
+    if (file) files.push(resolve(file));
+  });
+  return files;
+}
+
+/**
+ * The runner's own environment keeps the tokens out of a session, but `npm start` reads them from files at the
+ * install root, which a command could open. A runner started by hand may name other files, so those count too.
+ */
+export function deniedReadPaths(dataDir: string, execArgv: string[] = process.execArgv): string[] {
   const home = homedir();
-  return [join(home, '.ssh'), join(home, '.aws'), join(home, '.config', 'gcloud'), join(dataDir, 'config'), codexHome({ dataDir }), join(home, '.codex')];
+  return [...new Set([
+    join(home, '.ssh'), join(home, '.aws'), join(home, '.config', 'gcloud'), join(dataDir, 'config'), codexHome({ dataDir }), join(home, '.codex'),
+    join(INSTALL_ROOT, 'runner.env'), join(INSTALL_ROOT, 'control-plane.env'), ...envFiles(execArgv),
+  ])];
 }
 
 export function sessionEnv(allowApiKey: boolean): Record<string, string> {
@@ -238,8 +259,9 @@ async function openSession(deps: AgentPhaseDeps, a: OpenArgs): Promise<{ live: L
   const mcpServers = a.mcpServers ?? (a.skillPhase && deps.mcp ? await sessionMcpServers(deps.mcp.servers, a.skillPhase, deps.adapter.name, deps.mcp) : []);
   const mcpHash = createHash('sha256').update(JSON.stringify(mcpServers)).digest('hex').slice(0, 12);
   const key = `${a.access}|${a.tools.map(t => t.name).join(',')}|${skills.map(s => s.name).join(',')}|${skillHash}|${a.job.config.subagents ? 'agents' : ''}|${a.systemPromptKey ?? ''}|${mcpHash}|${a.allowedDomains.join(',')}`;
-  const runnerPolicy = createPolicy({ access: a.access, worktree: a.worktree, forbiddenPaths: a.profile.forbiddenPaths });
-  const beforeTool = win()?.windowsPolicy(runnerPolicy, { access: a.access, worktree: a.worktree, forbiddenPaths: a.profile.forbiddenPaths }) ?? runnerPolicy;
+  const denied = deniedReadPaths(deps.dataDir);
+  const runnerPolicy = createPolicy({ access: a.access, worktree: a.worktree, forbiddenPaths: a.profile.forbiddenPaths, deniedReadPaths: denied });
+  const beforeTool = win()?.windowsPolicy(runnerPolicy, { access: a.access, worktree: a.worktree, forbiddenPaths: a.profile.forbiddenPaths, deniedPaths: denied }) ?? runnerPolicy;
   const toolMap = new Map(a.tools.map(t => [t.name, t]));
   let resume = a.resumeSessionId ?? (a.kind === 'builder' ? a.builderSessionId : null);
 
@@ -269,7 +291,7 @@ async function openSession(deps: AgentPhaseDeps, a: OpenArgs): Promise<{ live: L
     cwd: a.worktree,
     access: a.access,
     writablePaths: a.access === 'write' ? [a.worktree, tmp] : [],
-    deniedReadPaths: deniedReadPaths(deps.dataDir),
+    deniedReadPaths: denied,
     allowedDomains: a.allowedDomains,
     excludedCommands: a.profile.sandbox.excludedCommands,
     model: a.model,

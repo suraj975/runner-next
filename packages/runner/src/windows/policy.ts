@@ -14,8 +14,9 @@ const EDIT_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
  * refused even if a tool list lets one through; commands go through the runner's shell tool, which is checked as
  * `Bash` is checked elsewhere. Windows paths ignore case, so forbidden paths are matched that way too.
  */
-export function windowsPolicy(base: Policy, a: { access: 'read' | 'write'; worktree: string; forbiddenPaths: string[]; home?: string }): Policy {
-  const guard = createWindowsPathGuard(guardConfigFor(a.worktree, a.home));
+export function windowsPolicy(base: Policy, a: { access: 'read' | 'write'; worktree: string; forbiddenPaths: string[]; home?: string; deniedPaths?: string[] }): Policy {
+  const config = guardConfigFor(a.worktree, a.home);
+  const guard = createWindowsPathGuard({ ...config, deniedPaths: [...config.deniedPaths, ...(a.deniedPaths ?? [])] });
   const root = win32.resolve(a.worktree).toLowerCase();
   const forbidden = a.forbiddenPaths.map(f => win32.normalize(f).toLowerCase().replace(/\\$/, ''));
   const isForbidden = (raw: string) => {
