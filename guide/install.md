@@ -197,6 +197,9 @@ host, keeps the branch in your checkout).
 
 [using.md](using.md) explains the job page; [configuration.md](configuration.md) explains Jira and pull requests.
 
+If something does not work, open an issue at <https://github.com/suraj975/runner-next/issues> with what you did, what happened, your system and Node
+version, and the error line. The repository is public: leave out tokens, passwords, company names and private code.
+
 ## Optional
 
 - **Jira**: fetch tickets by key. See configuration.md, "Jira".

@@ -158,6 +158,12 @@ npm run typecheck
 Tests never call a real model; they use the scripted fake provider. See [AGENTS.md](AGENTS.md) for the rules
 the codebase follows.
 
+## Found a problem?
+
+Open an issue at <https://github.com/suraj975/runner-next/issues>. Say what you did, what you expected and what happened, with your system (macOS, Linux
+or Windows), your Node version, and the error line from the job page or from the window `npm start` runs in. This
+repository is public: leave out tokens, passwords, company names and private code.
+
 ## License
 
 MIT, see [LICENSE](LICENSE).

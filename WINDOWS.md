@@ -1,6 +1,6 @@
 # Runner Next on native Windows: how to test it
 
-This is the `windows` branch (plan 42). It is not merged into `main` until it has been tested on a Windows machine.
+Windows support (plan 42) was tested on Windows machines and merged into `main` on 16 December 2026.
 The Windows code lives in `packages/runner/src/windows/` and `scripts/lib/windows/` and is loaded only on Windows.
 One fix found in the Windows test applies everywhere: a retry after a failed preflight runs the preflight again
 (see "Second test, 11 December").
@@ -16,7 +16,7 @@ the CLI. The first launch can take time while Electron downloads.
 
 ```powershell
 npm.cmd install -g @openai/codex
-git clone --branch windows https://github.com/suraj975/runner-next.git
+git clone https://github.com/suraj975/runner-next.git
 Set-Location runner-next
 npm.cmd ci
 npm.cmd run windows:check
@@ -71,6 +71,9 @@ and changed files before approving a local push. A live job uses the selected pr
 - For HTTPS use the project's configured address and trusted development certificate. For a private feed,
   complete a local restore with your credential provider first. Keep credentials out of the profile.
 - [Windows limitations](#not-on-windows-yet) and the test record below cover what remains unverified.
+- Found something that does not work? [Open an issue](https://github.com/suraj975/runner-next/issues) with the JSON `npm.cmd run windows:check`
+  prints, your Windows, Node and .NET SDK versions, and the error line from the job page or the `npm.cmd start`
+  window. This repository is public: leave out tokens, passwords, company names and private code.
 
 ## Jellyfin and native exit codes, 15 December 2026
 
@@ -401,7 +404,6 @@ Worth knowing, not Windows-specific:
 ```powershell
 git clone https://github.com/suraj975/runner-next.git
 cd runner-next
-git checkout windows
 npm ci
 npm run typecheck
 npx vitest run packages/runner/test/windows packages/providers/test/runner-shell.test.ts packages/providers/test/codex-exec.test.ts scripts/test/windows-service.test.ts
