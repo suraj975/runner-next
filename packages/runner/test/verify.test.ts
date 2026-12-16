@@ -1,10 +1,10 @@
 import { describe, it, expect, vi } from 'vitest';
-import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { RepoProfileSchema } from '@runner-next/core';
 import { run } from '../src/exec.js';
-import { runVerification, fingerprint, trustedInputs, verifiedCommitDrift, checkItem, verificationSummary, type CheckStep, type VerificationResult } from '../src/verify.js';
-import { sh, tempRepo, tempDir } from './gitutil.js';
+import { runVerification, fingerprint, trustedInputs, verifiedCommitDrift, checkItem, verificationSummary, verificationContext, type CheckStep, type VerificationResult } from '../src/verify.js';
+import { dirLink, sh, tempRepo, tempDir } from './gitutil.js';
 
 function setup(verify: Array<{ name: string; command: string }>, setupCmds: string[] = [], over: Record<string, unknown> = {}) {
   const repo = tempRepo();
@@ -18,6 +18,32 @@ function setup(verify: Array<{ name: string; command: string }>, setupCmds: stri
 const failing = (name: string, outputTail: string): VerificationResult => ({
   status: 'fail', headCommit: 'h', changedFiles: [], trustedInputs: [], failure: 'check_failed',
   checks: [{ name: 'build', exitCode: 0, durationMs: 1, timedOut: false, outputTail: 'ok' }, { name, exitCode: 1, durationMs: 1, timedOut: false, outputTail }],
+});
+
+describe('verification evidence for the agent', () => {
+  it('identifies a failed attempt when the job stopped without a verified head', () => {
+    const result = failing('tests', '  Failed Example.Tests.Bad(input: "private") [5 ms]\nFailed! - Failed: 1, Passed: 2, Skipped: 0, Total: 3');
+    const summary = verificationContext(result, null, true);
+    expect(summary).toContain('last attempt, current work unverified');
+    expect(summary).toContain('Failed Example.Tests.Bad');
+    expect(summary).not.toContain('private');
+    expect(verificationContext({ ...result, checks: [], failure: 'no_changes' }, null, true)).toContain('No checks ran');
+  });
+
+  it('does not turn partial, inconsistent or unknown test output into full test counts', () => {
+    const last = 'Failed! - Failed: 1, Passed: 2, Skipped: 0, Total: 3';
+    for (const output of ['x'.repeat(200 * 1024) + '\n' + last, last.replace('Total: 3', 'Total: 4'), '2 passed']) {
+      const summary = verificationContext(failing('tests', output), 'h');
+      expect(summary).toContain('tests: failed');
+      expect(summary).not.toContain('2 passed');
+    }
+  });
+});
+
+it.runIf(process.platform === 'win32')('explains Windows path limits and locked .NET builds in the chat', () => {
+  expect(verificationSummary(failing('setup', 'Path: tests/obj/Debug/ exceeds the OS max path limit.'))).toContain('shorter');
+  expect(verificationSummary(failing('build', 'error MSB3027: file is locked by Api'))).toContain('Stop the preview');
+  expect(verificationSummary(failing('build', 'error CS0103: unresolved name'))).not.toContain('Stop the preview');
 });
 
 describe('runVerification', () => {
@@ -63,7 +89,7 @@ describe('runVerification', () => {
   it('fails with dependencies_outside_worktree when node_modules links outside the worktree, before setup runs', async () => {
     const { repo, go, spy } = setup([{ name: 't', command: 'true' }], ['echo installing']);
     const outside = realpathSync(tempDir('rn-checkout-'));
-    symlinkSync(outside, join(repo, 'node_modules'), 'dir');
+    dirLink(outside, join(repo, 'node_modules'));
     writeFileSync(join(repo, 'src/b.txt'), 'b');
     const { result, setupRan } = await go();
     expect(result).toMatchObject({ status: 'fail', failure: 'dependencies_outside_worktree' });
@@ -76,17 +102,17 @@ describe('runVerification', () => {
     const { repo, go } = setup([{ name: 't', command: 'true' }], [], { dependencyDirs: { paths: ['web/node_modules'] } });
     const outside = realpathSync(tempDir('rn-checkout-'));
     mkdirSync(join(repo, 'web/node_modules'), { recursive: true });
-    symlinkSync(outside, join(repo, 'web/node_modules/react'), 'dir');
+    dirLink(outside, join(repo, 'web/node_modules/react'));
     writeFileSync(join(repo, 'src/b.txt'), 'b');
     const { result } = await go();
     expect(result.failure).toBe('dependencies_outside_worktree');
-    expect(result.checks[0]!.outputTail).toContain(`web/node_modules/react -> ${outside}`);
+    expect(result.checks[0]!.outputTail).toContain(`${join('web/node_modules/react')} -> ${outside}`);
   });
 
   it('links that stay inside the worktree pass, as pnpm makes them', async () => {
     const { repo, go } = setup([{ name: 't', command: 'true' }]);
     mkdirSync(join(repo, 'node_modules/.pnpm/react@19/node_modules/react'), { recursive: true });
-    symlinkSync('.pnpm/react@19/node_modules/react', join(repo, 'node_modules/react'), 'dir');
+    dirLink('.pnpm/react@19/node_modules/react', join(repo, 'node_modules/react'));
     writeFileSync(join(repo, 'src/b.txt'), 'b');
     const { result } = await go();
     expect(result.status).toBe('pass');
@@ -96,7 +122,7 @@ describe('runVerification', () => {
     const checkout = realpathSync(tempDir('rn-checkout-'));
     mkdirSync(join(checkout, 'node_modules'));
     const { repo, go } = setup([{ name: 't', command: 'true' }], [], { path: checkout, dependencyDirs: { paths: ['node_modules'], mode: 'symlink' } });
-    symlinkSync(join(checkout, 'node_modules'), join(repo, 'node_modules'), 'dir');
+    dirLink(join(checkout, 'node_modules'), join(repo, 'node_modules'));
     writeFileSync(join(repo, '.gitignore'), '/node_modules\n');
     writeFileSync(join(repo, 'src/b.txt'), 'b');
     const { result } = await go();
@@ -134,6 +160,18 @@ describe('runVerification', () => {
     spy.mockClear();
     writeFileSync(join(repo, 'src/d.txt'), 'd');
     expect((await go('2026-12-01T10:00:00.000Z')).setupRan).toBe(true);
+  });
+
+  it('runs setup again when the profile\'s setup commands change, though no package file did', async () => {
+    const first = setup([{ name: 't', command: 'true' }], ['echo one']);
+    writeFileSync(join(first.repo, 'src/b.txt'), 'b');
+    const done = await first.go(null);
+    const { result, setupRan } = await runVerification({ run: first.spy }, {
+      worktree: first.repo, jobDir: tempDir('rn-job-'), baseCommit: first.base, ticketKey: 'ABC-1', lastSetup: done.setupHash,
+      profile: { ...first.profile, setup: ['echo one', 'echo two'] },
+    });
+    expect(result.status).toBe('pass');
+    expect(setupRan).toBe(true);
   });
 
   it('a failing setup command is a failing check named setup', async () => {

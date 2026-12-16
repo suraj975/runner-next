@@ -1,0 +1,21 @@
+# Native Windows (plan 42), apart from the macOS and Linux CI: a failure here does not block it.
+name: Windows
+
+on:
+  push:
+    branches: [main, windows]
+  pull_request:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - name: Windows tests, with Git Bash and the process tree on a real Windows machine
+        run: npx vitest run packages/runner/test/windows packages/providers/test/runner-shell.test.ts packages/providers/test/codex-exec.test.ts scripts/test/windows-service.test.ts

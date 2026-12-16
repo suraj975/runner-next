@@ -39,6 +39,14 @@ describe('git helpers', () => {
     expect(sh(path, 'config', 'core.autocrlf')).toBe('input');
   });
 
+  it('checks the worktree out with the repository\'s LF endings, though the machine\'s git turns LF into CRLF', async () => {
+    const repo = tempRepo({ 'src/a.ts': 'one\ntwo\n' });
+    sh(repo, 'config', 'core.autocrlf', 'true');
+    const { path } = await createWorktree({ repoPath: repo, jobDir: tempDir('rn-job-'), baseCommit: sh(repo, 'rev-parse', 'HEAD'), branch: 'runner/lf' });
+    expect(readFileSync(join(path, 'src/a.ts'), 'utf8')).toBe('one\ntwo\n');
+    expect(sh(path, 'status', '--porcelain')).toBe('');
+  });
+
   it('changedFiles includes modified, deleted and untracked files', async () => {
     const repo = tempRepo({ 'a.txt': 'a\n', 'b.txt': 'b\n', 'c.txt': 'c\n' });
     const base = sh(repo, 'rev-parse', 'HEAD');
@@ -81,6 +89,12 @@ describe('git helpers', () => {
     const repo = tempRepo();
     const jobDir = tempDir('rn-job-');
     const { path } = await createWorktree({ repoPath: repo, jobDir, baseCommit: sh(repo, 'rev-parse', 'HEAD'), branch: 'runner/rm' });
+    if (process.platform === 'win32') {
+      const { mkdirSync, writeFileSync } = await import('node:fs');
+      const deep = join(path, ...Array(6).fill('dependency-name-that-makes-a-long-directory'));
+      mkdirSync(deep, { recursive: true });
+      writeFileSync(join(deep, 'package.json'), '{}');
+    }
     await removeWorktree(repo, path);
     expect(existsSync(path)).toBe(false);
   });
@@ -98,7 +112,7 @@ describe('lock', () => {
 
   it('a lock left by a dead pid is taken over', async () => {
     const jobDir = tempDir('rn-lock-');
-    const child = spawn('true');
+    const child = spawn(process.execPath, ['-e', '']);
     const deadPid = await new Promise<number>(r => child.on('exit', () => r(child.pid!)));
     writeFileSync(join(jobDir, 'lock'), String(deadPid));
     const lock = await acquireLock(jobDir);

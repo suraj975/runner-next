@@ -33,7 +33,7 @@ describe('PDF and Word attachments', () => {
     const report = vi.fn(async () => {});
     const files = await ensureAttachments(c as never, 'j' as never, jobDir, log, report);
     expect(report).toHaveBeenCalledWith({ downloaded: ['1', '2', '3'], failed: [], noText: ['3'] });
-    expect(files.map(f => [f.name, f.kind, f.textPath ? f.textPath.slice(jobDir.length) : null])).toEqual([
+    expect(files.map(f => [f.name, f.kind, f.textPath ? f.textPath.slice(jobDir.length).replaceAll('\\', '/') : null])).toEqual([
       ['contract.pdf', 'document', '/attachments/contract.pdf.txt'],
       ['template.docx', 'document', '/attachments/template.docx.txt'],
       ['scan.pdf', 'document', null],

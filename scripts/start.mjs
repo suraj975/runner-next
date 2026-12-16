@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { CONTROL_PLANE_URL, WEB_PORT, ensureSetup, homeFor, nodeTooOld, subjectName } from './start-setup.mjs';
 import { startArgs } from './lib/service-files.mjs';
 import { signInLink, writeRunning } from './lib/sign-in.mjs';
+import { win } from './lib/windows/load.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const node = process.execPath;
@@ -54,7 +55,7 @@ for (const port of [4100, WEB_PORT]) {
 }
 
 say('building');
-execFileSync('npm', ['run', 'build', '--silent'], { cwd: root, stdio: 'inherit' });
+if (win) win.npmBuild(root); else execFileSync('npm', ['run', 'build', '--silent'], { cwd: root, stdio: 'inherit' });
 const webBuilt = newest(join(root, 'apps/web/dist/index.html'));
 if (webBuilt < Math.max(newest(join(root, 'apps/web/src')), newest(join(root, 'apps/web/index.html')), newest(join(root, 'packages/core/src')))) {
   execFileSync(node, [vite, 'build', 'apps/web', '--logLevel', 'warn'], { cwd: root, stdio: 'inherit' });

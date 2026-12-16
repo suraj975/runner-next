@@ -8,7 +8,7 @@ const guide = readFileSync(fileURLToPath(new URL('../../../guide/phases.md', imp
 /** The rows of the guide's phase table, by phase id. */
 function rows(): Map<string, string[]> {
   const out = new Map<string, string[]>();
-  for (const line of guide.split('\n')) {
+  for (const line of guide.split(/\r?\n/)) {
     const m = /^\| `([a-z_]+)` \|(.*)\|$/.exec(line);
     if (m) out.set(m[1]!, m[2]!.split('|').map(c => c.trim()));
   }

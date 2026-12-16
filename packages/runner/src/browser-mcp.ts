@@ -337,7 +337,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
   const p = proxyArgs(process.argv.slice(2));
   const secrets = parseSecrets(readFileSync(p.secretsFile, 'utf8'));
   // Started in the output folder, so a screenshot saved under a relative name never lands in the worktree.
-  const child = spawn(process.execPath, [browserCli(p.tool), ...p.child], {
+  const preload = process.platform === 'win32' && p.attach ? ['--import', new URL('./windows/browser-connect.js', import.meta.url).href] : [];
+  const child = spawn(process.execPath, [...preload, browserCli(p.tool), ...p.child], {
     cwd: p.outputDir, env: browserEnv(p.tool, process.env), stdio: [p.tool === 'playwright' ? 'inherit' : 'pipe', 'pipe', 'pipe'],
   });
   runProxy(child, { input: process.stdin, output: process.stdout, error: process.stderr }, {

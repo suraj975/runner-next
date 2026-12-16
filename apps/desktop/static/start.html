@@ -31,7 +31,8 @@
     const kind = state?.kind ?? 'stopped';
     $('title').textContent = kind === 'no_node' ? 'Node 22 is needed' : kind === 'starting' ? 'Starting Runner Next…' : kind === 'failed' ? 'Runner Next did not start' : 'Runner Next is not running';
     $('line').innerHTML = '';
-    if (kind === 'no_node') $('line').append('No Node 22 or newer was found on the PATH, in nvm or in the usual install folders. Install it (for example ', Object.assign(document.createElement('code'), { textContent: 'nvm install 22' }), '), then open the app again.');
+    if (kind === 'no_node' && state?.detail) $('line').textContent = state.detail;
+    else if (kind === 'no_node') $('line').append('No Node 22 or newer was found on the PATH, in nvm or in the usual install folders. Install it (for example ', Object.assign(document.createElement('code'), { textContent: 'nvm install 22' }), '), then open the app again.');
     else if (kind === 'starting') $('line').textContent = 'The first start builds the app and can take a minute.';
     else if (kind === 'failed') $('line').textContent = 'The last lines it wrote:';
     else $('line').textContent = 'Nothing answers on this machine yet. Starting it here leaves it running after you quit the app.';

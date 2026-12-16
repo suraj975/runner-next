@@ -3,6 +3,7 @@ import { existsSync, lstatSync, readdirSync, readlinkSync, realpathSync, rmSync,
 import { dirname, isAbsolute, join, normalize, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import type { RepoProfile } from '@runner-next/core';
+import { win } from './windows/load.js';
 
 const exec = promisify(execFile);
 
@@ -21,6 +22,7 @@ async function ignored(cwd: string, path: string): Promise<boolean> {
 
 /** A copy-on-write clone where the filesystem supports it (APFS, btrfs, XFS), else an ordinary copy. */
 async function cloneDir(from: string, to: string, log: (l: string) => void): Promise<void> {
+  if (win()) return win()!.copyDir(from, to);
   const args = process.platform === 'darwin' ? ['-cR', from, to] : ['-R', '--reflink=auto', from, to];
   try {
     await exec('cp', args, { maxBuffer: 16 * 1024 * 1024 });
@@ -51,7 +53,7 @@ export async function bringDependencyDirs(a: {
       continue;
     }
     if (!await ignored(a.repoPath, rel)) throw new DependencyDirError(`dependency folder ${rel} is not git-ignored in ${a.repoPath}`);
-    if (a.dirs.mode === 'symlink') symlinkSync(from, to, 'dir');
+    if (a.dirs.mode === 'symlink') symlinkSync(from, to, win()?.LINK_TYPE ?? 'dir');
     else await cloneDir(from, to, a.log);
     if (!await ignored(a.worktree, rel)) {
       rmSync(to, { recursive: a.dirs.mode === 'clone', force: true });

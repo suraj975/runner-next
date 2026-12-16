@@ -28,9 +28,17 @@ claude --version; codex --version
   jobs should use. If `ANTHROPIC_API_KEY` is set in their shell, tell them jobs are refused while it is set unless
   `allowApiKey` is on in the runner config, and ask which they want.
 - Linux only: check `bwrap --version` and `socat -V`, and ask before installing them.
+- Windows only: use Git for Windows and Node 22. Check `codex.cmd --version` or `codex.exe --version` even for
+  Claude jobs. MXC requires the native Codex binary. The runner can find it alongside a standard global npm
+  installation. For .NET, check `dotnet --version` inside the target repo so its SDK pin applies.
 - Ports 4100 (control plane) and 5173 (web UI) must be free.
 
 ## 2. Install and start
+
+On Windows use `npm.cmd ci`, then `npm.cmd run windows:check`. If any checks fail, resolve them before running
+jobs. For the desktop app use `npm.cmd run desktop` and click **Start Runner Next** if offered. For a server
+in the foreground use `npm.cmd start`. Skip the next two command blocks. See the
+[Windows guide](../WINDOWS.md#quick-start-for-a-net-developer) for a local .NET profile.
 
 ```bash
 npm install

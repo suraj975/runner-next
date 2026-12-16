@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { win } from './windows/load.js';
 
 export interface ExecResult { exitCode: number; stdout: string; stderr: string; durationMs: number; timedOut: boolean }
 
@@ -32,7 +33,7 @@ class TailBuffer {
 export function run(command: string, opts: RunOptions): Promise<ExecResult> {
   const started = Date.now();
   return new Promise((resolve, reject) => {
-    const child = spawn('/bin/sh', ['-c', command], {
+    const child = win()?.spawnShell(command, { cwd: opts.cwd, env: { ...process.env, ...opts.env } }) ?? spawn('/bin/sh', ['-c', command], {
       cwd: opts.cwd,
       env: { ...process.env, ...opts.env },
       detached: true,
@@ -46,7 +47,8 @@ export function run(command: string, opts: RunOptions): Promise<ExecResult> {
     const timer = setTimeout(() => {
       timedOut = true;
       // detached puts the shell in its own process group, so its children die with it.
-      try { process.kill(-child.pid!, 'SIGKILL'); } catch { child.kill('SIGKILL'); }
+      if (win()) win()!.killTree(child.pid!);
+      else try { process.kill(-child.pid!, 'SIGKILL'); } catch { child.kill('SIGKILL'); }
     }, opts.timeoutMs);
     child.on('error', e => { clearTimeout(timer); reject(e); });
     child.on('close', (code, signal) => {

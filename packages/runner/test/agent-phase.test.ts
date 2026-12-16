@@ -111,7 +111,7 @@ describe('deniedReadPaths', () => {
   it('keeps every agent away from cloud keys, the runner\'s config and both agents\' sign-ins', () => {
     const home = homedir();
     expect(deniedReadPaths('/data')).toEqual([
-      `${home}/.ssh`, `${home}/.aws`, `${home}/.config/gcloud`, '/data/config', '/data/codex-home', `${home}/.codex`,
+      join(home, '.ssh'), join(home, '.aws'), join(home, '.config', 'gcloud'), join('/data', 'config'), join('/data', 'codex-home'), join(home, '.codex'),
     ]);
   });
 });
@@ -545,6 +545,48 @@ describe('runAgentPhase', () => {
     expect((await run())[0]).toMatch(/This runner has no browser to look with/);
   });
 
+  it('gives review and approval chat the runner checks, counting VSTest assemblies within each command only', async () => {
+    const { client, adapter, deps, worktree } = setup(jobs.pushGate(), () => [{ say: 'ok' }]);
+    const check = (name: string, outputTail: string) => ({ name, outputTail, exitCode: 0, timedOut: false, durationMs: 123 });
+    const suite = 'Passed!  - Failed: 0, Passed: 25, Skipped: 0, Total: 25, Duration: 1 s - A.dll (net10.0)';
+    const verification = JSON.stringify({ status: 'pass', headCommit: 'abc', checks: [
+      check('Release build', 'PRIVATE_VALUE=never-forward'),
+      check('Focused', suite),
+      check('Solution', [suite, '  Skipped Example.Tests.Slow(value: "never-forward") [1 ms]',
+        'Passed!  - Failed: 0, Passed: 4502, Skipped: 21, Total: 4523, Duration: 2 s - B.dll (net10.0)'].join('\r\n')),
+    ] });
+    client.artifacts.verification = { artifactId: 'v', revision: 1, seq: 1, content: verification };
+    client.queue('Did all checks pass?', 'm1');
+    await runDiscussionTurn(deps, { job: client.job, generation: 1, phaseRunId: null, allowedDomains: [], profile, worktree, messages: client.messages, builderSessionId: 's' });
+    for (const prompt of [adapter.sessions[0]!.received[0]!, buildPhasePrompt(ctx(client.job, 'review', { verification }))]) {
+      expect(prompt).toContain('Runner verification for abc');
+      expect(prompt).toContain('Release build: passed (exit 0, 123 ms)');
+      expect(prompt).toContain('Focused: passed (exit 0, 123 ms), 25 passed, 0 failed, 0 skipped');
+      expect(prompt).toContain('Solution: passed (exit 0, 123 ms), 4527 passed, 0 failed, 21 skipped, 4548 total');
+      expect(prompt).toContain('Example.Tests.Slow');
+      expect(prompt).not.toContain('never-forward');
+    }
+  });
+
+  it('keeps failed checks and timeouts distinct and never credits an old result to the current commit', () => {
+    const review = (verification: string, headCommit: string | null = 'abc') =>
+      buildPhasePrompt(ctx({ ...jobs.pushGate(), headCommit }, 'review', { verification }));
+    const verification = JSON.stringify({ headCommit: 'abc', status: 'fail', failure: 'check_failed', checks: [
+      { name: 'test', exitCode: 1, durationMs: 5, timedOut: false, outputTail: 'Failed! - Failed: 1, Passed: 2, Skipped: 0, Total: 3' },
+      { name: 'slow', exitCode: 0, durationMs: 1000, timedOut: true, outputTail: '' },
+    ] });
+    expect(review(verification)).toContain('check_failed');
+    expect(review(verification)).toContain('test: failed (exit 1, 5 ms), 2 passed, 1 failed, 0 skipped');
+    expect(review(verification)).toContain('slow: timed out');
+    for (const head of ['def', null]) {
+      expect(review(verification, head)).not.toContain('2 passed');
+      expect(review(verification, head)).toContain('not verified for the current work');
+    }
+    for (const invalid of ['{', '{}', '{"status":"pass","headCommit":"abc","checks":[null]}']) {
+      expect(review(invalid)).not.toContain('Runner verification for abc');
+    }
+  });
+
   it('at the push gate the chat is told the latest review findings and failed browser criteria, so "fix it" means them', async () => {
     const { client, adapter, deps, worktree } = setup(jobs.pushGate(), () => [{ say: 'Those are the review findings.' }]);
     const art = (content: object) => ({ artifactId: 'a', revision: 3, seq: 1, content: JSON.stringify(content) });
@@ -588,14 +630,15 @@ describe('runAgentPhase', () => {
     await runPhase('analysis', 'pr1');
     const o = adapter.sessions[0]!.opts;
     expect(o).toMatchObject({ access: 'read', writablePaths: [], cwd: worktree, model: 'sonnet' });
-    expect(o.deniedReadPaths).toEqual(expect.arrayContaining([expect.stringMatching(/\.ssh$/), '/data/runner/config']));
+    expect(o.deniedReadPaths).toEqual(expect.arrayContaining([expect.stringMatching(/\.ssh$/), join('/data/runner', 'config')]));
   });
 
   it('session options for a write phase allow the worktree and the job tmp dir', async () => {
     const { adapter, runPhase, worktree } = setup(jobs.implementationRunning(), once([{ tool: 'submit_implementation_report', input: report }]));
     await runPhase('implementation', 'pr2');
     expect(adapter.sessions[0]!.opts.writablePaths).toEqual([worktree, join(worktree, '..', 'tmp')]);
-    expect(adapter.sessions[0]!.opts.beforeTool({ name: 'Bash', input: { command: 'git push' } })).toEqual({ allow: false, reason: 'git_write_reserved' });
+    const shell = process.platform === 'win32' ? 'mcp__runner__shell' : 'Bash';
+    expect(adapter.sessions[0]!.opts.beforeTool({ name: shell, input: { command: 'git push' } })).toEqual({ allow: false, reason: 'git_write_reserved' });
   });
 
   it('the session env never contains code-host, tracker or preview-login credentials, even with allowApiKey', async () => {

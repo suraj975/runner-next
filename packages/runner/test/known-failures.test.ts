@@ -21,7 +21,7 @@ describe('failedTests', () => {
 describe('knownFailuresCheck', () => {
   const fakeTest = (dir: string, results: Array<[string, string, string]>) => {
     writeFileSync(join(dir, 'result.trx'), trx(results));
-    return `cp ${join(dir, 'result.trx')} "$TRX"; exit 1`;
+    return `cp '${join(dir, 'result.trx')}' "$TRX"; exit 1`;
   };
   const known = (dir: string, lines: string[]) => { const f = join(dir, 'known.txt'); writeFileSync(f, `# recorded\n${lines.join('\n')}\n`); return f; };
 

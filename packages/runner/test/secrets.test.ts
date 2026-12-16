@@ -74,7 +74,7 @@ function fakeSecurity() {
 const VALUE = 'figd_s3cr3t "quoted" \\ back$lash \'single\' and spaces';
 
 describe('the keychain store, against a fake security command', () => {
-  it('writes a value through `security -i` on standard input, never as an argument, and reads it back', async () => {
+  it.skipIf(process.platform === 'win32')('writes a value through `security -i` on standard input, never as an argument, and reads it back', async () => {
     const fake = fakeSecurity();
     const store = new KeychainSecretStore('my-mac', fake.run);
     await store.set('FIGMA_API_KEY', VALUE);
@@ -86,7 +86,7 @@ describe('the keychain store, against a fake security command', () => {
     expect(Object.keys(fake.items())).toEqual(['runner-next:my-mac\u0000FIGMA_API_KEY']);
   });
 
-  it('replaces a value, says null for a name it does not have, and keeps each runner\'s secrets apart', async () => {
+  it.skipIf(process.platform === 'win32')('replaces a value, says null for a name it does not have, and keeps each runner\'s secrets apart', async () => {
     const fake = fakeSecurity();
     const store = new KeychainSecretStore('my-mac', fake.run);
     expect(await store.get('FIGMA_API_KEY')).toBeNull();
@@ -96,7 +96,7 @@ describe('the keychain store, against a fake security command', () => {
     expect(await new KeychainSecretStore('other', fake.run).get('FIGMA_API_KEY')).toBeNull();
   });
 
-  it('lists its names and deletes one; deleting a name it does not have is not an error', async () => {
+  it.skipIf(process.platform === 'win32')('lists its names and deletes one; deleting a name it does not have is not an error', async () => {
     const fake = fakeSecurity();
     const store = new KeychainSecretStore('my-mac', fake.run);
     await store.set('FIGMA_API_KEY', 'a');
@@ -109,7 +109,7 @@ describe('the keychain store, against a fake security command', () => {
     expect(await store.get('FIGMA_API_KEY')).toBeNull();
   });
 
-  it('a value the keychain did not keep whole is removed and the set fails, without the value in the error', async () => {
+  it.skipIf(process.platform === 'win32')('a value the keychain did not keep whole is removed and the set fails, without the value in the error', async () => {
     const fake = fakeSecurity();
     writeFileSync(join(fake.dir, 'limit'), '10');
     const store = new KeychainSecretStore('my-mac', fake.run);
@@ -135,13 +135,13 @@ describe('the file store', () => {
     await store.set('FIGMA_API_KEY', VALUE);
     await store.set('AZURE_PAT', 'b');
     const file = join(dataDir, 'secrets.json');
-    expect(statSync(file).mode & 0o777).toBe(0o600);
+    if (process.platform !== 'win32') expect(statSync(file).mode & 0o777).toBe(0o600);
     expect(await store.get('FIGMA_API_KEY')).toBe(VALUE);
     expect(await store.names()).toEqual(['AZURE_PAT', 'FIGMA_API_KEY']);
     const before = statSync(file).ino;
     await store.set('AZURE_PAT', 'c');
-    expect(statSync(file).ino).not.toBe(before);
-    expect(statSync(file).mode & 0o777).toBe(0o600);
+    if (process.platform !== 'win32') expect(statSync(file).ino).not.toBe(before);
+    if (process.platform !== 'win32') expect(statSync(file).mode & 0o777).toBe(0o600);
     expect(readdirSync(dataDir)).toEqual(['secrets.json']);
     await store.delete('AZURE_PAT');
     await store.delete('AZURE_PAT');

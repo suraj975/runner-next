@@ -8,6 +8,7 @@ import { StaleLeaseError, type Claim, type ControlPlaneClient, type Inbox } from
 import { codexHome, type RunnerConfig } from './config.js';
 import type { run as runFn } from './exec.js';
 import { runPreflight } from './preflight.js';
+import { initWindows } from './windows/load.js';
 import { branchName, changedFiles, createWorktree, diffText, ensureBranch, fileAt, fileDiffs, resolveBase } from './git.js';
 import { acquireLock, LockHeldError } from './lock.js';
 import { answerFromRecord, answerWithoutAgent, runAgentPhase, runDiscussionTurn, type LiveSession, type AgentPhaseDeps } from './agent-phase.js';
@@ -342,7 +343,7 @@ export async function driveJob(deps: RunnerDeps, claim: Claim, signal?: AbortSig
         }
         const providers = requiredProviders(job).map(n => deps.adapters[n]!);
         const pf = await runPreflight({
-          run: deps.run, env: deps.env, platform: process.platform, providers,
+          run: deps.run, env: deps.env, platform: process.platform, providers, dataDir: deps.cfg.dataDir,
           skills: {
             all: await knownSkills(job), requested: job.config.skills,
             ...(inbox.skillTemplate !== undefined ? { template: { asked: job.config.skillTemplate ?? profile.skillTemplate, resolved: inbox.skillTemplate } } : {}),
@@ -625,7 +626,7 @@ export async function driveJob(deps: RunnerDeps, claim: Claim, signal?: AbortSig
         env: { ...uiCheckEnv(withoutMcpEnv(sessionEnv(cfg.allowApiKey), await client.mcpServers()), tab ? {} : login), TMPDIR: shotsDir }, purpose: 'ui_check', cwd: workspace,
         uiCheck: {
           mcpConfigPath, readDir: attachmentsDir(jobDir), browser: tab ? 'app' : 'chrome', shotsDir,
-          brief: uiCheckBrief({ ticketKey: job.ticketKey, jobId, criteria, designImages: designImages(jobDir, savedAttachments(jobDir)), testLogin: Boolean(login.PREVIEW_LOGIN_EMAIL && login.PREVIEW_LOGIN_PASSWORD), apps, browser: tab ? 'app' : 'chrome' }),
+          brief: uiCheckBrief({ ticketKey: job.ticketKey, jobId, criteria, designImages: designImages(jobDir, savedAttachments(jobDir)), testLogin: Boolean((tab || process.platform !== 'win32') && login.PREVIEW_LOGIN_EMAIL && login.PREVIEW_LOGIN_PASSWORD), apps, browser: tab ? 'app' : 'chrome' }),
         },
         ...(cfg.stallMinutes > 0 ? { idleMs: cfg.stallMinutes * 60_000 } : {}),
       });
@@ -880,6 +881,7 @@ async function listModels(adapters: Record<string, ProviderAdapter>, log: (line:
 }
 
 export async function runLoop(deps: RunnerDeps, signal: AbortSignal): Promise<void> {
+  await initWindows();
   const { client, cfg } = deps;
   const log = deps.log ?? (() => {});
   const state: DriveState = { sessions: new Map(), phaseRunning: new Set(), previews: new PreviewManager(log, deps.portClashWaitMs), chromeChecks: [], network: networkChecks(deps.adapters, log) };

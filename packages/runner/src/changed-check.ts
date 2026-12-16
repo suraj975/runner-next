@@ -22,7 +22,7 @@ const DEFAULT_EXTENSIONS: Record<Mode, string[]> = {
 const JEST_CONFIGS = ['jest.config.ts', 'jest.config.js'];
 const FLAT_ESLINT_CONFIGS = ['eslint.config.js', 'eslint.config.mjs', 'eslint.config.cjs', 'eslint.config.ts', 'eslint.config.mts', 'eslint.config.cts'];
 
-const repoRoot = (cwd: string) => execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd, encoding: 'utf8' }).trim();
+const repoRoot = (cwd: string) => resolve(execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd, encoding: 'utf8' }).trim());
 const quote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 const arg = (s: string) => /^[\w./@-]+$/.test(s) ? s : quote(s);
 const tail = (s: string, lines = 120) => s.trimEnd().split('\n').slice(-lines).join('\n');

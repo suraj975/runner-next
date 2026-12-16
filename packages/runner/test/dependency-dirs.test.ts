@@ -39,7 +39,15 @@ describe('bringDependencyDirs', () => {
     expect(sh(wt, 'status', '--porcelain')).toBe('');
   });
 
-  it('a symlink that a trailing-slash rule does not ignore is removed and refused', async () => {
+  it.runIf(process.platform === 'win32')('on Windows the shared folder is a junction, which a trailing-slash rule ignores as a folder', async () => {
+    const repo = setup('node_modules/\n');
+    const wt = await worktreeOf(repo);
+    await bringDependencyDirs({ repoPath: repo, worktree: wt, dirs: { paths: ['node_modules'], mode: 'symlink' }, log: () => {} });
+    expect(realpathSync(join(wt, 'node_modules'))).toBe(realpathSync(join(repo, 'node_modules')));
+    expect(sh(wt, 'status', '--porcelain')).toBe('');
+  });
+
+  it.skipIf(process.platform === 'win32')('a symlink that a trailing-slash rule does not ignore is removed and refused', async () => {
     const repo = setup('node_modules/\n');
     const wt = await worktreeOf(repo);
     const err = await bringDependencyDirs({ repoPath: repo, worktree: wt, dirs: { paths: ['node_modules'], mode: 'symlink' }, log: () => {} }).catch(e => e);

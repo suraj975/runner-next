@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { describe, it, expect } from 'vitest';
 import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -36,4 +37,11 @@ describe('desktop.json (plan 53)', () => {
     writeFileSync(join(home, 'running.json'), 'not json');
     expect(runningNode(home)).toBeNull();
   });
+});
+
+
+it.runIf(process.platform === 'win32')('does not inherit shared read access for the desktop bearer', () => {
+  const home = mkdtempSync(join(tmpdir(), 'rn desktop '));
+  const file = writeDesktopFile(home, { pid: 1, cdpPort: 3, controlPort: 4, token: 'fixture' });
+  expect(execFileSync('icacls.exe', [file], { encoding: 'utf8' })).not.toContain('(I)');
 });

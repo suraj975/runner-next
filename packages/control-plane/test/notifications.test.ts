@@ -209,7 +209,7 @@ describe('the webhook address', () => {
     expect(await s.secretStore.names()).toEqual([]);
   });
 
-  it('is kept in the keychain on macOS, through the security command, under a name made from the user', async () => {
+  it.skipIf(process.platform === 'win32')('is kept in the keychain on macOS, through the security command, under a name made from the user', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'rn-notify-keychain-'));
     const bin = join(dir, 'security');
     writeFileSync(bin, FAKE_SECURITY);
