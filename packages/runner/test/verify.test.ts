@@ -3,7 +3,7 @@ import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { RepoProfileSchema } from '@runner-next/core';
 import { run } from '../src/exec.js';
-import { runVerification, fingerprint, trustedInputs, verifiedCommitDrift, checkItem, verificationSummary, type CheckStep, type VerificationResult } from '../src/verify.js';
+import { runVerification, fingerprint, trustedInputs, verifiedCommitDrift, checkItem, verificationSummary, verificationContext, type CheckStep, type VerificationResult } from '../src/verify.js';
 import { dirLink, sh, tempRepo, tempDir } from './gitutil.js';
 
 function setup(verify: Array<{ name: string; command: string }>, setupCmds: string[] = [], over: Record<string, unknown> = {}) {
@@ -18,6 +18,26 @@ function setup(verify: Array<{ name: string; command: string }>, setupCmds: stri
 const failing = (name: string, outputTail: string): VerificationResult => ({
   status: 'fail', headCommit: 'h', changedFiles: [], trustedInputs: [], failure: 'check_failed',
   checks: [{ name: 'build', exitCode: 0, durationMs: 1, timedOut: false, outputTail: 'ok' }, { name, exitCode: 1, durationMs: 1, timedOut: false, outputTail }],
+});
+
+describe('verification evidence for the agent', () => {
+  it('identifies a failed attempt when the job stopped without a verified head', () => {
+    const result = failing('tests', '  Failed Example.Tests.Bad(input: "private") [5 ms]\nFailed! - Failed: 1, Passed: 2, Skipped: 0, Total: 3');
+    const summary = verificationContext(result, null, true);
+    expect(summary).toContain('last attempt, current work unverified');
+    expect(summary).toContain('Failed Example.Tests.Bad');
+    expect(summary).not.toContain('private');
+    expect(verificationContext({ ...result, checks: [], failure: 'no_changes' }, null, true)).toContain('No checks ran');
+  });
+
+  it('does not turn partial, inconsistent or unknown test output into full test counts', () => {
+    const last = 'Failed! - Failed: 1, Passed: 2, Skipped: 0, Total: 3';
+    for (const output of ['x'.repeat(200 * 1024) + '\n' + last, last.replace('Total: 3', 'Total: 4'), '2 passed']) {
+      const summary = verificationContext(failing('tests', output), 'h');
+      expect(summary).toContain('tests: failed');
+      expect(summary).not.toContain('2 passed');
+    }
+  });
 });
 
 it.runIf(process.platform === 'win32')('explains Windows path limits and locked .NET builds in the chat', () => {

@@ -660,8 +660,12 @@ export async function runDiscussionTurn(deps: AgentPhaseDeps, a: {
   if (live.session.sessionId) await report([{ type: 'phase.session_bound', sessionId: live.session.sessionId, provider: deps.adapter.name }]);
   let context = '';
   if (!analysisId) {
-    const [review, uiCheck] = await Promise.all([client.latestArtifact(a.job.id, 'review'), client.latestArtifact(a.job.id, 'ui_check')]);
-    context = `\n\n---\n${gateContext({ gate: a.job.gate, status: a.job.status, headCommit: a.job.headCommit, review: review?.content ?? null, uiCheck: uiCheck?.content ?? null })}`;
+    const [review, uiCheck, verification] = await Promise.all(
+      ['review', 'ui_check', 'verification'].map(kind => client.latestArtifact(a.job.id, kind)));
+    context = `\n\n---\n${gateContext({
+      gate: a.job.gate, status: a.job.status, headCommit: a.job.headCommit,
+      review: review?.content ?? null, uiCheck: uiCheck?.content ?? null, verification: verification?.content ?? null,
+    })}`;
   }
   const log = deps.log ?? (() => {});
   const said = await Promise.all(a.messages.map(async m => withFiles(m.body, await fetchMessageFiles(client, a.job.id, dirname(a.worktree), m.attachments, log))));
