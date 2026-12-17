@@ -25,12 +25,12 @@ function ranges(text: string, word: string): Array<[number, number]> {
 
 const found = (text: string | null | undefined, word: string) => !!text && ranges(text, word).length > 0;
 
-/** The jobs where every word of the query is in the ticket key, the card's title, the repo or the branch. */
+/** The jobs where every word of the query is in a ticket key (the job's own or one it also covers), the card's title, the repo or the branch. */
 export function searchJobs(jobs: JobState[], cards: Record<string, JobCard>, query: string): JobState[] {
   const ws = words(query);
   if (ws.length === 0) return jobs;
   return jobs.filter(job => {
-    const fields = [job.ticketKey, cards[job.id]?.title, job.repoId, job.branch];
+    const fields = [job.ticketKey, ...job.alsoCovers ?? [], cards[job.id]?.title, job.repoId, job.branch];
     return ws.every(w => fields.some(f => found(f, w)));
   });
 }
@@ -54,10 +54,11 @@ export function markParts(text: string, query: string): Part[] {
   return parts;
 }
 
-/** The repo and the branch, when a word of the query is in neither the key nor the title and is found there: the card shows them so the match can be seen. */
-export function matchesOutsideCard(job: JobState, card: JobCard, query: string): Array<{ label: 'repo' | 'branch'; text: string }> {
+/** The other tickets, the repo and the branch, when a word of the query is in neither the key nor the title and is found there: the card shows them so the match can be seen. */
+export function matchesOutsideCard(job: JobState, card: JobCard, query: string): Array<{ label: 'also covers' | 'repo' | 'branch'; text: string }> {
   const unseen = words(query).filter(w => !found(job.ticketKey, w) && !found(card.title, w));
-  const out: Array<{ label: 'repo' | 'branch'; text: string }> = [];
+  const out: Array<{ label: 'also covers' | 'repo' | 'branch'; text: string }> = [];
+  for (const k of job.alsoCovers ?? []) if (unseen.some(w => found(k, w))) out.push({ label: 'also covers', text: k });
   if (unseen.some(w => found(job.repoId, w))) out.push({ label: 'repo', text: job.repoId });
   if (job.branch && unseen.some(w => found(job.branch, w))) out.push({ label: 'branch', text: job.branch });
   return out;

@@ -4,7 +4,7 @@ import { StoredJobConfigSchema, type JobState } from './schemas.js';
 import { getPhase, nextStep, phaseIndex, previousAgentPhase, templateFor, type Template } from './templates.js';
 
 /** Bump when the shape or meaning of JobState changes; stored projections are then rebuilt from the events. */
-export const REDUCER_VERSION = 16;
+export const REDUCER_VERSION = 17;
 
 /**
  * Failures another attempt cannot change: the job stops for the operator on the first one, whatever attempts are left.
@@ -55,7 +55,7 @@ export function reduce(state: JobState | null, event: JobEvent): JobState {
       status: 'queued', phase: t.phases[0]!.id, gate: null, reason: null, reasonDetail: null, reasonHolder: null,
       // Older events lack newer config fields; parsing fills their defaults.
       config: StoredJobConfigSchema.parse(event.config), configRevision: 0,
-      baseCommit: null, headCommit: null, branch: null, prUrl: null, baseBranch: event.baseBranch ?? null,
+      baseCommit: null, headCommit: null, branch: null, prUrl: null, baseBranch: event.baseBranch ?? null, alsoCovers: event.alsoCovers ?? [],
       spentUsd: 0, currentPhaseRunId: null,
       attempts: {}, lastFailureFingerprint: {},
       planRevision: 0, approvedPlanRevision: null, planReadiness: null,
@@ -183,6 +183,9 @@ export function reduce(state: JobState | null, event: JobEvent): JobState {
         s.status = 'needs_input';
         s.reason = 'gate_rejected';
       }
+      break;
+    case 'job.ticket_added':
+      s.alsoCovers = [...s.alsoCovers, event.ticketKey];
       break;
     case 'question.asked':
       s.status = 'needs_input';

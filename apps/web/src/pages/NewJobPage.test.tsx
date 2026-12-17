@@ -271,4 +271,22 @@ describe('New job starts from the repo\'s defaults', () => {
     fireEvent.change(screen.getByPlaceholderText('ABC-123'), { target: { value: 'ABC-999' } });
     expect(screen.queryByRole('alert', { name: 'Ticket key problem' })).toBeNull();
   });
+
+  it('a job can cover more tickets: each key added under Also covers goes with the job, and one can be taken off (plan 64)', async () => {
+    render(<NewJobPage />);
+    await screen.findByRole('option', { name: 'Web-App' });
+    fireEvent.change(screen.getByPlaceholderText('ABC-123'), { target: { value: 'ABC-7' } });
+    const also = screen.getByRole('textbox', { name: 'Also covers' });
+    for (const k of ['abc-8', 'ABC-9', 'ABC-10']) {
+      fireEvent.change(also, { target: { value: k } });
+      fireEvent.keyDown(also, { key: 'Enter' });
+    }
+    fireEvent.change(also, { target: { value: 'ABC-7' } });
+    fireEvent.keyDown(also, { key: 'Enter' });
+    expect(screen.getByRole('alert').textContent).toContain('ABC-7 is already in this job');
+    fireEvent.click(screen.getByRole('button', { name: 'Remove ABC-9' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Create job' }));
+    await waitFor(() => expect(createJob).toHaveBeenCalled());
+    expect(createJob.mock.calls[0]![0]).toMatchObject({ ticketKey: 'ABC-7', alsoCovers: ['ABC-8', 'ABC-10'] });
+  });
 });

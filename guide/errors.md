@@ -8,6 +8,7 @@ in step with the codes in the control plane and core, so a new code needs a line
 
 | Code | What to do |
 |---|---|
+| `also_covers_needs_jira` | A job covers more tickets only by reading them from Jira; connect Jira in Settings, or put the other tickets' text in the description. |
 | `unauthorized` | Sign in again: the token is missing, wrong or revoked. `npm start` opens a sign-in link. |
 | `forbidden` | Use the right kind of token: a runner token cannot use the operator's routes, and the other way round. |
 | `out_of_scope` | A browser-check session may act only on its own job. |
@@ -26,6 +27,7 @@ in step with the codes in the control plane and core, so a new code needs a line
 | `invalid_plan` | Fix the plan the message names, then submit it again. |
 | `invalid_request` | Fix the field the message names. |
 | `unknown_repo` | Register the repository first, on the Repos page. |
+| `ticket_already_in_job` | That ticket is already the job's own or among the tickets it also covers. |
 | `ticket_not_found` | Check the key: Jira has the project but not that issue. For a task that is not in Jira, use a key whose project Jira does not have, and add a description. |
 | `unknown_environment` | Use one of the environments the message lists, or add it to the repo's profile. |
 | `artifact_not_found` | The artifact id is wrong, or belongs to another job. |
@@ -40,6 +42,7 @@ in step with the codes in the control plane and core, so a new code needs a line
 |---|---|
 | `attachment_type` | Send a PNG, JPEG, GIF or WebP image, or a text file. |
 | `attachment_not_found` | The attachment is not one of this job's. |
+| `too_many_tickets` | A job covers at most five tickets besides its own; start another job for the rest. |
 | `too_many_attachments` | Send fewer files with one message. |
 | `upload_not_found` | The upload expired or was used; upload the file again. |
 

@@ -60,14 +60,23 @@ describe('added MCP servers', () => {
     }
   });
 
-  it('implementation re-entered with feedback gets the fix servers; plain implementation gets none', async () => {
+  it('implementation re-entered with feedback gets the fix servers; plain implementation gets only those chosen for Chat', async () => {
     const { adapter, client, deps, runPhase } = setup(jobs.implementationRunning(), () => [{ tool: 'submit_implementation_report', input: report }]);
     deps.mcp = mcp([jira, docs], env);
     await runPhase('implementation', 'pr2');
-    expect(adapter.sessions[0]!.opts.mcpServers).toBeUndefined();
+    expect(adapter.sessions[0]!.opts.mcpServers!.map(m => m.name)).toEqual(['jira']);
     client.job = jobs.implementationRunning();
     await runPhase('implementation', 'pr2', { attemptNo: 2, verification: '{"status":"fail"}', feedbackKind: 'verification' });
-    expect(adapter.sessions[1]!.opts.mcpServers!.map(m => m.name)).toEqual(['docs']);
+    expect(adapter.sessions[1]!.opts.mcpServers!.map(m => m.name)).toEqual(['jira', 'docs']);
+  });
+
+  it('every phase also gets the servers chosen for Chat, so a message sent while it runs can use them (plan 63)', async () => {
+    const chatOnly = parseMcpServer('tickets', { transport: 'http', url: 'https://tickets.example.com/mcp', phases: ['discussion'], providers: ['claude'], enabled: true });
+    const { adapter, deps, runPhase } = setup(jobs.reviewRunning(), once([{ tool: 'submit_review', input: { verdict: 'approve', findings: [] } }]));
+    deps.mcp = mcp([chatOnly, docs], env);
+    await runPhase('review', 'pr4');
+    expect(adapter.sessions[0]!.opts.mcpServers).toEqual([{ name: 'tickets', url: 'https://tickets.example.com/mcp' }]);
+    expect(adapter.sessions[0]!.opts.systemPrompt).toContain('Connected services, used through their tools: tickets (may change things).');
   });
 
   it('a variable the runner does not have stops the phase with mcp_env_missing naming it, before a session starts', async () => {

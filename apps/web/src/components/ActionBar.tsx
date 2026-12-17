@@ -38,6 +38,44 @@ function RejectMenu({ onReject }: { onReject: () => void }) {
   );
 }
 
+/** At the plan approval: one more Jira ticket, read in full; the agent revises the plan to cover it (plan 64). */
+function AddTicketMenu({ onAdd }: { onAdd: (key: string) => Promise<void> }) {
+  const [open, setOpen] = useState(false);
+  const [key, setKey] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  async function add() {
+    const k = key.trim().toUpperCase();
+    if (!k) return;
+    setBusy(true);
+    setProblem(null);
+    try {
+      await onAdd(k);
+      setKey('');
+      setOpen(false);
+    } catch (e) {
+      setProblem(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <Popover open={open} onOpenChange={o => { setOpen(o); if (!o) setProblem(null); }}>
+      <PopoverTrigger className="inline-flex h-8 items-center rounded-md border border-ink-300 bg-white px-3 text-[13px] font-medium text-ink-900 outline-none hover:bg-ink-50 focus-visible:ring-2 focus-visible:ring-brand">
+        Add a ticket
+      </PopoverTrigger>
+      <PopoverContent align="end" className="w-80 space-y-2 p-3 text-[13px]">
+        <p className="text-ink-700">A ticket the plan missed. It is read from Jira in full, and the agent revises the plan to cover it, with all its acceptance criteria. You approve the new plan.</p>
+        <form className="flex gap-2" onSubmit={e => { e.preventDefault(); void add(); }}>
+          <input aria-label="Jira key" className={`${inputClass} h-8 min-w-0 flex-1 font-mono`} value={key} onChange={e => setKey(e.target.value)} placeholder="ABC-124" />
+          <Button tone="primary" type="submit" disabled={busy || !key.trim()}>Add to the plan</Button>
+        </form>
+        {problem && <p role="alert" className="text-xs text-rose-700">{problem}</p>}
+      </PopoverContent>
+    </Popover>
+  );
+}
+
 export function ProofLine({ items }: { items: ProofItem[] }) {
   return (
     <span className="text-xs text-ink-500">
@@ -49,12 +87,14 @@ export function ProofLine({ items }: { items: ProofItem[] }) {
 }
 
 /** Renders only what the server's allowedActions permit; the UI never decides what is allowed. */
-export function ActionBar({ allowed, gate, gateSubject, phases, send, summary = [], showGate = true, replying = false, only, children }: {
+export function ActionBar({ allowed, gate, gateSubject, phases, send, addTicket, summary = [], showGate = true, replying = false, only, children }: {
   allowed: ActionName[];
   gate: string | null;
   gateSubject: string | null;
   phases: string[];
   send: (c: Command) => Promise<void>;
+  /** Adds a ticket at the plan approval; throws when it is refused, so the key stays to correct. */
+  addTicket?: (key: string) => Promise<void>;
   /** What the evidence proves, shown in the gate bar. */
   summary?: ProofItem[];
   /** A phone shows the gate as a banner and sheet instead. */
@@ -86,6 +126,7 @@ export function ActionBar({ allowed, gate, gateSubject, phases, send, summary = 
           <Button tone="primary" onClick={() => send({ type: 'decideGate', gate, decision: 'approve', subject: gateSubject, note: '' })}>
             {GATE_LABEL[gate] ?? 'Approve'}
           </Button>
+          {addTicket && can('addTicket') && <AddTicketMenu onAdd={addTicket} />}
           <RejectMenu onReject={() => send({ type: 'decideGate', gate, decision: 'reject', subject: gateSubject, note: '' })} />
         </div>
       )}

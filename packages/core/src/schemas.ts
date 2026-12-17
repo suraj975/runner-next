@@ -77,6 +77,8 @@ export interface JobState {
   baseCommit: string | null; headCommit: string | null; branch: string | null; prUrl: string | null;
   /** The branch the job starts from and its pull request targets; null for the repo's default. */
   baseBranch: string | null;
+  /** The tickets the job covers besides `ticketKey`, in the order given (plan 64). */
+  alsoCovers: string[];
   spentUsd: number;
   currentPhaseRunId: PhaseRunId | null;
   attempts: Record<string, number>;

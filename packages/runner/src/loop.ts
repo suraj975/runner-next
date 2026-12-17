@@ -14,7 +14,7 @@ import { acquireLock, LockHeldError } from './lock.js';
 import { answerFromRecord, answerWithoutAgent, runAgentPhase, runDiscussionTurn, type LiveSession, type AgentPhaseDeps } from './agent-phase.js';
 import type { PhaseContext } from './prompts.js';
 import { checkItem, fingerprint, notStartedDetail, runVerification, verificationSummary, verifiedCommitDrift } from './verify.js';
-import { pullRequestBody, pullRequestTitle, replyToPrComments, runPush, type CodeHost } from './push.js';
+import { pullRequestBody, pullRequestTitle, ticketKeys, replyToPrComments, runPush, type CodeHost } from './push.js';
 import type { Skill } from './skills.js';
 import { attachmentsDir, ensureAttachments, fetchMessageFiles, savedAttachments, type DownloadOutcome } from './attachments.js';
 import { designImages } from './design-check.js';
@@ -824,7 +824,7 @@ export async function driveJob(deps: RunnerDeps, claim: Claim, signal?: AbortSig
     }
     if (phaseId === 'push') {
       const [ticket, plan, verification, review, uiCheck] = await Promise.all(['ticket_context', 'plan', 'verification', 'review', 'ui_check'].map(k => client.latestArtifact(job.id, k)));
-      const title = pullRequestTitle(job.ticketKey, ticket?.content ?? null, profile.pullRequest.titleFormat, plan?.content ?? null);
+      const title = pullRequestTitle(ticketKeys(job), ticket?.content ?? null, profile.pullRequest.titleFormat, plan?.content ?? null);
       const body = pullRequestBody({
         ticketKey: job.ticketKey, ticket: ticket?.content ?? null, jobId: job.id, plan: plan?.content ?? null, verification: verification?.content ?? null,
         review: review?.content ?? null, uiCheck: uiCheck?.content ?? null, headCommit: job.headCommit, followUps: job.followUps,

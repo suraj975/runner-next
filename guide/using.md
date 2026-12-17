@@ -66,6 +66,19 @@ agent in the chat: it revises the plan and you approve the new revision. While t
 not offered, so you never approve a revision that is about to be replaced. **⋯ → Reject and stop the job** ends
 the job instead.
 
+**Add a ticket**, next to Approve plan, is for a Jira ticket the plan missed. Type its key: Runner Next reads it in
+full, adds it to the job's ticket text, and the agent revises the plan to cover it, with each of its acceptance
+criteria marked with its key. Approve the new revision as usual. Its files are downloaded when the next phase starts.
+
+## Several tickets in one job
+
+When a business analyst splits one story into several enhancements that change the same screens, run them as one
+job: on New job, type each other key under **Also covers** (Enter after each, up to five). Every ticket is read from
+Jira in full, like the job's own, and the analysis makes one plan that keeps every ticket's acceptance criteria,
+each starting with its key, for example `[SHOP-4480] Filter by status`. The job has one branch, named after its own
+ticket, and one pull request whose title starts with every key and whose description links each ticket. The job
+list shows the job's own key with `+2`, and searching for any of the keys finds it. Nothing is written to Jira.
+
 ## Push approval
 
 The job stops after review with the commit that passed your checks. In the chat box:

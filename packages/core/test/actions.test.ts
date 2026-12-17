@@ -43,8 +43,8 @@ const fixtures: Record<string, JobState> = {
 };
 
 describe('allowedActions', () => {
-  it('waiting at the plan gate allows decideGate, message, revisePlan, configure, rewind, cancel, attach, previewStart', () => {
-    expect(new Set(allowedActions(fixtures.waitingPlan!))).toEqual(new Set(['decideGate', 'message', 'revisePlan', 'configure', 'rewind', 'cancel', 'attach', 'previewStart']));
+  it('waiting at the plan gate allows decideGate, message, revisePlan, addTicket, configure, rewind, cancel, attach, previewStart', () => {
+    expect(new Set(allowedActions(fixtures.waitingPlan!))).toEqual(new Set(['decideGate', 'message', 'revisePlan', 'addTicket', 'configure', 'rewind', 'cancel', 'attach', 'previewStart']));
   });
 
   it('a finished job allows only a question, done or cancelled', () => {

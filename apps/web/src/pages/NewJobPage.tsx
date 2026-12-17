@@ -30,6 +30,46 @@ function startingChoices(repo: Repo | undefined) {
   return { agent, review: parseEntry(agent.provider, d?.review ?? undefined), autopilot: d?.autopilot ?? false, subagents: d?.subagents ?? false };
 }
 
+const MAX_ALSO_COVERS = 5;
+
+/** More Jira tickets the job covers, as when one story is split into several enhancements: one plan, one branch, one pull request (plan 64). */
+function AlsoCovers({ main, keys, onChange, disabled }: { main: string; keys: string[]; onChange: (keys: string[]) => void; disabled: boolean }) {
+  const [draft, setDraft] = useState('');
+  const [problem, setProblem] = useState<string | null>(null);
+  function add() {
+    const key = draft.trim().toUpperCase();
+    if (!key) return;
+    if (key === main.trim().toUpperCase() || keys.includes(key)) return setProblem(`${key} is already in this job`);
+    if (keys.length >= MAX_ALSO_COVERS) return setProblem(`A job covers at most ${MAX_ALSO_COVERS} more tickets; start another job for the rest.`);
+    onChange([...keys, key]);
+    setDraft('');
+    setProblem(null);
+  }
+  return (
+    <div className="min-w-0">
+      <p className="mb-1.5 text-[13px] font-medium text-ink-900">Also covers</p>
+      <div className="flex flex-wrap items-center gap-1.5">
+        {keys.map(k => (
+          <span key={k} className="inline-flex h-8 items-center gap-1 rounded-md border border-ink-300 bg-ink-50 pl-2.5 pr-1 font-mono text-[13px] text-ink-900">
+            {k}
+            <button type="button" aria-label={`Remove ${k}`} disabled={disabled} onClick={() => onChange(keys.filter(x => x !== k))}
+              className="flex size-6 items-center justify-center rounded text-ink-500 hover:bg-ink-200 hover:text-ink-900">×</button>
+          </span>
+        ))}
+        {keys.length < MAX_ALSO_COVERS && (
+          <input aria-label="Also covers" disabled={disabled} className={`${inputClass} h-8 w-36 font-mono`} value={draft} placeholder="ABC-124"
+            onChange={e => { setDraft(e.target.value); setProblem(null); }} onBlur={add}
+            onKeyDown={e => { if (e.key === 'Enter' || e.key === ',') { e.preventDefault(); add(); } }} />
+        )}
+      </div>
+      {problem && <span role="alert" className="mt-1.5 block text-xs text-rose-700">{problem}</span>}
+      <span className="mt-1.5 block text-xs leading-5 text-ink-500">
+        Optional. Other Jira tickets done in the same change, such as parts of one story split into several enhancements. Each is read in full, and the plan covers every one of their acceptance criteria. Press Enter after each key.
+      </span>
+    </div>
+  );
+}
+
 export function NewJobPage({ ticket = '' }: { ticket?: string }) {
   const [repos, setRepos] = useState<Repo[]>([]);
   const [templates, setTemplates] = useState<Template[]>([]);
@@ -44,6 +84,7 @@ export function NewJobPage({ ticket = '' }: { ticket?: string }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [keyError, setKeyError] = useState<string | null>(null);
+  const [alsoCovers, setAlsoCovers] = useState<string[]>([]);
   const description = useRef<HTMLTextAreaElement>(null);
   const speech = useDictation(description, form.ticketText, ticketText => setForm(f => ({ ...f, ticketText })));
   const files = useAttachments({ limit: JOB_FILE_LIMIT, tooMany: `at most ${JOB_FILE_LIMIT} files can go with a job`, upload: f => api.uploadPending(f).then(u => u.id) });
@@ -104,7 +145,7 @@ export function NewJobPage({ ticket = '' }: { ticket?: string }) {
         ticketKey: form.ticketKey, repoId: form.repoId, templateId,
         ...(form.ticketText ? { ticketText: form.ticketText } : {}), ...(Object.keys(config).length ? { config } : {}),
         ...(form.baseBranch.trim() && form.baseBranch.trim() !== repo?.profile.defaultBase ? { baseBranch: form.baseBranch.trim() } : {}),
-        ...(attachmentIds.length ? { attachmentIds } : {}),
+        ...(attachmentIds.length ? { attachmentIds } : {}), ...(alsoCovers.length ? { alsoCovers } : {}),
       });
       go(`/jobs/${job.id}`);
     } catch (err) {
@@ -125,11 +166,12 @@ export function NewJobPage({ ticket = '' }: { ticket?: string }) {
         </p>
       )}
       <form onSubmit={submit} className="overflow-hidden rounded-xl border border-ink-200 bg-white">
-        <FormSection title="Ticket" description="The Jira key, or your own key for a task that is not in Jira.">
+        <FormSection title="Ticket" description="The Jira key, or your own key for a task that is not in Jira. Add more Jira tickets when one change covers them all.">
           <Field label="Ticket key">
             <input required aria-invalid={keyError !== null} className={`${inputClass} h-9 max-w-60 font-mono`} value={form.ticketKey} onChange={e => { setKeyError(null); set('ticketKey')(e); }} placeholder="ABC-123" />
             {keyError && <span role="alert" aria-label="Ticket key problem" className="mt-1.5 block text-xs text-rose-700">{keyError}</span>}
           </Field>
+          <AlsoCovers main={form.ticketKey} keys={alsoCovers} onChange={setAlsoCovers} disabled={busy !== null} />
           <Field label="Description" hint="For a Jira ticket: extra context only; the ticket, its acceptance criteria, comments and attachments decide what is done. For a task that is not in Jira: what needs to be done.">
             <textarea ref={description} aria-label="Description" className={`${inputClass} min-h-36 leading-6`} value={form.ticketText} onChange={set('ticketText')} onPaste={files.onPaste} placeholder="Optional for a Jira ticket. For a task not in Jira: what should be done, and how we will know it is done" />
           </Field>

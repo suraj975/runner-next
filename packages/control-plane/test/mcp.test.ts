@@ -42,7 +42,7 @@ describe('MCP server', () => {
     s = testServer();
     const c = await connect(s.userToken);
     const { tools } = await c.listTools();
-    expect(tools.map(t => t.name).sort()).toEqual(['allowed_domain_add', 'allowed_domain_list', 'allowed_domain_remove', 'job_activity', 'job_answer_browser_question', 'job_approve', 'job_artifact', 'job_browser_question_blocked', 'job_command', 'job_comments', 'job_create', 'job_get', 'job_list', 'job_pause', 'job_reject', 'job_resume', 'job_submit_ui_check', 'job_ui_check_blocked', 'job_upload', 'job_wait', 'lesson_drop', 'lesson_keep', 'lesson_list', 'mcp_server_list', 'mcp_server_save', 'repo_create', 'repo_list', 'runner_secret_list', 'skill_guide', 'skill_save', 'skill_template_save', 'skill_templates_list']);
+    expect(tools.map(t => t.name).sort()).toEqual(['allowed_domain_add', 'allowed_domain_list', 'allowed_domain_remove', 'job_activity', 'job_add_ticket', 'job_answer_browser_question', 'job_approve', 'job_artifact', 'job_browser_question_blocked', 'job_command', 'job_comments', 'job_create', 'job_get', 'job_list', 'job_pause', 'job_reject', 'job_resume', 'job_submit_ui_check', 'job_ui_check_blocked', 'job_upload', 'job_wait', 'lesson_drop', 'lesson_keep', 'lesson_list', 'mcp_server_list', 'mcp_server_save', 'repo_create', 'repo_list', 'runner_secret_list', 'skill_guide', 'skill_save', 'skill_template_save', 'skill_templates_list']);
     for (const t of tools) expect(t.description!.length).toBeGreaterThan(20);
   });
 

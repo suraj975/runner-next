@@ -107,6 +107,6 @@ describe('the board and the bell', () => {
   });
 });
 
-it('the reducer version is 16, so stored jobs gain the Chrome questions (plan 52)', () => {
-  expect(REDUCER_VERSION).toBe(16);
+it('the reducer version is 17, so stored jobs gain the tickets they also cover (plan 64)', () => {
+  expect(REDUCER_VERSION).toBe(17);
 });

@@ -99,4 +99,18 @@ describe('ActionBar on a phone', () => {
     render(<ActionBar allowed={['pause', 'attach', 'rewind', 'cancel']} gate={null} gateSubject={null} phases={['analysis']} send={async () => {}} only={['pause']} />);
     expect(screen.getAllByRole('button').map(b => b.textContent)).toEqual(['Pause']);
   });
+
+  it('at the plan approval a ticket can be added; it goes to addTicket, not the command route (plan 64)', async () => {
+    const send = vi.fn(async () => {});
+    const addTicket = vi.fn(async (_key: string) => {});
+    render(<ActionBar allowed={['decideGate', 'addTicket']} gate="plan" gateSubject="plan@1" phases={phases} send={send} addTicket={addTicket} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Add a ticket' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'Jira key' }), { target: { value: 'abc-8' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add to the plan' }));
+    await vi.waitFor(() => expect(addTicket).toHaveBeenCalledWith('ABC-8'));
+    expect(send).not.toHaveBeenCalled();
+    cleanup();
+    render(<ActionBar allowed={['decideGate']} gate="plan" gateSubject="plan@1" phases={phases} send={send} addTicket={addTicket} />);
+    expect(screen.queryByRole('button', { name: 'Add a ticket' })).toBeNull();
+  });
 });

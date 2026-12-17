@@ -13,7 +13,7 @@ import { jobCard } from './cards.js';
 import type { ControlPlaneConfig } from './config.js';
 import type { Db } from './db.js';
 import { RepoStore, registerRepoRoutes } from './repos.js';
-import { createJob, runCommand } from './operations.js';
+import { addTicket, createJob, runCommand } from './operations.js';
 import { registerMcpRoute } from './mcp.js';
 import { bearerFromProtocols, registerTerminalRoutes, TerminalHub } from './terminal.js';
 import { registerSkillRoutes, SkillLibrary } from './skills.js';
@@ -195,6 +195,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   });
 
   app.post<{ Params: { id: string } }>('/jobs/:id/commands', async (req) => runCommand(ops, req.params.id, req.body, req.actor));
+  app.post<{ Params: { id: string } }>('/jobs/:id/tickets', async (req) => addTicket(ops, req.params.id, req.body, req.actor));
 
   app.get<{ Params: { id: string } }>('/jobs/:id/events', async (req) => {
     const { after, limit } = Paging.parse(req.query);

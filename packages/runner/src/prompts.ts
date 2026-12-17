@@ -167,9 +167,16 @@ function pretty(json: string | null): string | null {
 
 const outputTools = (phase: PhaseDef) => phase.outputs.map(o => OUTPUT_TOOLS[o]?.tool).filter(Boolean).map(t => `\`${t}\``).join(', ');
 
+/** "ticket ABC-1", or "tickets ABC-1, ABC-2 and ABC-3 together, as one change," for a job that covers several (plan 64). */
+export function ticketsPhrase(job: Pick<JobState, 'ticketKey' | 'alsoCovers'>): string {
+  if (!job.alsoCovers.length) return `ticket ${job.ticketKey}`;
+  const keys = [job.ticketKey, ...job.alsoCovers];
+  return `tickets ${keys.slice(0, -1).join(', ')} and ${keys.at(-1)} together, as one change,`;
+}
+
 export function buildSystemPrompt(ctx: PhaseContext): string {
   return [
-    `You are working on ticket ${ctx.job.ticketKey} in the repository "${ctx.repoName}", run by Runner Next.`,
+    `You are working on ${ticketsPhrase(ctx.job)} in the repository "${ctx.repoName}", run by Runner Next.`,
     `Current phase: ${ctx.phase.id} (attempt ${ctx.attemptNo}). Access: ${ctx.phase.access === 'write' ? 'you may edit files inside the working directory' : 'read-only; do not modify any file'}.`,
     `Phase outputs are tool calls, not files: finish the phase by calling ${outputTools(ctx.phase) || 'nothing'}. Never write notes, plans or reports into the repository.`,
     'Never run git commit, git push, git remote or git config; the runner commits and pushes after the operator approves.',
@@ -235,6 +242,15 @@ function lessonLines(ctx: PhaseContext): string[] {
   ];
 }
 
+/** What analysis is told when the job covers more than its own ticket: one plan, no ticket's criteria dropped. */
+function severalTickets(job: JobState): string {
+  if (!job.alsoCovers.length) return '';
+  const keys = [job.ticketKey, ...job.alsoCovers];
+  return `\n\nThis job covers ${keys.length} tickets, all in the Ticket section above: ${keys.join(', ')}. Plan them as one change. `
+    + 'Include every acceptance criterion of every ticket, none dropped or merged away, each starting with its ticket\'s key in brackets, '
+    + `for example "[${job.alsoCovers[0]}] ...". Where two tickets ask for different things, say so as a Business gap risk.`;
+}
+
 export function buildPhasePrompt(ctx: PhaseContext): string {
   const ticket = section('Ticket', ctx.ticket ?? `(no ticket text; ticket key ${ctx.job.ticketKey})`)
     + section('Ticket attachments', ctx.attachments?.length
@@ -256,7 +272,7 @@ export function buildPhasePrompt(ctx: PhaseContext): string {
         'for example "[Backend gap] Add the attachments API setting: the ticket assumes it exists but the backend has none." ' +
         'Tags: Release, Bug risk, Security, Shared code, Check, Scope, Backend gap (an API, setting or data the backend lacks), ' +
         'Frontend gap (a screen, component or call the frontend lacks), Business gap (a rule or decision the ticket leaves out). ' +
-        'Use `ask_operator` only for a decision you cannot make from the code.',
+        'Use `ask_operator` only for a decision you cannot make from the code.' + severalTickets(ctx.job),
       ].join('\n');
     case 'implementation': {
       if (!ctx.job.fixRequest && ctx.job.followUpOpen) return followUpPrompt(ctx, ticket, handoff);

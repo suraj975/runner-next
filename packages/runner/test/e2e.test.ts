@@ -632,7 +632,7 @@ describe('runner end to end with the fake provider', { timeout: 120000 }, () => 
       expect(after.job.status).toBe('done');
       const ask = adapter.sessions.slice(sessions).find(s => s.received.some(m => m.includes('Why a div here?')))!;
       expect(ask.opts).toMatchObject({ access: 'read', resumeSessionId: null });
-      expect(ask.opts.systemPrompt).toContain('Nothing can be changed');
+      expect(ask.opts.systemPrompt).toContain('Nothing in the code can be changed');
       expect(seen.files).toEqual(['changes.diff', 'implementation-report.json', 'plan.json', 'review.json', 'verification.json']);
       expect(seen.cwd!.startsWith(r.dataDir)).toBe(false);
       expect(seen.cwd!.startsWith(env.repo)).toBe(false);

@@ -70,6 +70,11 @@ function firstSentence(text: string | undefined): string | undefined {
  * The repo's title format filled with the ticket key and the Jira summary, or the plan summary's first sentence when
  * the ticket has none; the key alone only when there is neither.
  */
+/** The keys a job's pull request title starts with: its own, then the ones it also covers (plan 64). */
+export function ticketKeys(job: Pick<JobState, 'ticketKey' | 'alsoCovers'>): string {
+  return [job.ticketKey, ...job.alsoCovers].join(', ');
+}
+
 export function pullRequestTitle(ticketKey: string, ticket: string | null, format = '{key}: {summary}', plan: string | null = null): string {
   const summary = json<{ summary?: string }>(ticket)?.summary?.trim() || firstSentence(json<{ summary?: string }>(plan)?.summary);
   if (!summary) return ticketKey;
@@ -123,7 +128,7 @@ function bullets(items: string[], shown: number): string[] {
  * first, then the steps, then the summary to its first paragraph.
  */
 export function pullRequestBody(p: PrParts): string {
-  const ticket = json<{ url?: string; summary?: string }>(p.ticket);
+  const ticket = json<{ url?: string; summary?: string; also?: Array<{ key: string; url: string; summary: string }> }>(p.ticket);
   const plan = json<{ summary?: string; steps?: Array<{ title: string; files?: string[] }>; acceptanceCriteria?: string[] }>(p.plan);
   const review = json<{ acceptance?: Array<{ criterion: string; status: Mark }> }>(p.review);
   const verification = json<{ checks?: Array<{ name: string; exitCode: number; durationMs?: number; timedOut?: boolean }> }>(p.verification);
@@ -144,7 +149,8 @@ export function pullRequestBody(p: PrParts): string {
   const footer = `Runner Next job ${p.jobId}`;
 
   const render = (o: { criteria: number; steps: number; paragraphs: number }): string => {
-    const lines: string[] = [ticket?.url ? `[${p.ticketKey}](${ticket.url})${ticket.summary ? `: ${ticket.summary}` : ''}` : `Ticket: ${p.ticketKey}`, ''];
+    const own = ticket?.url ? `[${p.ticketKey}](${ticket.url})${ticket.summary ? `: ${ticket.summary}` : ''}` : `Ticket: ${p.ticketKey}`;
+    const lines: string[] = ticket?.also?.length ? [`- ${own}`, ...ticket.also.map(t => `- [${t.key}](${t.url}): ${t.summary}`), ''] : [own, ''];
     if (paragraphs.length) lines.push('## Summary', '', cutAtWord(paragraphs.slice(0, o.paragraphs).join('\n\n'), SUMMARY_MAX), '');
     if (steps.length) lines.push('## What changed', '', ...bullets(steps, o.steps), '');
     if (criteria.length) lines.push('## Acceptance criteria', '', ...bullets(criteria, o.criteria), '');

@@ -14,7 +14,9 @@ interface Base { jobId: JobId; at: string; actor: Actor; phaseRunId: PhaseRunId 
 
 export type JobEventBody =
   /** `prGate`: the job ends in the PR approval; events stored before plan 22 have none. */
-  | { type: 'job.created'; ticketKey: string; repoId: string; templateId: string; config: JobConfig; baseBranch?: string | null; prGate?: boolean }
+  | { type: 'job.created'; ticketKey: string; repoId: string; templateId: string; config: JobConfig; baseBranch?: string | null; prGate?: boolean; alsoCovers?: string[] }
+  /** One more ticket the job covers, added at the plan approval (plan 64). */
+  | { type: 'job.ticket_added'; ticketKey: string }
   | { type: 'job.claimed'; holderId: string; driver: 'daemon' | 'terminal'; generation: number }
   | { type: 'preflight.passed'; baseCommit: string; branch: string }
   | { type: 'preflight.failed'; check: string; output: string }
@@ -126,7 +128,8 @@ const holder = z.object({ jobId: z.string().min(1), app: z.string().min(1) }).st
 const nonneg = z.number().nonnegative();
 
 export const JobEventSchema: z.ZodType<JobEvent> = z.discriminatedUnion('type', [
-  e('job.created', { ticketKey: str.min(1), repoId: str.min(1), templateId: str.min(1), config: StoredJobConfigSchema, baseBranch: str.min(1).nullable().optional(), prGate: z.boolean().optional() }),
+  e('job.created', { ticketKey: str.min(1), repoId: str.min(1), templateId: str.min(1), config: StoredJobConfigSchema, baseBranch: str.min(1).nullable().optional(), prGate: z.boolean().optional(), alsoCovers: z.array(str.min(1)).optional() }),
+  e('job.ticket_added', { ticketKey: str.min(1) }),
   e('job.claimed', { holderId: str, driver: z.enum(['daemon', 'terminal']), generation: z.number().int() }),
   e('preflight.passed', { baseCommit: str.min(1), branch: str.min(1) }),
   e('preflight.failed', { check: str, output: str }),

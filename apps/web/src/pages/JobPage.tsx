@@ -169,6 +169,12 @@ export function JobPage({ id, file }: { id: string; file?: string }) {
     }
   }, [id, refresh]);
 
+  /** Adds a ticket at the plan approval; a refusal is thrown to the menu, which shows it beside the key. */
+  const addTicket = useCallback(async (key: string) => {
+    await api.addTicket(id, key);
+    await refresh();
+  }, [id, refresh]);
+
   /** For the chat box and a picker that must stay open: a refused command shows on the page and is thrown on, so the text stays. */
   const commandOrThrow = useCallback(async (command: Command) => {
     setError(null);
@@ -467,7 +473,7 @@ export function JobPage({ id, file }: { id: string; file?: string }) {
                 <div className="mx-auto max-w-[800px] space-y-3">
                   <JobHeader view={view} title={title} card={card} connected={connected} editor={editor} onEditor={v => { setEditor(v); saveEditor(v); }} />
                   {outcome}
-                  <ActionBar allowed={barActions} gate={job.gate} gateSubject={view.gateSubject} phases={phases} send={send} summary={summary} replying={job.replying}>{preview}</ActionBar>
+                  <ActionBar allowed={barActions} gate={job.gate} gateSubject={view.gateSubject} phases={phases} send={send} addTicket={addTicket} summary={summary} replying={job.replying}>{preview}</ActionBar>
                   {attention}
                 </div>
               </div>
@@ -503,7 +509,7 @@ export function JobPage({ id, file }: { id: string; file?: string }) {
         <div className="min-w-0 flex-1">
           <p className="truncate text-[15px] font-semibold text-ink-900">{title}</p>
           <p className="flex items-center gap-2 truncate text-xs text-ink-500">
-            <TicketKey links={links} ticketKey={job.ticketKey} /><Diff diff={card.diff} /><span className={connected ? 'text-emerald-700' : ''}>{connected ? '● live' : '○ reconnecting'}</span>
+            <TicketKey links={links} ticketKey={job.ticketKey} />{(job.alsoCovers?.length ?? 0) > 0 && <span className="font-mono">+{job.alsoCovers.length}</span>}<Diff diff={card.diff} /><span className={connected ? 'text-emerald-700' : ''}>{connected ? '● live' : '○ reconnecting'}</span>
           </p>
         </div>
         <button aria-label="More" onClick={() => setSheet('more')} className="flex size-11 items-center justify-center text-ink-900"><Icon d="M5 12h.01M12 12h.01M19 12h.01" /></button>
@@ -812,6 +818,7 @@ function JobHeader({ view, title, card, connected, editor, onEditor }: { view: J
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-ink-500">
         <span className={`flex items-center gap-1.5 ${connected ? 'text-emerald-700' : 'text-ink-500'}`}><span className={`size-1.5 rounded-full ${connected ? 'bg-emerald-500' : 'bg-ink-400'}`} />{connected ? 'Live' : 'Reconnecting'}</span>
         <TicketKey links={view.links ? { ...view.links, branch: job.branch } : null} ticketKey={job.ticketKey} />
+        {(job.alsoCovers ?? []).map(k => <TicketKey key={k} links={view.links ? { ...view.links, branch: job.branch } : null} ticketKey={k} />)}
         {job.branch && <Branch links={view.links ? { ...view.links, branch: job.branch } : null} branch={job.branch} />}
         {card.diff && <span>{card.diff.files} file{card.diff.files === 1 ? '' : 's'} <Diff diff={card.diff} /></span>}
         {job.prUrl && <a className="text-brand-text hover:underline" href={job.prUrl}>Pull request ↗</a>}

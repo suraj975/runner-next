@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { replay, reduce, type JobState } from '@runner-next/core';
+import { parseMcpServer, replay, reduce, type JobState } from '@runner-next/core';
 import { FakeAdapter } from '@runner-next/providers';
 import { answerFromRecord, type AgentPhaseDeps } from '../src/agent-phase.js';
 import { FakeClient, profile } from './fakes.js';
@@ -46,13 +46,32 @@ describe('a question after the job ended is answered from the record', () => {
     const session = adapter.sessions[0]!;
     expect(session.opts).toMatchObject({ access: 'read', writablePaths: [], resumeSessionId: null, model: 'opus' });
     expect(session.opts.systemPrompt).toContain('The job is finished: it is done');
-    expect(session.opts.systemPrompt).toContain('Nothing can be changed');
+    expect(session.opts.systemPrompt).toContain('Nothing in the code can be changed');
     expect(session.opts.systemPrompt).toContain('plan.json');
     expect(session.received[0]).toBe('The operator says:\n\nWhy a div here?');
     expect(session.closed).toBe(true);
     expect(sessions.size).toBe(0);
     expect(client.types()).toEqual(['turn.started', 'message.delivered', 'cost.recorded', 'turn.ended']);
     expect(JSON.stringify(client.activityBatches.flat())).toContain('Because the grid needs a wrapper');
+  });
+
+  it('the chat after the job ended gets the connectors chosen for Chat; a missing variable is said in the chat (plan 63)', async () => {
+    const jira = parseMcpServer('jira', { transport: 'http', url: 'https://jira.example.com/mcp', headers: { Authorization: 'Basic ${JIRA_AUTH}' }, env: ['JIRA_AUTH'], phases: ['discussion'], access: 'write', providers: ['claude'], enabled: true });
+    const review = parseMcpServer('reviewer', { transport: 'http', url: 'https://reviewer.example.com/mcp', phases: ['review'], providers: ['claude'], enabled: true });
+    const { client, adapter, deps } = setup(replay(completedRun()));
+    deps.mcp = { servers: [jira, review], env: { JIRA_AUTH: 'abc' }, secrets: { get: async () => null }, runner: 'my-mac' };
+    client.queue('Move ABC-2 to Done', 'm1');
+    await answerFromRecord(deps, { job: client.job, generation: 1, allowedDomains: [], profile, model: 'opus', messages: client.messages });
+    expect(adapter.sessions[0]!.opts.mcpServers).toEqual([{ name: 'jira', url: 'https://jira.example.com/mcp', headers: { Authorization: 'Basic abc' } }]);
+    expect(adapter.sessions[0]!.opts.systemPrompt).toContain('Connected services, used through their tools: jira (may change things).');
+
+    const second = setup(replay(completedRun()));
+    second.deps.mcp = { servers: [jira], env: {}, secrets: { get: async () => null }, runner: 'my-mac' };
+    second.client.queue('Move ABC-2 to Done', 'm1');
+    await answerFromRecord(second.deps, { job: second.client.job, generation: 1, allowedDomains: [], profile, model: 'opus', messages: second.client.messages });
+    expect(second.adapter.sessions).toHaveLength(0);
+    expect(second.client.types()).toEqual(['turn.started', 'message.delivered', 'turn.ended']);
+    expect(JSON.stringify(second.client.activityBatches.flat())).toContain('JIRA_AUTH (for jira) is not set on runner my-mac');
   });
 
   it('a cancelled job with only a plan is answered from what there is', async () => {

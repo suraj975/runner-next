@@ -69,7 +69,7 @@ describe('the tool', () => {
   });
 
   it('the system prompt of a write phase tells the agent to use it', () => {
-    const ctx = (id: string): PhaseContext => ({ job: { ticketKey: 'A-1', config: {} } as JobState, phase: getPhase(std, id), attemptNo: 1, repoName: 'app', ticket: 't', plan: null, verification: null, review: null, feedbackKind: null, diff: null, changedFiles: [] });
+    const ctx = (id: string): PhaseContext => ({ job: { ticketKey: 'A-1', alsoCovers: [], config: {} } as unknown as JobState, phase: getPhase(std, id), attemptNo: 1, repoName: 'app', ticket: 't', plan: null, verification: null, review: null, feedbackKind: null, diff: null, changedFiles: [] });
     expect(buildSystemPrompt(ctx('implementation'))).toMatch(/add or upgrade a package, call `install_packages`/);
     expect(buildSystemPrompt(ctx('analysis'))).not.toMatch(/install_packages/);
   });

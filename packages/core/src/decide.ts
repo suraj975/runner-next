@@ -9,7 +9,7 @@ import { openPrCommentRound, unansweredComments, type PrComment } from './commen
 import type { MessageAttachment } from './attachments.js';
 
 export type ErrorCode =
-  | 'job_exists' | 'job_not_found' | 'job_terminal' | 'not_allowed_in_status'
+  | 'job_exists' | 'job_not_found' | 'job_terminal' | 'not_allowed_in_status' | 'ticket_already_in_job' | 'too_many_tickets'
   | 'stale_subject' | 'wrong_gate' | 'unknown_phase' | 'unknown_question' | 'agent_replying'
   | 'invalid_config' | 'stale_lease' | 'stale_phase_run' | 'not_startable' | 'invalid_event'
   | 'terminal_busy' | 'terminal_attached' | 'browser_questions_used_up' | 'pr_closed' | 'pr_gate_reject' | 'message_required' | 'comment_unanswered'
@@ -43,6 +43,9 @@ function requireStatus(state: JobState, allowed: JobState['status'][], what: str
   }
 }
 
+/** The tickets a job covers besides its own (plan 64). */
+export const MAX_ALSO_COVERS = 5;
+
 export function decide(state: JobState | null, command: OperatorCommand, ctx: DecideContext): JobEvent[] {
   if (command.type === 'createJob') {
     if (state) throw new CommandError('job_exists', `job ${command.jobId} already exists`);
@@ -52,6 +55,10 @@ export function decide(state: JobState | null, command: OperatorCommand, ctx: De
     if (command.baseBranch !== undefined && !/^[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}$/.test(command.baseBranch) || command.baseBranch?.includes('..')) {
       throw new CommandError('invalid_config', `baseBranch: ${command.baseBranch} is not a branch name`);
     }
+    const also = command.alsoCovers ?? [];
+    const repeated = also.find((k, i) => k === command.ticketKey || also.indexOf(k) !== i);
+    if (repeated) throw new CommandError('ticket_already_in_job', `${repeated} is already in this job`);
+    if (also.length > MAX_ALSO_COVERS) throw new CommandError('too_many_tickets', `a job covers at most ${MAX_ALSO_COVERS} tickets besides its own`);
     try {
       getTemplate(command.templateId);
     } catch {
@@ -60,6 +67,7 @@ export function decide(state: JobState | null, command: OperatorCommand, ctx: De
     return [makeEvent(command.jobId, ctx, {
       type: 'job.created', ticketKey: command.ticketKey, repoId: command.repoId, templateId: command.templateId, config: parsed.data, prGate: true,
       ...(command.baseBranch ? { baseBranch: command.baseBranch } : {}),
+      ...(also.length ? { alsoCovers: also } : {}),
     })];
   }
   if (!state) throw new CommandError('job_not_found', 'job not found');
@@ -124,6 +132,12 @@ export function decide(state: JobState | null, command: OperatorCommand, ctx: De
         ev({ type: 'job.sent_back', body: command.body, ...comments, ...files }),
         ...(command.body.trim() ? [ev({ type: 'message.queued', messageId: command.messageId, body: command.body })] : []),
       ];
+    }
+    case 'addTicket': {
+      if (state.status !== 'waiting' || state.gate !== 'plan') throw new CommandError('not_allowed_in_status', 'a ticket is added while the job waits at the plan approval');
+      if (command.ticketKey === state.ticketKey || state.alsoCovers.includes(command.ticketKey)) throw new CommandError('ticket_already_in_job', `${command.ticketKey} is already in this job`);
+      if (state.alsoCovers.length >= MAX_ALSO_COVERS) throw new CommandError('too_many_tickets', `a job covers at most ${MAX_ALSO_COVERS} tickets besides its own`);
+      return [ev({ type: 'job.ticket_added', ticketKey: command.ticketKey }), ev({ type: 'message.queued', messageId: command.messageId, body: command.body })];
     }
     case 'decideGate': {
       if (state.status !== 'waiting' || state.gate !== command.gate) {

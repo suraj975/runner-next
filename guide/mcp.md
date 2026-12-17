@@ -108,8 +108,10 @@ Each connected server has:
   on before a test has read its tools.
 - **Tools.** The list from its last test, each marked reads or changes, each with a switch. Test reads it again.
 
-The chat at an approval gets the servers ticked for chat; at the plan approval it gets those for analysis and for
-chat. A message sent while a phase runs goes to that phase's session, with that phase's servers.
+The servers ticked for chat are in every chat, at any time: at an approval, after the job ended, and while a phase
+runs, since a message sent then goes to that phase's session. So every phase also gets them, as well as its own; at
+the plan approval the chat gets those for analysis too. A server set to read and write may change things from the
+chat, such as moving a ticket, when you ask it to; one set to read only gets its reading tools alone.
 
 A test, a scan and an import are asked of one runner and wait for it up to 90 seconds; the runner must be running.
 
@@ -124,7 +126,8 @@ A test, a scan and an import are asked of one runner and wait for it up to 90 se
   which: `FIGMA_API_KEY (for figma) is not set on runner my-mac`, with a link to the Runners page. Save the secret
   there, then Retry.
 - `phases`: any of `analysis`, `implementation`, `fix` (implementation sent back after verification or review),
-  `review` and `discussion` (the chat at an approval; at the plan approval it gets the `analysis` servers too).
+  `review` and `discussion` (the chat, at any time; every phase gets these too, since a message sent while it runs
+  goes to its session).
 - `access`: `read` or `write` (the default). `tools` (from a test: `name`, `changes`) and `toolsOff` (names).
 - `providers`: `claude`, `codex`.
 - The names `runner-next`, `runner` and `browser` are taken (`mcp_name_reserved`).

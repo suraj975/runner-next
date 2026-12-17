@@ -19,6 +19,7 @@ export function allowedActions(state: JobState): ActionName[] {
   if (ATTACHABLE.includes(state.status)) out.push('attach');
   if (state.status === 'waiting' && !(state.gate === 'plan' && state.replying)) out.push('decideGate');
   if (state.status === 'needs_input') out.push('retry');
+  if (state.status === 'waiting' && state.gate === 'plan') out.push('addTicket');
   if (awaitsOperatorCheck(state)) out.push('skipUiCheck');
   if (canContinue(state)) out.push('continueJob');
   if (canReadPrComments(state)) out.push('readPrComments');

@@ -6,7 +6,7 @@ import { jobs } from './fakes.js';
 
 const std = getTemplate('standard');
 const ctx = (phaseId: string, over: Partial<PhaseContext> = {}): PhaseContext => ({
-  job: { ticketKey: 'ABC-1', config: {} } as JobState, phase: getPhase(std, phaseId), attemptNo: 1, repoName: 'app', ticket: 't',
+  job: { ticketKey: 'ABC-1', alsoCovers: [], config: {} } as unknown as JobState, phase: getPhase(std, phaseId), attemptNo: 1, repoName: 'app', ticket: 't',
   plan: null, verification: null, review: null, feedbackKind: null, diff: null, changedFiles: [], ...over,
 });
 const lessons = [

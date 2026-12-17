@@ -1,11 +1,11 @@
 import { z } from 'zod';
-import { CommandError, OperatorCommandSchema, allowedActions, normalizeTicketKey, parseEntry, planAttachments, resolveEnvironment, type ListedAttachment, type Actor, type JobConfig, type JobId, type JobState, type RepoProfile } from '@runner-next/core';
+import { CommandError, MAX_ALSO_COVERS, OperatorCommandSchema, allowedActions, normalizeTicketKey, parseEntry, planAttachments, resolveEnvironment, type ListedAttachment, type Actor, type JobConfig, type JobId, type JobState, type RepoProfile } from '@runner-next/core';
 import type { Dispatcher } from './dispatch.js';
 import type { EventStore } from './store.js';
 import type { ControlPlaneConfig } from './config.js';
 import { HttpError } from './auth.js';
 import { jobEnvironment, type RepoStore } from './repos.js';
-import { TrackerError, renderTicket, type TrackerSource } from './jira/tracker.js';
+import { TrackerError, renderTicket, type TicketContext, type TicketRef, type Tracker, type TrackerSource } from './jira/tracker.js';
 import type { UploadStore } from './uploads.js';
 
 /** Job operations shared by the HTTP routes and the MCP tools, so both enforce the same rules. */
@@ -30,6 +30,8 @@ export const CreateJobBody = z.object({
   config: z.record(z.string(), z.unknown()).optional(),
   ticketText: z.string().optional(),
   baseBranch: z.string().min(1).optional(),
+  /** More Jira tickets the job covers, each read in full like `ticketKey` (plan 64). */
+  alsoCovers: z.array(z.string().min(1)).optional(),
   /** The operator's pending uploads (POST /uploads) for the agent to read with the ticket. */
   attachmentIds: z.array(z.string().min(1)).optional(),
 }).strict();
@@ -64,6 +66,20 @@ function manualTask(key: string, description: string): string {
   return `${description}\n\n_${key} is not a Jira ticket: this description is the whole task._\n`;
 }
 
+/** A ticket the job also covers: read in full, or the job is refused naming it. */
+async function readAlso(tracker: Tracker, key: string): Promise<TicketContext> {
+  try {
+    return await tracker.fetchTicket(key);
+  } catch (e) {
+    if (!(e instanceof TrackerError)) throw e;
+    throw new HttpError(409, e.message.includes(key) ? e.message : `${key}: ${e.message}`, e.code === 'issue_not_found' ? 'ticket_not_found' : e.code);
+  }
+}
+
+const alsoSection = (t: TicketContext): string => renderTicket(t).replace(/^# /, '# Also covers ');
+const alsoRef = ({ key, url, summary }: TicketContext): TicketRef => ({ key, url, summary });
+const NEEDS_JIRA = 'more tickets are read from Jira; connect Jira in Settings first';
+
 const listedOnly = ({ id, ticket, source, filename, mimeType, size }: ListedAttachment): ListedAttachment => ({ id, ticket, source, filename, mimeType, size });
 
 /**
@@ -85,12 +101,18 @@ export async function createJob(deps: OperationDeps, input: unknown, actor: Acto
   const files: ListedAttachment[] = deps.uploads.pending(ids, actor)
     .map(f => ({ id: f.id, ticket: body.ticketKey, source: 'operator', filename: f.name, mimeType: f.mimeType, size: f.size }));
   const tracker = await deps.tracker.current();
-  let ticket: { text: string; context: string | null } | null = note ? { text: tracker ? manualTask(body.ticketKey, note) : note, context: null } : null;
+  const alsoKeys = (body.alsoCovers ?? []).map(normalizeTicketKey);
+  if (alsoKeys.length && !tracker) throw new HttpError(409, NEEDS_JIRA, 'also_covers_needs_jira');
+  const extras = tracker ? await Promise.all(alsoKeys.map(k => readAlso(tracker, k))) : [];
+  const extraFiles = extras.flatMap(x => x.attachments.map(listedOnly));
+  const also = extras.length ? { also: extras.map(alsoRef) } : {};
+  const withExtras = (text: string) => [text, ...extras.map(alsoSection)].join('\n\n');
+  let ticket: { text: string; context: string | null } | null = note ? { text: tracker ? withExtras(manualTask(body.ticketKey, note)) : note, context: null } : null;
   if (tracker) {
     try {
       const fetched = await tracker.fetchTicket(body.ticketKey);
-      const ctx = { ...fetched, attachments: planAttachments([...files, ...fetched.attachments.map(listedOnly)]) };
-      const rendered = renderTicket(ctx);
+      const ctx = { ...fetched, attachments: planAttachments([...files, ...fetched.attachments.map(listedOnly), ...extraFiles]), ...also };
+      const rendered = withExtras(renderTicket(ctx));
       ticket = { text: note ? `${rendered}\n\n## Additional notes from the operator\n\n${note}\n` : rendered, context: JSON.stringify(ctx) };
     } catch (e) {
       if (!(e instanceof TrackerError)) throw e;
@@ -99,13 +121,46 @@ export async function createJob(deps: OperationDeps, input: unknown, actor: Acto
       if (!note) throw new HttpError(409, `${e.message}; for a task that is not in Jira, add a description of what to do`, e.code);
     }
   }
-  const context = ticket?.context ?? (files.length ? JSON.stringify({ attachments: planAttachments(files) }) : null);
+  const context = ticket?.context ?? (files.length || extras.length ? JSON.stringify({ attachments: planAttachments([...files, ...extraFiles]), ...also }) : null);
   const jobId = deps.newId() as JobId;
   const { state } = deps.store.transaction(() => {
-    const r = deps.dispatcher.operator(jobId, { type: 'createJob', jobId, ticketKey: body.ticketKey, repoId: body.repoId, templateId, config: merged, ...(body.baseBranch ? { baseBranch: body.baseBranch } : {}) }, actor);
+    const r = deps.dispatcher.operator(jobId, { type: 'createJob', jobId, ticketKey: body.ticketKey, repoId: body.repoId, templateId, config: merged, ...(body.baseBranch ? { baseBranch: body.baseBranch } : {}), ...(alsoKeys.length ? { alsoCovers: alsoKeys } : {}) }, actor);
     deps.uploads.claimPending(jobId, ids, actor, new Date().toISOString());
     if (ticket) deps.store.putArtifact(jobId, null, { kind: 'ticket', content: ticket.text });
     if (context) deps.store.putArtifact(jobId, null, { kind: 'ticket_context', content: context });
+    return r;
+  });
+  return { job: state, allowedActions: allowedActions(state) };
+}
+
+export const AddTicketBody = z.object({ ticketKey: z.string().min(1) });
+
+/**
+ * At the plan approval: reads one more ticket in full, adds it to the ticket text and context, and asks the chat,
+ * which may revise the plan there, to cover it (plan 64). Nothing is written when Jira refuses it.
+ */
+export async function addTicket(deps: OperationDeps, jobId: string, input: unknown, actor: Actor): Promise<{ job: JobState; allowedActions: ReturnType<typeof allowedActions> }> {
+  const key = normalizeTicketKey(AddTicketBody.parse(input).ticketKey);
+  const job = deps.store.load(jobId as JobId);
+  if (!job) throw new HttpError(404, `job ${jobId} not found`, 'job_not_found');
+  if (!allowedActions(job).includes('addTicket')) throw new HttpError(409, 'a ticket is added while the job waits at the plan approval', 'not_allowed_in_status');
+  if (key === job.ticketKey || job.alsoCovers.includes(key)) throw new HttpError(409, `${key} is already in this job`, 'ticket_already_in_job');
+  if (job.alsoCovers.length >= MAX_ALSO_COVERS) throw new HttpError(409, `a job covers at most ${MAX_ALSO_COVERS} tickets besides its own`, 'too_many_tickets');
+  const tracker = await deps.tracker.current();
+  if (!tracker) throw new HttpError(409, NEEDS_JIRA, 'also_covers_needs_jira');
+  const added = await readAlso(tracker, key);
+  const section = alsoSection(added);
+  const latest = (kind: string) => { const a = deps.store.latestArtifact(job.id, kind); return a ? deps.store.getArtifact(a.artifactId)!.content : null; };
+  const text = latest('ticket');
+  const ctx = JSON.parse(latest('ticket_context') ?? '{}') as { attachments?: ListedAttachment[]; also?: TicketRef[] };
+  const context = { ...ctx, attachments: planAttachments([...(ctx.attachments ?? []).map(listedOnly), ...added.attachments.map(listedOnly)]), also: [...(ctx.also ?? []), alsoRef(added)] };
+  const body = `I added ${key} (${added.summary}) to this job. Plan it together with the job's other tickets: revise the plan so it also covers ${key}, `
+    + `with every one of its acceptance criteria starting with [${key}] and the steps it needs, then call \`submit_plan\` with the full revised plan. `
+    + `Its files are downloaded when the next phase starts. The ticket:\n\n${section}`;
+  const { state } = deps.store.transaction(() => {
+    const r = deps.dispatcher.operator(job.id, { type: 'addTicket', ticketKey: key, messageId: deps.newId(), body }, actor);
+    deps.store.putArtifact(job.id, null, { kind: 'ticket', content: text ? `${text}\n\n${section}` : section });
+    deps.store.putArtifact(job.id, null, { kind: 'ticket_context', content: JSON.stringify(context) });
     return r;
   });
   return { job: state, allowedActions: allowedActions(state) };
@@ -138,6 +193,7 @@ function dispatchCommand(deps: OperationDeps, jobId: string, input: Record<strin
   if (raw.type === 'previewStart' || raw.type === 'previewStop') raw = previewCommand(deps, jobId, raw);
   const command = OperatorCommandSchema.parse(raw);
   if (command.type === 'createJob') throw new HttpError(400, 'create jobs with POST /jobs or job_create', 'invalid_request');
+  if (command.type === 'addTicket') throw new HttpError(400, 'add a ticket with POST /jobs/:id/tickets, which reads it from Jira', 'invalid_request');
   if (command.type === 'configure' && 'environment' in command.config) {
     const job = deps.store.load(jobId as JobId);
     if (job) requireEnvironment(deps.repos, job.repoId, command.config.environment);

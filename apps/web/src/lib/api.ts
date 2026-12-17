@@ -84,7 +84,7 @@ export interface OperatorComment {
 export type CommentDraft = Pick<OperatorComment, 'file' | 'startLine' | 'endLine' | 'commit' | 'quote' | 'body'>;
 /** Commands the UI sends; the server fills in a message id, and attaches the drafts named in commentIds. */
 /** `attachmentIds`: files uploaded with api.upload; the server attaches them. */
-export type Command = Exclude<OperatorCommand, { type: 'createJob' | 'message' | 'sendBackToFix' | 'updatePlan' | 'continueJob' | 'answer' }>
+export type Command = Exclude<OperatorCommand, { type: 'createJob' | 'message' | 'sendBackToFix' | 'updatePlan' | 'continueJob' | 'answer' | 'addTicket' }>
   | { type: 'message'; body: string; attachmentIds?: string[] } | { type: 'updatePlan'; body: string; then: 'approve' | 'fix' } | { type: 'sendBackToFix'; body: string; commentIds?: string[]; attachmentIds?: string[] }
   | { type: 'continueJob'; body: string; attachmentIds?: string[]; prCommentIds?: string[]; replyOnPr?: boolean } | { type: 'answer'; questionId: string; answer: string; attachmentIds?: string[] };
 
@@ -206,7 +206,9 @@ export const api = {
   updateComment: (id: string, commentId: string, body: string) => request<{ comment: OperatorComment }>('PUT', `/jobs/${id}/comments/${commentId}`, { body }).then(r => r.comment),
   deleteComment: (id: string, commentId: string) => request<null>('DELETE', `/jobs/${id}/comments/${commentId}`),
   revisePlan: (id: string, content: string) => request<{ job: JobState }>('POST', `/jobs/${id}/plan`, { content }),
-  createJob: (body: { ticketKey: string; repoId: string; templateId: string; ticketText?: string; config?: Partial<JobConfig>; attachmentIds?: string[] }) =>
+  /** At the plan approval: the control plane reads the ticket from Jira and the agent revises the plan to cover it (plan 64). */
+  addTicket: (id: string, ticketKey: string) => request<{ job: JobState }>('POST', `/jobs/${id}/tickets`, { ticketKey }),
+  createJob: (body: { ticketKey: string; repoId: string; templateId: string; ticketText?: string; config?: Partial<JobConfig>; attachmentIds?: string[]; alsoCovers?: string[] }) =>
     request<{ job: JobState }>('POST', '/jobs', body),
   uploadPending: (file: File) => uploadFile(null, file),
   repos: () => request<{ repos: Repo[] }>('GET', '/repos').then(r => r.repos),

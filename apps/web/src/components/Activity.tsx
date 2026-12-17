@@ -436,7 +436,8 @@ function describe(e: StoredEvent['event']): string {
     return e.state === 'open' ? 'the pull request is open' : `the pull request was ${e.state}`;
   }
   if (e.type === 'job.configured') return `${e.config.provider} · ${e.config.model}`;
-  if (e.type === 'job.created') return `${e.ticketKey} on ${e.repoId} (${e.templateId})`;
+  if (e.type === 'job.created') return `${[e.ticketKey, ...e.alsoCovers ?? []].join(', ')} on ${e.repoId} (${e.templateId})`;
+  if (e.type === 'job.ticket_added') return `${e.ticketKey} added to the job`;
   return Object.keys(rest).length ? short(rest, 160) : '';
 }
 

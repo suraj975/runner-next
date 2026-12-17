@@ -25,14 +25,18 @@ export async function ensureAttachments(
 ): Promise<LocalAttachment[]> {
   const dir = join(jobDir, 'attachments');
   const index = join(jobDir, 'attachments.json');
-  if (existsSync(index)) return JSON.parse(readFileSync(index, 'utf8')) as LocalAttachment[];
+  // The ticket context the index was made from: a ticket added at the plan approval (plan 64) lists more files.
+  const from = join(jobDir, 'attachments.from');
+  const saved = existsSync(index) ? JSON.parse(readFileSync(index, 'utf8')) as LocalAttachment[] : null;
   const ctx = await client.latestArtifact(jobId, 'ticket_context');
-  if (!ctx) return [];
+  if (!ctx) return saved ?? [];
+  if (saved && existsSync(from) && readFileSync(from, 'utf8') === ctx.artifactId) return saved;
   const listed = (JSON.parse(ctx.content) as { attachments?: ListedAttachment[] }).attachments ?? [];
-  const out: LocalAttachment[] = [];
+  const have = new Set((saved ?? []).map(f => f.name));
+  const out: LocalAttachment[] = [...saved ?? []];
   const outcome: DownloadOutcome = { downloaded: [], failed: [] };
   for (const a of planAttachments(listed)) {
-    if (a.skipped) continue;
+    if (a.skipped || have.has(a.name!)) continue;
     try {
       const { data } = await client.attachment(jobId, a.id);
       mkdirSync(dir, { recursive: true });
@@ -51,6 +55,7 @@ export async function ensureAttachments(
   if (outcome.downloaded.length + outcome.failed.length > 0) await report(outcome);
   mkdirSync(jobDir, { recursive: true });
   writeFileSync(index, JSON.stringify(out, null, 2));
+  writeFileSync(from, ctx.artifactId);
   return out;
 }
 

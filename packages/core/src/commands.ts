@@ -9,13 +9,15 @@ import { UI_CHECK_SESSION_BLOCKS } from './events.js';
 const BROWSER_SESSION_BLOCKS = UI_CHECK_SESSION_BLOCKS;
 
 export type OperatorCommand =
-  | { type: 'createJob'; jobId: JobId; ticketKey: string; repoId: string; templateId: string; config: JobConfig; baseBranch?: string }
+  | { type: 'createJob'; jobId: JobId; ticketKey: string; repoId: string; templateId: string; config: JobConfig; baseBranch?: string; alsoCovers?: string[] }
   /** `attachments`: the operator's files, resolved by the control plane from the uploads the command names; a message with files may have no text. */
   | { type: 'message'; messageId: string; body: string; attachments?: MessageAttachment[] }
   | { type: 'pause' }
   | { type: 'resume' }
   | { type: 'configure'; config: Partial<JobConfig> }
   | { type: 'revisePlan'; artifactId: string }
+  /** At the plan approval: one more ticket the job covers, and the chat message that asks for the plan to cover it (plan 64). */
+  | { type: 'addTicket'; ticketKey: string; messageId: string; body: string }
   | { type: 'rewind'; toPhase: string; worktree: 'keep' | 'reset' }
   /** `comments`: the operator's comments on the change, snapshotted by the control plane from the drafts the operator sends. */
   | { type: 'sendBackToFix'; messageId: string; body: string; comments?: FixComment[]; attachments?: MessageAttachment[] }
@@ -47,12 +49,13 @@ export type OperatorCommand =
 const c = <T extends string, S extends z.ZodRawShape>(type: T, shape: S) => z.object({ type: z.literal(type), ...shape }).strict();
 
 export const OperatorCommandSchema: z.ZodType<OperatorCommand> = z.discriminatedUnion('type', [
-  c('createJob', { jobId: z.custom<JobId>(v => typeof v === 'string' && v.length > 0), ticketKey: z.string().min(1), repoId: z.string().min(1), templateId: z.string().min(1), config: JobConfigSchema, baseBranch: z.string().min(1).optional() }),
+  c('createJob', { jobId: z.custom<JobId>(v => typeof v === 'string' && v.length > 0), ticketKey: z.string().min(1), repoId: z.string().min(1), templateId: z.string().min(1), config: JobConfigSchema, baseBranch: z.string().min(1).optional(), alsoCovers: z.array(z.string().min(1)).optional() }),
   c('message', { messageId: z.string().min(1), body: z.string(), attachments: MessageAttachmentsSchema.optional() }),
   c('pause', {}),
   c('resume', {}),
   c('configure', { config: JobConfigObject.partial() }),
   c('revisePlan', { artifactId: z.string().min(1) }),
+  c('addTicket', { ticketKey: z.string().min(1), messageId: z.string().min(1), body: z.string().min(1) }),
   c('rewind', { toPhase: z.string().min(1), worktree: z.enum(['keep', 'reset']) }),
   c('updatePlan', { messageId: z.string().min(1), body: z.string().trim().min(1).max(2000), then: z.enum(['approve', 'fix']) }),
   c('sendBackToFix', { messageId: z.string().min(1), body: z.string().default(''), comments: z.array(FixCommentSchema).max(100).optional(), attachments: MessageAttachmentsSchema.optional() }),

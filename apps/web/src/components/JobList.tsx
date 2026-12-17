@@ -21,7 +21,7 @@ const AGENT: Record<string, string> = { claude: 'Claude', codex: 'Codex', pi: 'P
 /** The repo or the branch a search matched, when the card's key and title do not show the match. */
 export function FoundIn({ job, card, query }: { job: JobState; card: JobCard; query: string }) {
   return matchesOutsideCard(job, card, query).map(f => (
-    <span key={f.label} className="truncate text-xs text-ink-500">{f.label} <span className="font-mono text-[11px]"><Marked text={f.text} query={query} /></span></span>
+    <span key={`${f.label}-${f.text}`} className="truncate text-xs text-ink-500">{f.label} <span className="font-mono text-[11px]"><Marked text={f.text} query={query} /></span></span>
   ));
 }
 
@@ -61,6 +61,7 @@ export function JobList({ jobs, cards, currentId, dense = false, query = '' }: {
                       <span className="flex min-w-0 flex-1 flex-col gap-1">
                         <span className="flex items-center gap-1.5 text-[11px] text-ink-500">
                           <span className="font-mono"><Marked text={job.ticketKey} query={query} /></span>
+                          {(job.alsoCovers?.length ?? 0) > 0 && <span className="font-mono" title={`Also covers ${job.alsoCovers.join(', ')}`}>+{job.alsoCovers.length}</span>}
                           <span className="truncate rounded bg-ink-100 px-1 py-px text-[10px] text-ink-600">{AGENT[job.config.provider] ?? job.config.provider} · {job.config.model.split(':')[0]}</span>
                           <span className="ml-auto" /><Diff diff={card.diff} />
                         </span>

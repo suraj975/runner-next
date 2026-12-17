@@ -5,7 +5,7 @@ import { Button, ErrorText, Field, Section, Select, inputClass } from './ui';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from './shadcn/dialog';
 
 export const AGENT_LABEL: Record<string, string> = { claude: 'Claude', codex: 'Codex' };
-/** `discussion` is the chat at an approval; the page calls it what the operator sees. */
+/** `discussion` is the chat, at any time (plan 63); the page calls it what the operator sees. */
 export const phaseLabel = (p: string) => p === 'discussion' ? 'chat' : p;
 /** Review reads the diff; it gets a connector only when the operator ticks it. */
 const DEFAULT_PHASES = ['analysis', 'implementation', 'fix', 'discussion'];

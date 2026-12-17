@@ -20,7 +20,11 @@ export interface TicketContext {
   moreChildren: Array<{ key: string; summary: string }>;
   /** The ticket's own, then its children's, then the parent's; each says whether it is downloaded or why not. */
   attachments: PlannedAttachment[];
+  /** The other tickets the job covers, read in full into the ticket text; their files are in `attachments` (plan 64). */
+  also?: TicketRef[];
 }
+
+export interface TicketRef { key: string; url: string; summary: string }
 
 
 export interface Tracker {

@@ -8,7 +8,7 @@ import type { LeaseStore } from './leases.js';
 import type { RepoStore } from './repos.js';
 import { HttpError } from './auth.js';
 import { jobView, requireJob } from './http.js';
-import { DEFAULT_TEMPLATE, createJob, runCommand, type OperationDeps } from './operations.js';
+import { DEFAULT_TEMPLATE, addTicket, createJob, runCommand, type OperationDeps } from './operations.js';
 import { UploadInput } from './uploads.js';
 import { submitUiCheck, UiCheckInput, UI_CHECK_BODY_LIMIT } from './ui-checks.js';
 import type { SkillLibrary } from './skills.js';
@@ -127,6 +127,7 @@ export function buildMcpServer(deps: McpDeps, actor: Actor, jobScope: string | n
       autopilot: z.boolean().optional().describe('Run every phase and open the PR without approvals: a ready plan and a passing review are approved by the system. A plan that needs a decision, a failing check or a blocking review still stops the job. Default: the repo\'s default, else false.'),
       environment: z.string().min(1).optional().describe('An environment of the repo (repo_list shows them, for example UAT or Dev) for the preview and the browser check. Default: the repo\'s default.'),
       baseBranch: z.string().min(1).optional().describe('Branch the job starts from and its pull request targets. Default: the repo\'s defaultBase.'),
+      alsoCovers: z.array(z.string().min(1)).max(5).optional().describe('Up to 5 more Jira keys the job covers, each read in full: one plan with every ticket\'s acceptance criteria, one branch and pull request.'),
       attachmentIds: z.array(z.string().min(1)).max(12).optional().describe('Up to 12 ids from job_upload called without a jobId: images, text files or PDF and Word documents every phase\'s agent reads with the ticket, listed first as from you. upload_not_found for an id that is not your unused upload, too_many_attachments for more than 12.'),
     },
   }, safe(async a => {
@@ -142,8 +143,14 @@ export function buildMcpServer(deps: McpDeps, actor: Actor, jobScope: string | n
       ticketKey: a.ticketKey, repoId: a.repoId, ...(a.templateId ? { templateId: a.templateId } : {}),
       ...(a.ticketText ? { ticketText: a.ticketText } : {}), ...(Object.keys(config).length ? { config } : {}),
       ...(a.baseBranch ? { baseBranch: a.baseBranch } : {}), ...(a.attachmentIds ? { attachmentIds: a.attachmentIds } : {}),
+      ...(a.alsoCovers ? { alsoCovers: a.alsoCovers } : {}),
     }, actor);
   }));
+
+  server.registerTool('job_add_ticket', {
+    description: 'At the plan approval, add one more Jira ticket to the job: it is read in full and the agent revises the plan to cover it, every one of its acceptance criteria included; the new plan comes back for approval.',
+    inputSchema: { jobId: z.string().min(1), ticketKey: z.string().min(1) },
+  }, safe(a => addTicket(deps, a.jobId, { ticketKey: a.ticketKey }, actor)));
 
   server.registerTool('job_list', {
     description: 'List jobs with their status, phase and spend, optionally filtered by status or repo.',

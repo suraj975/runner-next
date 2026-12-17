@@ -4,7 +4,7 @@ import { buildPhasePrompt, type PhaseContext } from '../src/prompts.js';
 
 const t = getTemplate('standard-ui');
 const PLAN = JSON.stringify({ summary: 'Refund table', steps: [{ title: 'Table', detail: 'd', files: ['RefundTable.tsx'] }], risks: [], readiness: 'ready', acceptanceCriteria: ['The table lists refunds', 'Totals right-aligned on phones', 'The filter keeps its value after refresh'] });
-const job = (over: Partial<JobState> = {}) => ({ ticketKey: 'ABC-1', planRevision: 1, headCommit: 'def5678', fixRequest: null, followUpOpen: false, planUpdate: null, checkRequest: null, config: {}, ...over }) as JobState;
+const job = (over: Partial<JobState> = {}) => ({ ticketKey: 'ABC-1', alsoCovers: [], planRevision: 1, headCommit: 'def5678', fixRequest: null, followUpOpen: false, planUpdate: null, checkRequest: null, config: {}, ...over }) as JobState;
 const ctx = (phaseId: string, over: Partial<PhaseContext> = {}): PhaseContext => ({
   job: job(), phase: getPhase(t, phaseId), attemptNo: 1, repoName: 'app', ticket: 'Refunds', plan: PLAN,
   verification: null, review: null, feedbackKind: null, diff: null, changedFiles: [], ...over,

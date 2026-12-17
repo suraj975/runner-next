@@ -91,4 +91,10 @@ describe('matchesOutsideCard', () => {
     expect(matchesOutsideCard(jobs[0]!, cards['SHOP-4432']!, 'shop report')).toEqual([]);
     expect(matchesOutsideCard(jobs[0]!, cards['SHOP-4432']!, '')).toEqual([]);
   });
+
+  it('finds a job by any ticket it also covers (plan 64)', () => {
+    const covering = { ...job('SHOP-5000', 'shop-admin-ui'), alsoCovers: ['SHOP-5001', 'SHOP-5002'] } as JobState;
+    expect(searchJobs([...jobs, covering], cards, 'shop-5002').map(j => j.ticketKey)).toEqual(['SHOP-5000']);
+    expect(matchesOutsideCard(covering, { title: 'Refunds', now: null, diff: null }, 'shop-5002')).toEqual([{ label: 'also covers', text: 'SHOP-5002' }]);
+  });
 });
