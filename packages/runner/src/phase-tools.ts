@@ -20,13 +20,13 @@ export interface PhaseToolSink {
   /** Offers the operator Send to fix with this line under the chat reply; the text says what came of it (plan 46). */
   offerFix?(change: string, kind: 'fix' | 'plan'): Promise<string>;
   requestDomain?(host: string, why: string): Promise<'allowed' | 'refused' | 'already' | 'in_reply'>;
-  /** Asks the operator's Chrome to look at a page and waits for what it saw (plan 52). */
+  /** Asks the operator's Chrome to look at a page or act on it, and waits for the answer (plans 52 and 57). */
   askBrowser?(url: string, question: string): Promise<string>;
 }
 
 export const AskBrowserSchema = z.object({
   url: z.string().url().max(2000).describe('The page to open, with its full address'),
-  question: z.string().trim().min(1).max(1000).describe('What to look for on it, as one clear question'),
+  question: z.string().trim().min(1).max(1000).describe('What to find out or do on it, in plain words'),
 }).strict();
 
 export const OfferFixSchema = z.object({
@@ -233,8 +233,8 @@ export function buildPhaseTools(phase: PhaseDef, sink: PhaseToolSink): { tools: 
   if (askBrowser) {
     tools.push({
       name: 'ask_browser',
-      description: 'Ask the operator\'s Chrome to open a page and answer a question about what it shows: a page that needs sign-in, an app that renders in the browser, '
-        + 'or how something looks. A separate session looks without changing anything and answers in a few sentences. Blocks until it answers, up to 10 minutes; at most 5 per phase.',
+      description: 'Ask the operator\'s Chrome to open a page and answer a question about it, or do something on it as a person would: a page that needs sign-in, an app that renders in the browser, '
+        + 'how something looks, a form to fill in and submit. A separate session does what the question says and answers in a few sentences. Blocks until it answers, up to 10 minutes; at most 5 per phase.',
       schema: AskBrowserSchema,
       async handler(input) {
         const parsed = AskBrowserSchema.safeParse(input);

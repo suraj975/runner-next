@@ -197,6 +197,10 @@ feed's config outside the repository and read the token from the runner's enviro
 `~/.runner-next/nuget/NuGet.Config` with `<add key="ClearTextPassword" value="%AZURE_DEVOPS_EXT_PAT%" />`, and
 `dotnet restore --configfile ~/.runner-next/nuget/NuGet.Config` in `setup`.
 
+`setup` and `verify` commands get `GITHUB_TOKEN` and `AZURE_DEVOPS_EXT_PAT` whether they are in `runner.env` or saved
+in **Settings, Connections**; a saved value wins, and a change is used from the next verification. The test logins
+are not passed to them.
+
 ### Allowed domains
 
 The commands an agent runs are sandboxed and reach only the allowed domains: the ones allowed in all repos and

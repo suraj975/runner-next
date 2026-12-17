@@ -228,4 +228,11 @@ describe('connection secrets on the runner', () => {
     const env = await withSavedSecrets({ PATH: '/bin', GITHUB_TOKEN: 'env-gh', AZURE_DEVOPS_EXT_PAT: 'env-pat' }, store);
     expect(env).toEqual({ PATH: '/bin', GITHUB_TOKEN: 'saved-gh', AZURE_DEVOPS_EXT_PAT: 'env-pat', PREVIEW_LOGIN_PASSWORD: 'saved-pw' });
   });
+
+  it('setup and checks get the saved code-host tokens, never the test logins', async () => {
+    const { checkEnv } = await import('../src/secrets.js');
+    const saved = new Map([['AZURE_DEVOPS_EXT_PAT', 'saved-pat'], ['PREVIEW_LOGIN_PASSWORD', 'saved-pw'], ['FIGMA_API_KEY', 'figma']]);
+    const store = { get: async (n: string) => saved.get(n) ?? null, set: async () => {}, delete: async () => {}, names: async () => [...saved.keys()] };
+    expect(await checkEnv(store)).toEqual({ AZURE_DEVOPS_EXT_PAT: 'saved-pat' });
+  });
 });

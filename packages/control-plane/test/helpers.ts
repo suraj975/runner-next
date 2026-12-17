@@ -16,6 +16,8 @@ import { EventBus } from '../src/sse.js';
 import { buildServer } from '../src/http.js';
 import { parseConfig } from '../src/config.js';
 import { registerRunnerRoutes } from '../src/runner-api.js';
+import { jiraFollowers } from '../src/connectors.js';
+import { McpServerStore } from '../src/mcp-servers.js';
 import { RepoStore } from '../src/repos.js';
 import { RunnerSecrets } from '../src/secrets.js';
 import { Notifications } from '../src/notifications.js';
@@ -58,7 +60,10 @@ export function testServer(opts: { now?: () => string; tracker?: Tracker; fetch?
   const tracker: TrackerSource = opts.tracker ? { current: async () => opts.tracker! } : jira;
   const secrets = new RunnerSecrets(db, clock);
   const app = buildServer({ dispatcher, store, tokens, bus, config, newId: randomUUID, leases, db, tracker, jira, secrets, notifications });
-  registerRunnerRoutes(app, { dispatcher, store, leases, tokens, bus, clock, config, db, tracker, secrets });
+  registerRunnerRoutes(app, {
+    dispatcher, store, leases, tokens, bus, clock, config, db, tracker, secrets,
+    onHello: jiraFollowers({ jira, servers: new McpServerStore(db), secrets, store, clock }).greeted,
+  });
   new RepoStore(db).create({ id: 'repo-1', name: 'repo-1', profile: { path: '/tmp/repo-1', verify: [{ name: 'test', command: 'true' }] } });
   const userToken = tokens.create('user', 'alice', 'test');
   const runnerToken = tokens.create('runner', 'runner-1', 'test');

@@ -33,6 +33,13 @@ describe('knownFailuresCheck', () => {
     expect(r.output).toContain('now passes: App.Tests.CTests.Ok');
   });
 
+  it('exits 127 with "could not start:" when the shell for the test command cannot start', async () => {
+    const dir = tempDir('rn-kf-');
+    const r = await knownFailuresCheck({ command: 'true', knownFile: known(dir, []), cwd: join(dir, 'no-such-folder') });
+    expect(r.exitCode).toBe(127);
+    expect(r.output).toMatch(/^could not start: .*ENOENT/m);
+  });
+
   it('fails on a failure that is not on the list, naming it', async () => {
     const dir = tempDir('rn-kf-');
     const r = await knownFailuresCheck({ command: fakeTest(dir, [['b', 'Sig', 'Failed'], ['d', 'New', 'Failed']]), knownFile: known(dir, ['App.Tests.BTests.Sig']), cwd: dir });

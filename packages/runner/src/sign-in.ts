@@ -1,6 +1,8 @@
 import { spawn } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import * as pty from 'node-pty';
+import { claudeCommand } from '@runner-next/providers';
+import { win } from './windows/load.js';
 
 /** A running `codex login` or `claude auth login`. */
 export interface LoginProcess {
@@ -107,7 +109,8 @@ export function defaultSpawnLogin(codexHome: string): SpawnLogin {
     if (provider === 'codex') {
       // Codex refuses a CODEX_HOME that does not exist, and a runner may sign Codex in before it ever ran it.
       mkdirSync(codexHome, { recursive: true, mode: 0o700 });
-      const p = spawn('codex', ['login', '--device-auth'], { env: { ...process.env, CODEX_HOME: codexHome }, stdio: ['ignore', 'pipe', 'pipe'] });
+      // On Windows a bare `codex` is the npm `codex.cmd`, which spawn cannot run: use the real `codex.exe`.
+      const p = spawn(win()?.codexOptions.command ?? 'codex', ['login', '--device-auth'], { env: { ...process.env, CODEX_HOME: codexHome }, stdio: ['ignore', 'pipe', 'pipe'] });
       const data: Array<(t: string) => void> = [];
       p.stdout.setEncoding('utf8').on('data', (t: string) => data.forEach(cb => cb(t)));
       p.stderr.setEncoding('utf8').on('data', (t: string) => data.forEach(cb => cb(t)));
@@ -118,7 +121,8 @@ export function defaultSpawnLogin(codexHome: string): SpawnLogin {
         kill: () => { p.kill(); },
       };
     }
-    const p = pty.spawn('claude', ['auth', 'login'], { cols: 200, rows: 40, env: { ...process.env, BROWSER: '/usr/bin/true' } as Record<string, string> });
+    // On Windows node-pty needs the program's full path ("File not found:" otherwise), as `claude auth status` does.
+    const p = pty.spawn(claudeCommand(process.env, process.platform), ['auth', 'login'], { cols: 200, rows: 40, env: { ...process.env, BROWSER: '/usr/bin/true' } as Record<string, string> });
     return {
       onData: cb => { p.onData(cb); },
       onExit: cb => { p.onExit(e => cb(e.exitCode)); },

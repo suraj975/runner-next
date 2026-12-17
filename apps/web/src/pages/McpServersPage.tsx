@@ -1,21 +1,14 @@
 import { useEffect, useState } from 'react';
-import { api, type McpServerBody, type McpServersListing, type McpServerView } from '../lib/api';
+import { connectorCatalog, secretNamesOf, type ConnectorListing } from '@runner-next/core';
+import { api, type McpServerBody, type McpServersListing, type McpServerView, type RunnerView } from '../lib/api';
+import { AGENT_LABEL, bodyOf, ConnectDialog, FoundOnMachine, message, phaseLabel, ReadyMade, testOn, ToolList } from '../components/Connectors';
 import { Button, ErrorText, Field, PageHeader, Section, Select, inputClass } from '../components/ui';
 import { Switch as ShadSwitch } from '../components/shadcn/switch';
 
-const AGENT_LABEL: Record<string, string> = { claude: 'Claude', codex: 'Codex' };
-
-const message = (e: unknown) => e instanceof Error ? `${(e as { code?: string }).code ?? 'error'}: ${e.message}` : String(e);
 const when = (at: string) => new Date(at).toLocaleString();
-
-/** The body a save sends: only the fields of the server's own transport. */
-function bodyOf(s: Omit<McpServerBody, 'enabled'>, enabled: boolean): Partial<McpServerBody> {
-  return {
-    description: s.description, transport: s.transport,
-    ...(s.transport === 'stdio' ? { command: s.command, args: s.args } : { url: s.url, headers: s.headers }),
-    env: s.env, phases: s.phases, providers: s.providers, enabled,
-  };
-}
+const SETTINGS_SECRETS = new Set(connectorCatalog().flatMap(c => c.settings ? [c.settings.secret] : []));
+/** The secrets of this server that Settings keeps, so the card can say its sign-in is the one there (plan 61). */
+const settingsSecrets = (s: McpServerView) => secretNamesOf(s).filter(n => SETTINGS_SECRETS.has(n));
 
 /** What Claude and Codex can reach in a job: the runner's own servers, and servers added here, each off until turned on. */
 export function McpServersPage() {
@@ -24,21 +17,42 @@ export function McpServersPage() {
   const [error, setError] = useState<string | null>(null);
   /** The secret and environment names the runners have; null until they are read. */
   const [known, setKnown] = useState<string[] | null>(null);
+  const [runners, setRunners] = useState<RunnerView[]>([]);
+  const [catalog, setCatalog] = useState<ConnectorListing[]>([]);
+  const [connecting, setConnecting] = useState<ConnectorListing | null>(null);
+  const [testing, setTesting] = useState<string | null>(null);
   const load = () => api.mcpServers().then(setListing).catch(e => setError(message(e)));
   useEffect(() => {
     void load();
-    api.runners().then(rs => setKnown([...new Set(rs.flatMap(r => r.secrets.map(s => s.name)))].sort())).catch(e => setError(message(e)));
+    api.runners().then(rs => { setRunners(rs); setKnown([...new Set(rs.flatMap(r => r.secrets.map(s => s.name)))].sort()); }).catch(e => setError(message(e)));
+    api.connectors().then(c => setCatalog(c.connectors)).catch(e => setError(message(e)));
   }, []);
 
   if (!listing) return <div><ErrorText error={error} />{!error && <p className="text-sm text-ink-500">Loading…</p>}</div>;
 
-  const toggle = async (s: McpServerView, on: boolean) => {
+  const save = async (s: McpServerView, change: Partial<McpServerBody>, enabled = s.enabled) => {
     setError(null);
     try {
-      await api.saveMcpServer(s.name, bodyOf(s, on));
+      await api.saveMcpServer(s.name, bodyOf({ ...s, ...change }, enabled));
       await load();
     } catch (e) {
       setError(message(e));
+    }
+  };
+  /** Reads the server's tools again on a runner; a tool switched off that it no longer has is dropped. */
+  const test = async (s: McpServerView) => {
+    const runner = runners[0];
+    if (!runner) { setError('No runner has connected yet, so nothing can test this.'); return; }
+    setError(null);
+    setTesting(s.name);
+    try {
+      const check = await testOn(runner.id, s.name, bodyOf(s, false));
+      if (!check.ok) { setError(`${s.name} did not pass its test on ${runner.name}: ${check.error}`); return; }
+      await save(s, { tools: check.tools, toolsOff: (s.toolsOff ?? []).filter(n => check.tools.some(t => t.name === n)) });
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setTesting(null);
     }
   };
   const remove = async (s: McpServerView) => {
@@ -54,7 +68,7 @@ export function McpServersPage() {
 
   return (
     <div className="space-y-6">
-      <PageHeader title="MCP servers" subtitle="What Claude and Codex can reach in a job. The runner's own servers are always there; a server added here is off until you turn it on.">
+      <PageHeader title="Connectors" subtitle="Services the agents can reach in a job and in the chat: tickets, pull requests, errors. Each is an MCP server; one added here is off until it passed a test or you turn it on.">
         <Button tone="primary" onClick={() => setEditing('new')}>Add server</Button>
       </PageHeader>
       <ErrorText error={error} />
@@ -62,36 +76,53 @@ export function McpServersPage() {
         <ServerForm key={editing === 'new' ? 'new' : editing.name} listing={listing} known={known} server={editing === 'new' ? null : editing}
           onCancel={() => setEditing(null)} onSaved={async () => { setEditing(null); await load(); }} />
       )}
+      {connecting && (
+        <ConnectDialog connector={connecting} runners={runners} listing={listing} onClose={() => setConnecting(null)}
+          onConnected={async () => { setConnecting(null); await load(); }} />
+      )}
 
-      <Section title="Built in">
-        <ul className="divide-y divide-ink-200 rounded-xl border border-ink-200 bg-white">
-          {listing.builtIn.map(b => (
-            <li key={b.name} className="flex flex-wrap items-baseline gap-x-3 gap-y-1 px-4 py-3">
-              <span className="text-sm font-medium text-ink-900">{b.title}</span>
-              <span className="font-mono text-xs text-ink-500">{b.name}</span>
-              <span className="rounded-full bg-ink-100 px-2 py-px text-xs font-medium text-ink-600">{b.where}</span>
-              <p className="w-full text-[13px] text-ink-500">{b.detail}</p>
-            </li>
-          ))}
-        </ul>
-      </Section>
-
-      <Section title="Added">
+      <Section title="Connected">
         {listing.servers.length === 0 && (
           <div className="rounded-xl border border-dashed border-ink-300 px-6 py-10 text-center">
-            <p className="text-sm font-medium text-ink-900">No server added yet</p>
-            <p className="mt-1 text-[13px] text-ink-500">Add one to give the agents more tools in the phases you pick.</p>
+            <p className="text-sm font-medium text-ink-900">Nothing connected yet</p>
+            <p className="mt-1 text-[13px] text-ink-500">Connect a ready-made one below, bring one in from Codex or Claude Code, or add your own server.</p>
           </div>
         )}
         <div className="grid gap-4 lg:grid-cols-2">
-          {listing.servers.map(s => <ServerCard key={s.name} server={s} onToggle={on => void toggle(s, on)} onEdit={() => setEditing(s)} onDelete={() => void remove(s)} />)}
+          {listing.servers.map(s => (
+            <ServerCard key={s.name} server={s} testing={testing === s.name} onToggle={on => void save(s, {}, on)} onEdit={() => setEditing(s)} onDelete={() => void remove(s)}
+              onAccess={access => void save(s, { access })} onToolsOff={toolsOff => void save(s, { toolsOff })} onTest={() => void test(s)} />
+          ))}
         </div>
       </Section>
+
+      {catalog.length > 0 && <ReadyMade catalog={catalog} servers={listing.servers} onConnect={setConnecting} />}
+      <FoundOnMachine key={runners[0]?.id ?? 'none'} runners={runners} listing={listing} onImported={load} />
+
+      {listing.builtIn.length > 0 && (
+        <Section title="Built in">
+          <ul className="divide-y divide-ink-200 rounded-xl border border-ink-200 bg-white">
+            {listing.builtIn.map(b => (
+              <li key={b.name} className="flex flex-wrap items-baseline gap-x-3 gap-y-1 px-4 py-3">
+                <span className="text-sm font-medium text-ink-900">{b.title}</span>
+                <span className="font-mono text-xs text-ink-500">{b.name}</span>
+                <span className="rounded-full bg-ink-100 px-2 py-px text-xs font-medium text-ink-600">{b.where}</span>
+                <p className="w-full text-[13px] text-ink-500">{b.detail}</p>
+              </li>
+            ))}
+          </ul>
+        </Section>
+      )}
     </div>
   );
 }
 
-function ServerCard({ server: s, onToggle, onEdit, onDelete }: { server: McpServerView; onToggle: (on: boolean) => void; onEdit: () => void; onDelete: () => void }) {
+interface CardProps {
+  server: McpServerView; testing: boolean;
+  onToggle: (on: boolean) => void; onEdit: () => void; onDelete: () => void; onAccess: (a: 'read' | 'write') => void; onToolsOff: (off: string[]) => void; onTest: () => void;
+}
+
+function ServerCard({ server: s, testing, onToggle, onEdit, onDelete, onAccess, onToolsOff, onTest }: CardProps) {
   const target = s.transport === 'stdio' ? [s.command, ...s.args].join(' ') : s.url;
   return (
     <section aria-label={s.name} className="rounded-xl border border-ink-200 bg-white p-5">
@@ -111,14 +142,26 @@ function ServerCard({ server: s, onToggle, onEdit, onDelete }: { server: McpServ
         <dt className="text-ink-500">{s.transport === 'stdio' ? 'Command' : 'URL'}</dt>
         <dd className="min-w-0 truncate font-mono text-xs leading-5 text-ink-900" title={target}>{target}</dd>
         <dt className="text-ink-500">Phases</dt>
-        <dd className="text-ink-900">{s.phases.join(', ')}</dd>
+        <dd className="text-ink-900">{s.phases.map(phaseLabel).join(', ')}</dd>
         <dt className="text-ink-500">Agents</dt>
         <dd className="text-ink-900">{s.providers.map(p => AGENT_LABEL[p] ?? p).join(', ')}</dd>
         {s.env.length > 0 && <>
           <dt className="text-ink-500">Variables</dt>
           <dd className="font-mono text-xs leading-5 text-ink-900">{s.env.join(', ')}</dd>
         </>}
+        {settingsSecrets(s).length > 0 && <>
+          <dt className="text-ink-500">Sign-in</dt>
+          <dd className="text-ink-900">The one in Settings <span className="font-mono text-xs">({settingsSecrets(s).join(', ')})</span></dd>
+        </>}
       </dl>
+      <div className="mt-3 flex items-center gap-2">
+        <span className="text-[13px] text-ink-500">Access</span>
+        <Select aria-label={`Access for ${s.name}`} size="sm" value={s.access ?? 'write'} onChange={e => onAccess(e.target.value as 'read' | 'write')}>
+          <option value="read">Read only</option>
+          <option value="write">Read and write</option>
+        </Select>
+      </div>
+      <ToolList server={s} onChange={onToolsOff} />
       <details className="mt-3 text-xs text-ink-500">
         <summary className="cursor-pointer">Changed by {s.updatedBy}, {when(s.updatedAt)}</summary>
         <ul className="mt-1.5 space-y-0.5">
@@ -130,6 +173,7 @@ function ServerCard({ server: s, onToggle, onEdit, onDelete }: { server: McpServ
         </ul>
       </details>
       <div className="mt-4 flex gap-2">
+        <Button disabled={testing} onClick={onTest}>{testing ? 'Testing…' : 'Test'}</Button>
         <Button onClick={onEdit}>Edit</Button>
         <Button tone="danger" onClick={onDelete}>Delete</Button>
       </div>
@@ -153,7 +197,7 @@ function ServerForm({ listing, known, server, onCancel, onSaved }: { listing: Mc
   const [error, setError] = useState<string | null>(null);
 
   const names = env.split(/[\s,]+/).filter(Boolean);
-  const unknown = known ? names.filter(n => !known.includes(n)) : [];
+  const unknown = known ? names.filter(n => !known.includes(server?.basicFrom?.[n]?.secret ?? n)) : [];
   const toggleName = (n: string) => setEnv((names.includes(n) ? names.filter(x => x !== n) : [...names, n]).join(', '));
 
   const pick = (all: readonly string[], current: string[], item: string, on: boolean) => all.filter(x => x === item ? on : current.includes(x));
@@ -164,6 +208,8 @@ function ServerForm({ listing, known, server, onCancel, onSaved }: { listing: Mc
       description, transport, command, args: lines(args), url,
       headers: Object.fromEntries(lines(headers).map(l => { const i = l.indexOf(':'); return i < 0 ? [l, ''] : [l.slice(0, i).trim(), l.slice(i + 1).trim()]; })),
       env: names, phases, providers,
+      ...(server ? { access: server.access, tools: server.tools, toolsOff: server.toolsOff, connector: server.connector } : {}),
+      ...(server?.basicFrom ? { basicFrom: Object.fromEntries(Object.entries(server.basicFrom).filter(([n]) => names.includes(n))) } : {}),
     } as Omit<McpServerBody, 'enabled'>;
     try {
       await api.saveMcpServer(name.trim(), bodyOf(spec, server?.enabled ?? false));

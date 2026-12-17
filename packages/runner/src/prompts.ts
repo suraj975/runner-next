@@ -180,8 +180,8 @@ export function buildSystemPrompt(ctx: PhaseContext): string {
     'Use `ask_operator` only for a decision you cannot make from the code or the ticket.',
     'Your commands reach only the sites the operator allowed. If one fails because a site cannot be reached (a download, a package lookup, git clone), '
     + 'or the ticket links to a page the work needs, call `request_domain` with its host instead of working around it.',
-    'To see a page as a person sees it (one that needs sign-in, an app that draws itself in the browser, or how something looks), call `ask_browser` with its address and your question: '
-    + 'a separate session opens it in the operator\'s Chrome, looks without changing anything, and answers.',
+    'To see or use a page as a person does (one that needs sign-in, an app that draws itself in the browser, how something looks, a form to fill in), call `ask_browser` with its address and what to find out or do: '
+    + 'a separate session opens it in the operator\'s Chrome, does that, and answers. Have it change something only when the operator asked for it or the check of this job\'s work needs it.',
     ...(ctx.sites?.sites.length ? [
       `The ${ctx.sites.environment} environment of this project:`,
       ...ctx.sites.sites.map(x => `- ${x.name}: ${x.url} (${x.signIn ? 'needs sign-in: look with `ask_browser`' : 'your commands can reach it'})`),

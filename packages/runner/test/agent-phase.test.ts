@@ -524,6 +524,26 @@ describe('runAgentPhase', () => {
     expect(buildPhasePrompt(ctx(job, 'implementation'))).toContain('what you agreed with the operator in this conversation');
   });
 
+  it('the plan-gate chat also gets the servers chosen for Chat alone, with only the tools each may use, and is told what is connected (plan 58)', async () => {
+    const { client, adapter, deps, worktree } = setup(jobs.planGate(), () => [{ say: 'ok' }]);
+    const tools = [{ name: 'getIssue', changes: false }, { name: 'transition', changes: true }];
+    const server = (name: string, extra: object) => parseMcpServer(name, { transport: 'http', url: `https://${name}.example.com/mcp`, providers: ['claude'], enabled: true, tools, ...extra });
+    deps.mcp = { servers: [
+      server('jira', { description: 'Jira on acme.atlassian.net', phases: ['discussion'], access: 'read' }),
+      server('boards', { phases: ['analysis'], access: 'write' }),
+      server('reviewer', { phases: ['review'] }),
+    ], env: {}, secrets: { get: async () => null }, runner: 'my-mac' };
+    client.queue('what does the ticket say now?', 'm1');
+    await runDiscussionTurn(deps, { job: client.job, generation: 1, phaseRunId: null, allowedDomains: [], profile, worktree, messages: client.messages, builderSessionId: null });
+    const opts = adapter.sessions[0]!.opts;
+    expect(opts.mcpServers).toEqual([
+      { name: 'jira', url: 'https://jira.example.com/mcp', enabledTools: ['getIssue'] },
+      { name: 'boards', url: 'https://boards.example.com/mcp' },
+    ]);
+    expect(opts.systemPrompt).toContain('Connected services, used through their tools: jira (Jira on acme.atlassian.net; read only), boards (may change things).');
+    expect(opts.systemPrompt).toContain('Change something through one only when the operator asked for it or the ticket\'s work needs it.');
+  });
+
   it('discussion turn at the plan gate lets the agent submit a new plan revision', async () => {
     const { client, adapter, deps, worktree } = setup(jobs.planGate(), () => [{ say: 'revising' }, { tool: 'submit_plan', input: { ...plan, summary: 'Revised' } }]);
     client.queue('please also cover the error path', 'm1');

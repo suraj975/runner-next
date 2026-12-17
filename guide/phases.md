@@ -34,6 +34,10 @@ A phase the agent account's usage limit stopped (`usage_limit`) is not run again
 the job page shows the agent's own line, which names the limit and when it resets. Press Retry after that. This
 holds for Claude; a Codex limit still counts as an error.
 
+A check that could not start at all (`check_not_started`: exit 127, a program or the shell itself is missing on the
+runner) does not go back to implementation either, since no change to the code can fix the machine. The job waits for
+you with the line that says what is missing; install it, then press Retry, which runs verification again.
+
 ## What holds in every phase, whatever the prompt or a skill says
 
 - **Only the runner commits and pushes.** `git commit`, `push`, `remote` and `config` are refused in agent

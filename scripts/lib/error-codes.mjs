@@ -1,7 +1,7 @@
-// Finds every code passed as the last string argument of `new HttpError(...)` or `new CommandError(...)`.
+// Finds every code passed as the last string argument of `new HttpError(...)`, `new CommandError(...)` or `new ConnectorError(...)`.
 export function errorCodesIn(text) {
   const out = [];
-  const re = /new (?:HttpError|CommandError)\(/g;
+  const re = /new (?:HttpError|CommandError|ConnectorError)\(/g;
   let m;
   while ((m = re.exec(text))) {
     let i = re.lastIndex;

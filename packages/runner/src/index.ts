@@ -15,3 +15,6 @@ export * from './skills.js';
 export * from './code-hosts.js';
 export * from './attachments.js';
 export * from './secrets.js';
+export * from './connector-check.js';
+export * from './connector-requests.js';
+export * from './local-agents.js';

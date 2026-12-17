@@ -80,16 +80,20 @@ const tomlTable = (t: Record<string, string>) => `{${Object.entries(t).map(([k, 
 
 /** Extra MCP servers as app-server config overrides; Codex starts a stdio one itself and connects to an http one. */
 export function codexMcpArgs(servers: NonNullable<SessionOptions['mcpServers']>): string[] {
-  return servers.flatMap(m => 'url' in m
-    ? [
-        '-c', `mcp_servers.${m.name}.url=${JSON.stringify(m.url)}`,
-        ...(m.headers ? ['-c', `mcp_servers.${m.name}.http_headers=${tomlTable(m.headers)}`] : []),
-      ]
-    : [
-        '-c', `mcp_servers.${m.name}.command=${JSON.stringify(m.command)}`,
-        '-c', `mcp_servers.${m.name}.args=[${m.args.map(a => JSON.stringify(a)).join(', ')}]`,
-        ...(m.env ? ['-c', `mcp_servers.${m.name}.env=${tomlTable(m.env)}`] : []),
-      ]);
+  const list = (items: string[]) => `[${items.map(a => JSON.stringify(a)).join(', ')}]`;
+  return servers.flatMap(m => [
+    ...('url' in m
+      ? [
+          '-c', `mcp_servers.${m.name}.url=${JSON.stringify(m.url)}`,
+          ...(m.headers ? ['-c', `mcp_servers.${m.name}.http_headers=${tomlTable(m.headers)}`] : []),
+        ]
+      : [
+          '-c', `mcp_servers.${m.name}.command=${JSON.stringify(m.command)}`,
+          '-c', `mcp_servers.${m.name}.args=${list(m.args)}`,
+          ...(m.env ? ['-c', `mcp_servers.${m.name}.env=${tomlTable(m.env)}`] : []),
+        ]),
+    ...(m.enabledTools ? ['-c', `mcp_servers.${m.name}.enabled_tools=${list(m.enabledTools)}`] : []),
+  ]);
 }
 
 function defaultSpawn(command: string): SpawnCodex {

@@ -3,7 +3,8 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { run } from './exec.js';
+import { couldNotStart, run } from './exec.js';
+import { initWindows } from './windows/load.js';
 
 /**
  * A test check for a repo whose suite has failures on this machine that have nothing to do with the job (Windows paths
@@ -40,7 +41,7 @@ export async function knownFailuresCheck(a: { command: string; knownFile: string
   const dir = mkdtempSync(join(tmpdir(), 'rn-trx-'));
   try {
     const trxPath = join(dir, 'results.trx');
-    const r = await run(a.command, { cwd: a.cwd, env: { TRX: trxPath }, timeoutMs: 30 * 60_000, maxOutputBytes: 2 * 1024 * 1024 });
+    const r = await run(a.command, { cwd: a.cwd, env: { TRX: trxPath }, timeoutMs: 30 * 60_000, maxOutputBytes: 2 * 1024 * 1024 }).catch(couldNotStart);
     if (!existsSync(trxPath)) return { exitCode: r.exitCode || 1, output: `The tests did not run (no results file).\n${tail(`${r.stdout}\n${r.stderr}`)}` };
     const failed = failedTests(readFileSync(trxPath, 'utf8'));
     if (a.record) {
@@ -69,6 +70,8 @@ if (import.meta.url === pathToFileURL(resolve(process.argv[1] ?? '')).href) {
     process.stderr.write('usage: runner-next-known-failures --known <file> [--record] -- <test command writing a TRX file to $TRX>\n');
     process.exit(2);
   }
+  // A process of its own: without this `run` falls back to /bin/sh, which Windows does not have (Git Bash instead).
+  await initWindows();
   const r = await knownFailuresCheck({ command: args.slice(sep + 1).join(' '), knownFile: known, cwd: process.cwd(), record: args.includes('--record') });
   process.stdout.write(`${r.output}\n`);
   process.exit(r.exitCode);

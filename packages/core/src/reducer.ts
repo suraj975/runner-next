@@ -11,7 +11,8 @@ export const REDUCER_VERSION = 16;
  * A port in use stays in use, an account's usage limit lasts until it resets, and an `operator` environment's browser
  * check is the operator's to make.
  */
-const STOPS_AT_ONCE = new Set(['stalled', 'branch_moved', 'preview_port_in_use', 'ui_check_by_operator', 'usage_limit']);
+// `check_not_started`: a check's command never ran (a missing shell or program), so a fix round of the code cannot help.
+const STOPS_AT_ONCE = new Set(['stalled', 'branch_moved', 'preview_port_in_use', 'ui_check_by_operator', 'usage_limit', 'check_not_started']);
 // The agent produced nothing, so the phase it would hand back to has nothing to act on: run this phase again.
 const NO_OUTPUT = new Set(['missing_output', 'provider_error', 'provider_unavailable', 'mcp_env_missing']);
 

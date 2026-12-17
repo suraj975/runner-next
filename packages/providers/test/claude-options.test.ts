@@ -35,6 +35,16 @@ describe('extra MCP servers', () => {
     expect(o.env).toEqual({ PATH: '/usr/bin', HOME: '/home/me' });
     expect(o.allowedTools).toEqual(expect.arrayContaining(['mcp__jira', 'mcp__docs']));
   });
+
+  it('a server limited to some tools is allowed tool by tool, never as a whole (plan 58)', () => {
+    const o = toClaudeOptions(options({ mcpServers: [
+      { name: 'jira', url: 'https://mcp.example.com/mcp', enabledTools: ['getIssue', 'search'] },
+      { name: 'none', url: 'https://none.example.com/mcp', enabledTools: [] },
+    ] }));
+    expect(o.allowedTools).toEqual(expect.arrayContaining(['mcp__jira__getIssue', 'mcp__jira__search']));
+    expect((o.allowedTools as string[]).filter(t => t === 'mcp__jira' || t.startsWith('mcp__none'))).toEqual([]);
+    expect((o.mcpServers as Record<string, unknown>).jira).toEqual({ type: 'http', url: 'https://mcp.example.com/mcp' });
+  });
 });
 
 describe('an empty model', () => {

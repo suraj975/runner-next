@@ -8,9 +8,11 @@ import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { readDesktopFile, runningNode, type DesktopFile } from './home.js';
-import { claimsLinks, jobRoute, linkFromArgv, linkTarget, parseJobLink, restartsAppBrowser, staysWithoutWindows } from './links.js';
+import { claimsLinks, jobRoute, linkFromArgv, linkTarget, parseJobLink, restartsAppBrowser, staysWithoutWindows, trayClickOpens } from './links.js';
+import { logoBitmap, type LogoOptions } from './logo.js';
 import { findNode22, pathFromShell, SHELL_PATH_COMMAND, type NodeProbe } from './node.js';
 import { healthy, signInLinkCommand, startCommand, startState, WEB_URL } from './server.js';
+import { reloadIfNewBuild, TYPING_CHECK } from './build-watch.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 /** The repository the app runs from: apps/desktop/dist is three folders in. */
@@ -20,6 +22,7 @@ const WEB_ORIGIN = new URL(WEB_URL).origin;
 /** What the board may do without a prompt: its own notifications, the microphone for dictation, and the clipboard. */
 const BOARD_PERMISSIONS = ['notifications', 'media', 'clipboard-read', 'clipboard-sanitized-write'];
 const START_WAIT_MS = 180_000;
+const BUILD_CHECK_MS = 15_000;
 /** Opens a database in memory: better-sqlite3 loads its native part only then, and that part fits one Node version. */
 const NATIVE_CHECK = 'new (require("better-sqlite3"))(":memory:").close()';
 
@@ -49,19 +52,14 @@ const freePort = () => new Promise<number>((resolve, reject) => {
   srv.listen(0, '127.0.0.1', () => { const { port } = srv.address() as { port: number }; srv.close(() => resolve(port)); });
 });
 
-/** A ring with a dot, drawn here so the app ships no image file. macOS tints it for the menu bar; elsewhere it is the brand blue. */
+const logoImage = (size: number, o: LogoOptions = {}) => nativeImage.createFromBitmap(logoBitmap(size, o), { width: size, height: size });
+
+/** The mark for the tray: macOS tints the two arrows for its menu bar; elsewhere it is the blue tile. */
 function trayIcon() {
   const size = 32;
-  const pixels = Buffer.alloc(size * size * 4);
-  const colour = process.platform === 'darwin' ? 0xff000000 : 0xff3e7bd6;
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const r = Math.hypot(x - 15.5, y - 15.5);
-      if ((r <= 14 && r >= 10.5) || r <= 5) pixels.writeUInt32LE(colour, (y * size + x) * 4);
-    }
-  }
-  const image = nativeImage.createFromBitmap(pixels, { width: size, height: size, scaleFactor: 2 });
-  image.setTemplateImage(true);
+  const mac = process.platform === 'darwin';
+  const image = nativeImage.createFromBitmap(logoBitmap(size, mac ? { tile: false, mark: 1.7 } : {}), { width: size, height: size, scaleFactor: 2 });
+  if (mac) image.setTemplateImage(true);
   return image;
 }
 
@@ -221,7 +219,7 @@ export function run(home: string): void {
 
   function openWindow(): void {
     const w = new BrowserWindow({
-      width: 1440, height: 920, title: 'Runner Next',
+      width: 1440, height: 920, title: 'Runner Next', icon: logoImage(256),
       webPreferences: { preload: join(HERE, 'preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false, additionalArguments: [`--rn-web-origin=${WEB_ORIGIN}`] },
     });
     win = w;
@@ -245,6 +243,24 @@ export function run(home: string): void {
     });
     w.on('closed', () => { if (win === w) win = null; });
     void boot();
+  }
+
+  /** The board's window, when it shows the board. */
+  const board = () => win && !win.isDestroyed() && originOf(win.webContents.getURL()) === WEB_ORIGIN ? win.webContents : null;
+  let checkingBuild = false;
+  async function checkBuild(): Promise<void> {
+    if (checkingBuild || !board()) return;
+    checkingBuild = true;
+    try {
+      await reloadIfNewBuild({
+        served: () => fetch(`${WEB_URL}/`, { signal: AbortSignal.timeout(3000) }).then(r => r.ok ? r.text() : null),
+        shown: async () => await board()?.executeJavaScript('document.querySelector(\'script[type="module"][src]\')?.src ?? null') as string | null ?? null,
+        typing: async () => await board()?.executeJavaScript(TYPING_CHECK) === true,
+        reload: () => board()?.reloadIgnoringCache(),
+      });
+    } finally {
+      checkingBuild = false;
+    }
   }
 
   ipcMain.handle('start:state', e => fromStartPage(e) ? startView : null);
@@ -296,9 +312,12 @@ export function run(home: string): void {
     const allowed = (origin: string | undefined, permission: string) => originOf(origin) === WEB_ORIGIN && BOARD_PERMISSIONS.includes(permission);
     session.defaultSession.setPermissionRequestHandler((wc, permission, allow) => allow(allowed(wc.getURL(), permission)));
     session.defaultSession.setPermissionCheckHandler((_wc, permission, origin) => allowed(origin, permission));
+    // Run from the repository the Dock would show the stock Electron icon; Dock icons keep a margin around the tile.
+    if (process.platform === 'darwin') app.dock?.setIcon(logoImage(512, { inset: 0.1 }));
     try {
       tray = new Tray(trayIcon());
       tray.setToolTip('Runner Next');
+      if (trayClickOpens(process.platform)) tray.on('click', show);
       tray.setContextMenu(Menu.buildFromTemplate([
         { label: 'Open Runner Next', click: show },
         { label: 'Open App browser', click: () => void askAppBrowser('/show') },
@@ -310,6 +329,7 @@ export function run(home: string): void {
       process.stderr.write(`no tray icon: ${(e as Error).message}\n`);
     }
     openWindow();
+    setInterval(() => void checkBuild(), BUILD_CHECK_MS);
     // Started with the app, so a check or a question finds the app browser without anyone opening it first.
     void ensureAppBrowser();
   });

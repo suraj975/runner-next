@@ -98,6 +98,13 @@ describe('reduce', () => {
     expect(s.attempts.implementation).toBe(1);
   });
 
+  it('a check that could not start stops the job at verification for the operator, with no fix round', () => {
+    const line = 'The test check could not start on this runner, so no fix round was started. Fix the runner machine, then press Retry. (could not start: spawn /bin/sh ENOENT)';
+    const s = reduce(atVerification(), ev({ type: 'phase.failed', phaseId: 'verification', reason: 'check_not_started', detail: line }, { phaseRunId: 'pr3' }));
+    expect(s).toMatchObject({ status: 'needs_input', reason: 'check_not_started', reasonDetail: line, phase: 'verification' });
+    expect(reduce(s, ev({ type: 'job.retried' }, { actor: user }))).toMatchObject({ status: 'queued', phase: 'verification' });
+  });
+
   it('a stalled phase goes to needs_input instead of retrying', () => {
     const s = replay([...upTo(7), ev({ type: 'phase.failed', phaseId: 'implementation', reason: 'stalled' }, { phaseRunId: 'pr2' })]);
     expect(s).toMatchObject({ status: 'needs_input', reason: 'stalled', phase: 'implementation' });

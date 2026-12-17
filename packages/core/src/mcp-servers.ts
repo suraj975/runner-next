@@ -22,7 +22,26 @@ export const McpServerSchema = z.object({
   phases: z.array(z.enum(SKILL_PHASES)).min(1),
   providers: z.array(z.enum(MCP_SERVER_PROVIDERS)).min(1),
   enabled: z.boolean().default(false),
+  /** `read`: the agent gets only the tools that change nothing (plan 58). */
+  access: z.enum(['read', 'write']).default('write'),
+  /** The server's tools as its last test listed them; absent until it was tested. */
+  tools: z.array(z.object({ name: z.string().min(1).max(200), changes: z.boolean() }).strict()).max(500).optional(),
+  toolsOff: z.array(z.string().min(1).max(200)).max(500).default([]),
+  /** The ready-made connector it was made from, or `codex` or `claude-code` when it was brought in. */
+  connector: z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/).optional(),
+  /**
+   * Variables the runner makes at each session instead of looking them up: base64 of `user:<value of secret>`, from
+   * a secret it already holds for something else (plan 61). The server then has no copy of the token of its own.
+   */
+  basicFrom: z.record(z.string().regex(ENV_NAME), z.object({ user: z.string().min(1).max(200), secret: z.string().regex(ENV_NAME) }).strict()).optional(),
 }).strict().superRefine((s, ctx) => {
+  for (const name of Object.keys(s.basicFrom ?? {})) {
+    if (!s.env.includes(name)) ctx.addIssue({ code: 'custom', path: ['basicFrom', name], message: `${name} is not one of the server's env names` });
+  }
+  if (s.enabled && s.access === 'read' && !s.tools) ctx.addIssue({ code: 'custom', path: ['access'], message: 'a read-only server has no tool list yet: test it first, then turn it on' });
+  for (const t of s.toolsOff) {
+    if (!s.tools?.some(x => x.name === t)) ctx.addIssue({ code: 'custom', path: ['toolsOff'], message: `${t} is not one of the server's tools` });
+  }
   if (s.transport === 'stdio') {
     if (!s.command) ctx.addIssue({ code: 'custom', path: ['command'], message: 'a stdio server needs a command' });
     if (s.url !== undefined || Object.keys(s.headers).length > 0) ctx.addIssue({ code: 'custom', path: ['url'], message: 'a stdio server has no url or headers' });
@@ -51,8 +70,26 @@ export function parseMcpServer(name: string, body: unknown): McpServer {
   return parsed.data;
 }
 
+/** The secrets a runner must hold for this server: its variables, or what each is made from. */
+export function secretNamesOf(s: Pick<McpServer, 'env'> & Partial<Pick<McpServer, 'basicFrom'>>): string[] {
+  return [...new Set(s.env.map(n => s.basicFrom?.[n]?.secret ?? n))];
+}
+
 /** The added servers a phase gets: enabled, and chosen for that phase and that agent. */
 export function mcpServersFor(servers: McpServer[], phase: SkillPhase, provider: string): McpServer[] {
   return servers.filter(s => s.enabled && s.phases.includes(phase) && (s.providers as readonly string[]).includes(provider));
 }
 
+
+/** What a server's `tools/list` says of a tool; only `readOnlyHint` makes it a reading tool. */
+export function toolsFromListing(listing: Array<{ name: string; annotations?: { readOnlyHint?: boolean } | undefined }>): NonNullable<McpServer['tools']> {
+  return listing.map(t => ({ name: t.name, changes: t.annotations?.readOnlyHint !== true }));
+}
+
+/** The tools a session may call on this server; null when nothing limits them. A spec stored before plan 58 has none of the three fields. */
+export function enabledTools(s: Pick<McpServer, 'tools'> & Partial<Pick<McpServer, 'access' | 'toolsOff'>>): string[] | null {
+  if (!s.tools) return null;
+  const off = s.toolsOff ?? [];
+  if (s.access !== 'read' && off.length === 0) return null;
+  return s.tools.filter(t => (s.access !== 'read' || !t.changes) && !off.includes(t.name)).map(t => t.name);
+}

@@ -3,7 +3,8 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, posix, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { run } from './exec.js';
+import { couldNotStart, run } from './exec.js';
+import { initWindows } from './windows/load.js';
 import { changedFiles as gitChangedFiles } from './git.js';
 
 /**
@@ -104,8 +105,21 @@ function withSharedFilesInEachApp(root: string, apps: Map<string, string[]>): Ma
   return new Map([...out].sort(([x], [y]) => x.localeCompare(y)));
 }
 
+/** Exit 127 when a command could not start, as verification takes it to mean the machine, not the code, needs fixing. */
 export async function changedCheck(a: { mode: Mode; cwd: string; base: string; runner?: CommandRunner; extensions?: string[] }): Promise<{ exitCode: number; output: string }> {
-  const runner = a.runner ?? defaultRunner;
+  const given = a.runner ?? defaultRunner;
+  let notStarted = false;
+  const runner: CommandRunner = async (command, cwd) => {
+    const r = await given(command, cwd).catch(couldNotStart);
+    if (r.exitCode === 127) notStarted = true;
+    return r;
+  };
+  const r = await checkChanged({ ...a, runner });
+  return notStarted && r.exitCode !== 0 ? { ...r, exitCode: 127 } : r;
+}
+
+async function checkChanged(a: { mode: Mode; cwd: string; base: string; runner: CommandRunner; extensions?: string[] }): Promise<{ exitCode: number; output: string }> {
+  const runner = a.runner;
   const root = repoRoot(a.cwd);
   const files = await changedFiles({ cwd: root, base: a.base, extensions: a.extensions ?? DEFAULT_EXTENSIONS[a.mode] });
   if (files.length === 0) return { exitCode: 0, output: `${a.mode}: no changed files` };
@@ -173,6 +187,8 @@ if (import.meta.url === pathToFileURL(resolve(process.argv[1] ?? '')).href) {
     process.stderr.write('usage: runner-next-changed <lint|types|test> [--ext .ts,.tsx] [--base <commit>]  (base defaults to $RUNNER_BASE_COMMIT)\n');
     process.exit(2);
   }
+  // A process of its own: without this `run` falls back to /bin/sh, which Windows does not have (Git Bash instead).
+  await initWindows();
   const r = await changedCheck({ mode, cwd: process.cwd(), base, extensions: ext?.split(',').map(e => e.trim()).filter(Boolean) });
   process.stdout.write(`${r.output}\n`);
   process.exit(r.exitCode);

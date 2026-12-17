@@ -3,14 +3,14 @@ import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { RepoProfileSchema } from '@runner-next/core';
 import { run } from '../src/exec.js';
-import { runVerification, fingerprint, trustedInputs, verifiedCommitDrift, checkItem, verificationSummary, verificationContext, type CheckStep, type VerificationResult } from '../src/verify.js';
+import { runVerification, fingerprint, checkDidNotStart, notStartedDetail, trustedInputs, verifiedCommitDrift, checkItem, verificationSummary, verificationContext, type CheckStep, type VerificationResult } from '../src/verify.js';
 import { dirLink, sh, tempRepo, tempDir } from './gitutil.js';
 
-function setup(verify: Array<{ name: string; command: string }>, setupCmds: string[] = [], over: Record<string, unknown> = {}) {
+function setup(verify: Array<{ name: string; command: string }>, setupCmds: string[] = [], over: Record<string, unknown> = {}, runImpl: typeof run = run) {
   const repo = tempRepo();
   const base = sh(repo, 'rev-parse', 'HEAD');
   const profile = RepoProfileSchema.parse({ path: repo, verify, setup: setupCmds, ...over });
-  const spy = vi.fn(run);
+  const spy = vi.fn(runImpl);
   const go = (lastSetup: string | null = null) => runVerification({ run: spy }, { worktree: repo, jobDir: tempDir('rn-job-'), baseCommit: base, profile, ticketKey: 'ABC-1', lastSetup });
   return { repo, base, profile, spy, go };
 }
@@ -59,6 +59,13 @@ describe('runVerification', () => {
     expect(sh(repo, 'log', '-1', '--format=%s')).toBe('ABC-1: work in progress');
     expect(result.checks.map(c => [c.name, c.exitCode])).toEqual([['exists', 0], ['echo', 0]]);
     expect(fingerprint(result)).toBeNull();
+  });
+
+  it('setup and checks see the env they are given, as a private feed reads its token from it', async () => {
+    const { repo, base, profile } = setup([{ name: 'base', command: 'test -n "$RUNNER_BASE_COMMIT"' }], ['test "$AZURE_DEVOPS_EXT_PAT" = saved-pat']);
+    writeFileSync(join(repo, 'src/b.txt'), 'b');
+    const { result } = await runVerification({ run }, { worktree: repo, jobDir: tempDir('rn-job-'), baseCommit: base, profile, ticketKey: 'ABC-1', lastSetup: null, env: { AZURE_DEVOPS_EXT_PAT: 'saved-pat' } });
+    expect(result).toMatchObject({ status: 'pass', failure: null });
   });
 
   it('a check can limit itself to the changed files through RUNNER_BASE_COMMIT', async () => {
@@ -137,6 +144,43 @@ describe('runVerification', () => {
     expect(result.checks.map(c => c.name)).toEqual(['one', 'two']);
     expect(result.checks[1]).toMatchObject({ exitCode: 2, outputTail: expect.stringContaining('broken') });
     expect(fingerprint(result)).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it('a check whose program is missing fails as check_not_started, with a line saying what is missing', async () => {
+    const { repo, go } = setup([{ name: 'test', command: 'no-such-program-rn --run' }]);
+    writeFileSync(join(repo, 'src/b.txt'), 'b');
+    const { result } = await go();
+    expect(result).toMatchObject({ status: 'fail', failure: 'check_not_started' });
+    expect(result.checks[0]!.exitCode).toBe(127);
+    expect(notStartedDetail(result)).toMatch(/^The test check could not start on this runner, so no fix round was started\..*no-such-program-rn/);
+  });
+
+  it('a wrapper whose own shell could not start fails as check_not_started, as on Windows without /bin/sh', async () => {
+    const { repo, go } = setup([{ name: 'test', command: 'echo "could not start: spawn /bin/sh ENOENT" >&2; exit 127' }]);
+    writeFileSync(join(repo, 'src/b.txt'), 'b');
+    const { result } = await go();
+    expect(result.failure).toBe('check_not_started');
+    expect(notStartedDetail(result)).toContain('(could not start: spawn /bin/sh ENOENT)');
+  });
+
+  it('a failing test that only mentions a spawn error, or a script that is not executable, is still check_failed', async () => {
+    const { repo, go } = setup([{ name: 'test', command: 'echo " FAIL  src/git.test.ts"; echo "Error: spawn git ENOENT"; exit 1' }]);
+    writeFileSync(join(repo, 'src/b.txt'), 'b');
+    expect((await go()).result.failure).toBe('check_failed');
+    expect(checkDidNotStart({ exitCode: 126, timedOut: false, outputTail: 'sh: ./scripts/check.sh: Permission denied' })).toBe(false);
+  });
+
+  it('a check the runner cannot start at all fails as check_not_started instead of throwing', async () => {
+    const { repo, go } = setup([{ name: 'build', command: 'true' }], [], {}, () => Promise.reject(new Error('spawn C:\\Git\\bin\\bash.exe ENOENT')));
+    writeFileSync(join(repo, 'src/b.txt'), 'b');
+    const { result } = await go();
+    expect(result).toMatchObject({ status: 'fail', failure: 'check_not_started' });
+    expect(result.checks[0]).toMatchObject({ name: 'build', exitCode: 127, outputTail: 'could not start: spawn C:\\Git\\bin\\bash.exe ENOENT' });
+  });
+
+  it('an ordinary failing test is still check_failed', () => {
+    expect(checkDidNotStart({ exitCode: 1, timedOut: false, outputTail: 'Failed!  - Failed: 3, Passed: 10' })).toBe(false);
+    expect(checkDidNotStart({ exitCode: 127, timedOut: true, outputTail: '' })).toBe(false);
   });
 
   it('runs setup again only when the package files changed since it last ran', async () => {

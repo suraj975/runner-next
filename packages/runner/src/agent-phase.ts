@@ -16,7 +16,7 @@ import { codexHome } from './config.js';
 import { buildPhaseTools, OUTPUT_TOOLS, SubmitRejected, type FindingValidation, type PhaseToolSink } from './phase-tools.js';
 import { buildPhasePrompt, buildSystemPrompt, gateContext, reminderFor, type PhaseContext } from './prompts.js';
 import { selectSkills, skillReport, SKILL_PHASES, type Skill, type SkillPhase } from './skills.js';
-import { McpEnvMissingError, sessionMcpServers, withoutMcpEnv, type McpValues } from './mcp-servers.js';
+import { connectorsNote, McpEnvMissingError, resolveServers, serversFor, withoutMcpEnv, type McpValues } from './mcp-servers.js';
 import type { InstallPackagesInput } from './install-packages.js';
 import { attachmentLines, attachmentsDir, fetchMessageFiles, savedAttachments, withFiles } from './attachments.js';
 import type { ChangeSet } from './git.js';
@@ -241,6 +241,8 @@ interface OpenArgs {
   /** A session to resume whatever the kind: a phase started again with more domains (plan 44). */
   resumeSessionId?: string | null;
   mcpServers?: SessionOptions['mcpServers'];
+  /** The phases whose added servers the session gets, when not only `skillPhase`'s. */
+  mcpPhases?: SkillPhase[];
   /** Changes when the project instructions change, so the session is restarted with them. */
   systemPromptKey?: string;
 }
@@ -256,7 +258,9 @@ async function openSession(deps: AgentPhaseDeps, a: OpenArgs): Promise<{ live: L
   // Skill text is part of the system prompt, so an edited skill starts a resumed session rather than reusing this one.
   const skillHash = createHash('sha256').update(skills.map(s => `${s.name}\0${s.content}`).join('\0')).digest('hex').slice(0, 12);
   // A UI check brings its own browser; added servers go to the phases and chat the MCP servers page names.
-  const mcpServers = a.mcpServers ?? (a.skillPhase && deps.mcp ? await sessionMcpServers(deps.mcp.servers, a.skillPhase, deps.adapter.name, deps.mcp) : []);
+  const added = !a.mcpServers && a.skillPhase && deps.mcp ? serversFor(deps.mcp.servers, a.mcpPhases ?? [a.skillPhase], deps.adapter.name) : [];
+  const mcpServers = a.mcpServers ?? (deps.mcp ? await resolveServers(added, deps.mcp) : []);
+  const systemPrompt = [a.systemPrompt, connectorsNote(added)].filter(Boolean).join('\n');
   const mcpHash = createHash('sha256').update(JSON.stringify(mcpServers)).digest('hex').slice(0, 12);
   const key = `${a.access}|${a.tools.map(t => t.name).join(',')}|${skills.map(s => s.name).join(',')}|${skillHash}|${a.job.config.subagents ? 'agents' : ''}|${a.systemPromptKey ?? ''}|${mcpHash}|${a.allowedDomains.join(',')}`;
   const denied = deniedReadPaths(deps.dataDir);
@@ -295,7 +299,7 @@ async function openSession(deps: AgentPhaseDeps, a: OpenArgs): Promise<{ live: L
     allowedDomains: a.allowedDomains,
     excludedCommands: a.profile.sandbox.excludedCommands,
     model: a.model,
-    systemPrompt: a.systemPrompt,
+    systemPrompt,
     skills: skills.map(s => ({ name: s.name, content: s.content })),
     // Proxies keep the tool list stable for the provider while handlers follow the current phase run.
     tools: a.tools.map(t => ({ name: t.name, description: t.description, schema: t.schema, handler: (input: unknown) => binding.tools.get(t.name)!.handler(input) })),
@@ -668,6 +672,8 @@ export async function runDiscussionTurn(deps: AgentPhaseDeps, a: {
       builderSessionId: a.builderSessionId,
       // At the plan gate the chat may revise the plan, so it keeps the analysis skills (and session).
       skillPhase: analysisId ? 'analysis' : 'discussion',
+      // The chat reaches what is connected for Chat at every approval, the plan's included (plan 58).
+      ...(analysisId ? { mcpPhases: ['analysis', 'discussion'] as SkillPhase[] } : {}),
       readDirs: [attachmentsDir(dirname(a.worktree))],
     });
   } catch (e) {

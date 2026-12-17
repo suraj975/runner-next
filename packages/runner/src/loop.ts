@@ -13,7 +13,7 @@ import { branchName, changedFiles, createWorktree, diffText, ensureBranch, fileA
 import { acquireLock, LockHeldError } from './lock.js';
 import { answerFromRecord, answerWithoutAgent, runAgentPhase, runDiscussionTurn, type LiveSession, type AgentPhaseDeps } from './agent-phase.js';
 import type { PhaseContext } from './prompts.js';
-import { checkItem, fingerprint, runVerification, verificationSummary, verifiedCommitDrift } from './verify.js';
+import { checkItem, fingerprint, notStartedDetail, runVerification, verificationSummary, verifiedCommitDrift } from './verify.js';
 import { pullRequestBody, pullRequestTitle, replyToPrComments, runPush, type CodeHost } from './push.js';
 import type { Skill } from './skills.js';
 import { attachmentsDir, ensureAttachments, fetchMessageFiles, savedAttachments, type DownloadOutcome } from './attachments.js';
@@ -27,7 +27,9 @@ import { browserMcpServer, downloadsDirOf } from './browser-mcp.js';
 import { defaultSpawnLogin, SignInWorker, type SpawnLogin } from './sign-in.js';
 import { bringDependencyDirs, DependencyDirError } from './dependency-dirs.js';
 import { withoutMcpEnv } from './mcp-servers.js';
-import { applyPendingSecrets, withSavedSecrets, type SecretStore } from './secrets.js';
+import { applyPendingSecrets, checkEnv, withSavedSecrets, type SecretStore } from './secrets.js';
+import { takeConnectorRequests } from './connector-requests.js';
+import { localAgents, type LocalAgentsDeps } from './local-agents.js';
 import { readInstructions, readRepoSkills, RepoSkillError, skillsForJob } from './job-skills.js';
 import { askInChrome } from './browser-questions.js';
 import { agentTerminal, claudeTerminal, runTerminal, uiCheckBrief, type TerminalRequest, type TerminalSpec } from './terminal.js';
@@ -45,6 +47,8 @@ export interface RunnerDeps {
   env: Record<string, string | undefined>;
   /** This runner's saved secrets, for the added MCP servers that name them. */
   secrets: SecretStore;
+  /** Where servers set up in Codex and Claude Code are read from (plan 58); the operator's own by default. */
+  localAgents?: LocalAgentsDeps;
   skills: Map<string, Skill>;
   log?: (line: string) => void;
   /** How an agent's login runs for a sign-in from the UI; the agents' own CLIs by default. */
@@ -795,6 +799,7 @@ export async function driveJob(deps: RunnerDeps, claim: Claim, signal?: AbortSig
       const { result, setupRan, setupHash } = await runVerification({ run: deps.run, onStep: step => say([checkItem(step)]) }, {
         worktree, jobDir, baseCommit: job.baseCommit!, profile, ticketKey: job.ticketKey,
         lastSetup: existsSync(setupMarker) ? readFileSync(setupMarker, 'utf8').trim() : null,
+        env: await checkEnv(deps.secrets),
       });
       if (setupRan && result.checks.every(c => c.name !== 'setup' || c.exitCode === 0)) {
         mkdirSync(jobDir, { recursive: true });
@@ -811,7 +816,9 @@ export async function driveJob(deps: RunnerDeps, claim: Claim, signal?: AbortSig
         { type: 'phase.output_submitted', output: 'verification', content: JSON.stringify(result) },
         result.status === 'pass'
           ? { type: 'phase.succeeded', phaseId, headCommit: result.headCommit }
-          : { type: 'phase.failed', phaseId, reason: 'verification_failed', ...(fp ? { fingerprint: fp } : {}) },
+          : result.failure === 'check_not_started'
+            ? { type: 'phase.failed', phaseId, reason: 'check_not_started', detail: notStartedDetail(result).slice(0, PHASE_DETAIL_MAX) }
+            : { type: 'phase.failed', phaseId, reason: 'verification_failed', ...(fp ? { fingerprint: fp } : {}) },
       ]);
       return;
     }
@@ -918,8 +925,15 @@ export async function runLoop(deps: RunnerDeps, signal: AbortSignal): Promise<vo
     envNames = have;
     greeted = false;
   };
+  // A test of a connector may wait most of a minute for its server, so its answer is not awaited here.
+  const connectors = async () => {
+    await takeConnectorRequests({
+      client, store: deps.secrets, values: { env: deps.env, secrets: deps.secrets, runner: cfg.name }, local: deps.localAgents ?? localAgents(), log,
+    });
+  };
   while (!signal.aborted) {
     await secrets().catch(e => log(`secrets: ${e instanceof Error ? e.message : String(e)}`));
+    await connectors().catch(e => log(`connectors: ${e instanceof Error ? e.message : String(e)}`));
     await hello();
     await cleanup();
     await signIns.poll().catch(e => log(`sign-ins: ${e instanceof Error ? e.message : String(e)}`));

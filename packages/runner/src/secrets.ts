@@ -36,6 +36,19 @@ export async function applyPendingSecrets(d: { client: SecretsClient; store: Sec
   return names;
 }
 
+/**
+ * The code-host tokens saved in Settings, for `setup` and `verify` commands: a private package feed reads its token
+ * from the environment (plan 62). The test logins are not among them; they are the browser check's alone.
+ */
+export async function checkEnv(store: SecretStore): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  for (const name of ['GITHUB_TOKEN', 'AZURE_DEVOPS_EXT_PAT'] as const) {
+    const saved = await store.get(name);
+    if (saved) out[name] = saved;
+  }
+  return out;
+}
+
 /** The runner's environment with the connection secrets saved from Settings laid over it: a saved value wins. */
 export async function withSavedSecrets(env: Record<string, string | undefined>, store: SecretStore): Promise<Record<string, string | undefined>> {
   const out = { ...env };

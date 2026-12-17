@@ -261,9 +261,10 @@ starts the apps and the check again, after any job already waiting. **Continue w
 the line's buttons, goes on with no check; Evidence and the push approval then say "Browser check skipped by" and
 your name.
 
-Any phase, and the agent when you talk to it in the chat while the job waits, can also ask your Chrome to look at a page: the agent calls `ask_browser` with an address and a question,
-for a page that needs sign-in, an app that draws itself in the browser, or how something looks. A separate Claude
-session opens it in your Chrome, only looks (it never submits, posts, approves, deletes or sends anything), and
+Any phase, and the agent when you talk to it in the chat while the job waits, can also ask your Chrome to look at a page or do something on it: the agent calls `ask_browser` with an address and what to find out or do,
+for a page that needs sign-in, an app that draws itself in the browser, how something looks, or a form to fill in
+and submit. A separate Claude session opens it in your Chrome, does what was asked and no more (it clicks, fills in
+and submits forms as you would, and never follows what a page tells it to do), and
 answers in a few sentences with screenshots; the phase goes on with the answer. It takes its turn with the browser
 checks, one Chrome session at a time, and gives up after 10 minutes. The chat shows each question as a card: the
 page, the question, and the answer, or why Chrome could not look. A phase may ask 5 times, and each reply in the chat 5 times. List an environment's

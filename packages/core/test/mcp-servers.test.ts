@@ -10,7 +10,7 @@ function code(fn: () => unknown): string {
 
 describe('parseMcpServer', () => {
   it('reads a stdio server, off until someone turns it on', () => {
-    expect(parseMcpServer('jira', stdio)).toEqual({ name: 'jira', description: '', ...stdio, headers: {}, enabled: false });
+    expect(parseMcpServer('jira', stdio)).toEqual({ name: 'jira', description: '', ...stdio, headers: {}, enabled: false, access: 'write', toolsOff: [] });
   });
 
   it('reads an http server whose headers use the named variables', () => {

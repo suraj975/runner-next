@@ -32,6 +32,9 @@ export function addressFor(typed: string): string | null {
 /** Whether the app stays when its last window closes: in the Dock on macOS, in the tray elsewhere, and not where there is neither. */
 export const staysWithoutWindows = (platform: NodeJS.Platform, hasTray: boolean): boolean => platform === 'darwin' || hasTray;
 
+/** Whether a click on the tray icon opens the window. On macOS a click opens the icon's menu, as menu bar icons do. */
+export const trayClickOpens = (platform: NodeJS.Platform): boolean => platform !== 'darwin';
+
 /**
  * Whether this app asks the system for `runner-next://` links. Run from the repository it is the stock Electron app:
  * on macOS every such copy has one identity and the system opens whichever it likes, and Linux needs an installed

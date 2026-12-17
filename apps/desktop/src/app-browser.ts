@@ -1,4 +1,5 @@
-import { app, BaseWindow, ipcMain, session, WebContentsView } from 'electron';
+import { app, BaseWindow, ipcMain, nativeImage, session, WebContentsView } from 'electron';
+import { logoBitmap, type LogoOptions } from './logo.js';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, renameSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -31,6 +32,7 @@ export function run(home: string): void {
     return;
   }
   app.setName('Runner Next App Browser');
+  const logoImage = (size: number, o: LogoOptions = {}) => nativeImage.createFromBitmap(logoBitmap(size, o), { width: size, height: size });
   const pipe = process.platform === 'win32';
   if (!pipe) {
     app.commandLine.appendSwitch('remote-debugging-port', String(cdpPort));
@@ -78,7 +80,7 @@ export function run(home: string): void {
 
   const ensureWindow = () => {
     if (win) return win;
-    const w = new BaseWindow({ width: 1280, height: 860, title: 'App browser', show: false });
+    const w = new BaseWindow({ width: 1280, height: 860, title: 'App browser', show: false, icon: logoImage(256) });
     const bar = new WebContentsView({ webPreferences: { preload: join(HERE, 'toolbar-preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false } });
     w.contentView.addChildView(bar);
     void bar.webContents.loadFile(join(HERE, '..', 'static', 'toolbar.html'));
@@ -148,6 +150,7 @@ export function run(home: string): void {
   app.on('window-all-closed', () => {});
 
   void app.whenReady().then(async () => {
+    if (process.platform === 'darwin') app.dock?.setIcon(logoImage(512, { inset: 0.1 }));
     if (process.platform === 'win32') {
       process.on('message', message => {
         if (message !== 'quit') return;

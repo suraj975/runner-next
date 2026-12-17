@@ -13,6 +13,8 @@ import { TokenStore } from './auth.js';
 import { EventBus } from './sse.js';
 import { buildServer } from './http.js';
 import { registerRunnerRoutes } from './runner-api.js';
+import { jiraFollowers } from './connectors.js';
+import { McpServerStore } from './mcp-servers.js';
 import { RepoStore } from './repos.js';
 import { RunnerSecrets } from './secrets.js';
 import { createSecretStore, type SecretStore } from '@runner-next/providers/secret-store';
@@ -67,7 +69,10 @@ export async function start(configPath: string, opts: StartOptions = {}): Promis
   const tracker = jira;
   const secrets = new RunnerSecrets(db, clock);
   const app = buildServer({ dispatcher, store, tokens, bus, config, newId: randomUUID, leases, db, tracker, jira, secrets, notifications });
-  registerRunnerRoutes(app, { dispatcher, store, leases, tokens, bus, clock, config, db, tracker, secrets });
+  registerRunnerRoutes(app, {
+    dispatcher, store, leases, tokens, bus, clock, config, db, tracker, secrets,
+    onHello: jiraFollowers({ jira, servers: new McpServerStore(db), secrets, store, clock }).greeted,
+  });
 
   const env = opts.env ?? process.env;
   const alertTargets = config.alerts ? createNotifiers(config.alerts.targets, { env, fetch }) : [];

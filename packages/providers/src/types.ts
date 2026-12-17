@@ -21,9 +21,10 @@ export interface PhaseTool {
  * An MCP server a session may use besides the runner's own tools: a command the agent CLI starts (stdio), or a
  * server it reaches by URL (http). Both providers support both kinds.
  */
+/** `enabledTools`: the only tools of this server the session may call; absent, all of them. */
 export type McpServerSpec =
-  | { name: string; command: string; args: string[]; env?: Record<string, string> }
-  | { name: string; url: string; headers?: Record<string, string> };
+  | { name: string; command: string; args: string[]; env?: Record<string, string>; enabledTools?: string[] }
+  | { name: string; url: string; headers?: Record<string, string>; enabledTools?: string[] };
 
 export type ToolDecision = { allow: true } | { allow: false; reason: string };
 

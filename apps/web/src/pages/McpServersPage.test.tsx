@@ -32,6 +32,7 @@ vi.mock('../lib/api', () => ({
     saveMcpServer: (n: string, b: unknown) => saveMcpServer(n, b),
     deleteMcpServer: (n: string) => deleteMcpServer(n),
     runners: vi.fn(async () => runners),
+    connectors: vi.fn(async () => ({ connectors: [] })),
   },
 }));
 

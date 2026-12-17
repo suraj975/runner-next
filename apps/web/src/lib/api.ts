@@ -2,7 +2,7 @@ import type { Links } from './links';
 import type { LinkRule } from '@runner-next/core';
 
 export interface LinkRuleListing { rules: LinkRule[]; updatedBy: string | null; updatedAt: string | null }
-import type { ActionName, JobConfig, JobEvent, JobState, Lesson, LessonPhase, McpServer, MessageAttachment, ModelInfo, OperatorCommand, ProviderName, RepoProfile, Skill, SkillPhase, Template } from '@runner-next/core';
+import type { ActionName, ConnectorListing, JobConfig, JobEvent, JobState, Lesson, LessonPhase, McpServer, MessageAttachment, ModelInfo, OperatorCommand, ProviderName, RepoProfile, Skill, SkillPhase, Template } from '@runner-next/core';
 import type { AttentionEntry, NotificationSettings, NotificationsView } from './attention';
 
 export interface PhaseRun { id: string; phaseId: string; attemptNo: number; state: string; sessionId: string | null; startedAt: string; endedAt: string | null; endReason: string | null }
@@ -32,6 +32,15 @@ export interface ArtifactMeta { artifactId: string; kind: string; revision: numb
 export interface SkillsView { phases: SkillPhase[]; effective: Skill[]; library: string[]; runners: Array<{ id: string; name: string; lastSeenAt: string | null }> }
 export interface SkillHistory { revision: number; actor: string; createdAt: string; deleted: boolean }
 export type McpServerBody = Omit<McpServer, 'name'>;
+export type ServerTools = NonNullable<McpServer['tools']>;
+export type ConnectorCheck = { ok: true; tools: ServerTools } | { ok: false; error: string };
+/** A server set up in Codex or Claude Code on a runner's machine; never with a value. */
+export interface FoundServer { source: 'codex' | 'claude-code'; name: string; saveAs: string; where: string; secrets: number; importable: boolean; why?: string }
+export interface ImportedServer { source: 'codex' | 'claude-code'; name: string; saveAs: string; saved: boolean; enabled: boolean; tools: number; error: string | null }
+/** A sign-in Settings already holds that a connector can use on one runner: what to show and suggest, never a token. */
+export interface SettingsSignIn { shows: Record<string, string>; suggests: Record<string, string> }
+export interface PreparedConnector { name: string; server: Partial<McpServerBody>; secrets: string[] }
+type ConnectorRequestState<T> = { status: 'pending' } | { status: 'done'; result: T } | { status: 'failed'; code: string; error: string };
 export interface McpServerView extends McpServer {
   revision: number; updatedBy: string; updatedAt: string;
   history: Array<{ revision: number; actor: string; createdAt: string; deleted: boolean; enabled: boolean }>;
@@ -214,6 +223,24 @@ export const api = {
   mcpServers: () => request<McpServersListing>('GET', '/mcp-servers'),
   saveMcpServer: (name: string, body: Partial<McpServerBody>) => request<{ server: McpServerView }>('PUT', `/mcp-servers/${encodeURIComponent(name)}`, body),
   deleteMcpServer: (name: string) => request<{ removed: string }>('DELETE', `/mcp-servers/${encodeURIComponent(name)}`),
+  connectors: () => request<{ connectors: ConnectorListing[] }>('GET', '/connectors'),
+  prepareConnector: (runnerId: string, connector: string, values: Record<string, string>, fromSettings?: true) =>
+    request<PreparedConnector>('POST', `/runners/${encodeURIComponent(runnerId)}/connectors/prepare`, { connector, values, ...(fromSettings ? { fromSettings } : {}) }),
+  connectorSettings: (runnerId: string) => request<{ signIns: Record<string, SettingsSignIn> }>('GET', `/runners/${encodeURIComponent(runnerId)}/connectors/settings`),
+  testConnector: (runnerId: string, server: Partial<McpServerBody> & { name: string }) =>
+    request<{ requestId: string }>('POST', `/runners/${encodeURIComponent(runnerId)}/connectors/test`, { server }),
+  scanConnectors: (runnerId: string) => request<{ requestId: string }>('POST', `/runners/${encodeURIComponent(runnerId)}/connectors/scan`, {}),
+  importConnectors: (runnerId: string, body: { items: Array<{ source: string; name: string }>; access: 'read' | 'write'; phases: string[]; providers: string[] }) =>
+    request<{ requestId: string }>('POST', `/runners/${encodeURIComponent(runnerId)}/connectors/import`, body),
+  /** Waits for a runner's answer to a test, a scan or an import; the control plane gives up after 90 seconds. */
+  connectorResult: async <T,>(requestId: string): Promise<T> => {
+    for (;;) {
+      const state = await request<ConnectorRequestState<T>>('GET', `/connector-requests/${encodeURIComponent(requestId)}`);
+      if (state.status === 'done') return state.result;
+      if (state.status === 'failed') throw new ApiError(504, state.code, state.error);
+      await new Promise(r => setTimeout(r, 700));
+    }
+  },
   lessons: (q: { state?: Lesson['state']; repoId?: string; jobId?: string } = {}) =>
     request<{ lessons: Lesson[] }>('GET', `/lessons${Object.keys(q).length ? `?${new URLSearchParams(q as Record<string, string>)}` : ''}`).then(r => r.lessons),
   keepLesson: (id: string, edit: LessonChange = {}) => request<Lesson>('POST', `/lessons/${encodeURIComponent(id)}/keep`, edit),

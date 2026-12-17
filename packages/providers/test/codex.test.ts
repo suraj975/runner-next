@@ -126,6 +126,13 @@ describe('codexMcpArgs', () => {
       '-c', 'mcp_servers.docs.url="https://docs.example.com/mcp"', '-c', 'mcp_servers.docs.http_headers={"Authorization" = "Bearer x"}',
     ]);
   });
+
+  it('limits a server to the tools it may use with enabled_tools (plan 58)', () => {
+    expect(codexMcpArgs([{ name: 'jira', url: 'https://mcp.example.com/mcp', enabledTools: ['getIssue', 'search'] }])).toEqual([
+      '-c', 'mcp_servers.jira.url="https://mcp.example.com/mcp"', '-c', 'mcp_servers.jira.enabled_tools=["getIssue", "search"]',
+    ]);
+    expect(codexMcpArgs([{ name: 'x', command: 'npx', args: [], enabledTools: [] }]).slice(-2)).toEqual(['-c', 'mcp_servers.x.enabled_tools=[]']);
+  });
 });
 
 describe('parseCodexModel', () => {

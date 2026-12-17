@@ -130,7 +130,7 @@ export function claudeUiCheck(r: TerminalRequest): TerminalSpec {
 
 const BROWSER_QUESTION_TOOLS = ['mcp__runner-next__job_get', 'mcp__runner-next__job_artifact', 'mcp__runner-next__job_answer_browser_question', 'mcp__runner-next__job_browser_question_blocked'];
 
-/** A fresh Claude session in the operator's Chrome or the app browser that looks at one page for a phase and answers through its two tools. */
+/** A fresh Claude session in the operator's Chrome or the app browser that looks at or acts on one page for a phase and answers through its two tools. */
 export function claudeBrowserQuestion(r: TerminalRequest): TerminalSpec {
   if (!r.uiCheck) throw new Error('a Chrome question session needs its MCP config and brief');
   const browser = r.uiCheck.browser ?? 'chrome';
@@ -141,7 +141,7 @@ export function claudeBrowserQuestion(r: TerminalRequest): TerminalSpec {
       ...(browser === 'chrome' ? ['--chrome', '--remote-control', `${r.job.ticketKey} Chrome question`] : ['--remote-control', `${r.job.ticketKey} browser question`]),
       ...browserPermissions(r.uiCheck, BROWSER_QUESTION_TOOLS),
       '--model', r.model,
-      '--append-system-prompt', 'You look at a page in the browser for Runner Next and answer one question about it. You only look; you never change anything. You answer through job_answer_browser_question, or job_browser_question_blocked when you cannot look.',
+      '--append-system-prompt', 'You open a page in the browser for Runner Next and do what one question asks of it: look, or act as a person using the page would. You answer through job_answer_browser_question, or job_browser_question_blocked when you cannot.',
       r.uiCheck.brief,
     ],
     env: win()?.withoutSecrets(r.env) ?? r.env,

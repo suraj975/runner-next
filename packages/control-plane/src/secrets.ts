@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { ENV_NAME, RUNNER_CONNECTION_SECRETS } from '@runner-next/core';
+import { ENV_NAME, RUNNER_CONNECTION_SECRETS, secretNamesOf } from '@runner-next/core';
 import type { Db } from './db.js';
 import type { EventStore } from './store.js';
 import { HttpError } from './auth.js';
@@ -92,7 +92,7 @@ export class RunnerSecrets {
   /** Every variable name an added server uses, with the servers using it. */
   private usage(): Map<string, string[]> {
     const usage = new Map<string, string[]>();
-    for (const s of this.servers.list()) for (const n of s.env) usage.set(n, [...(usage.get(n) ?? []), s.name]);
+    for (const s of this.servers.list()) for (const n of secretNamesOf(s)) usage.set(n, [...(usage.get(n) ?? []), s.name]);
     return usage;
   }
 
@@ -123,6 +123,28 @@ export class RunnerSecrets {
     timer.unref();
     this.held.set(key, { value, revision, until: Date.parse(this.clock()) + SECRET_HOLD_MS, timer });
     return this.view(this.row(runnerId, name)!, this.usage().get(name) ?? []);
+  }
+
+  /** Secrets a runner stored by itself when it brought a server in from Codex or Claude Code (plan 58): names only, already there. */
+  recordStored(runnerId: string, names: string[], actor: string): void {
+    for (const name of names) {
+      this.drop(runnerId, name);
+      this.db.prepare(`
+        INSERT INTO runner_secrets (runner_id, name, state, revision, detail, set_by, set_at) VALUES (?, ?, 'set', ?, NULL, ?, ?)
+        ON CONFLICT (runner_id, name) DO UPDATE SET state = 'set', revision = excluded.revision, detail = NULL, set_by = excluded.set_by, set_at = excluded.set_at
+      `).run(runnerId, name, this.nextRevision(), actor, this.clock());
+    }
+  }
+
+  /** The same secret handed over again, still its first setter's. */
+  refresh(runnerId: string, name: string, value: string): void {
+    this.put(runnerId, name, value, this.row(runnerId, name)!.set_by);
+  }
+
+  /** Whether this runner was given a secret of this name, delivered or not. */
+  has(runnerId: string, name: string): boolean {
+    const r = this.row(runnerId, name);
+    return r !== undefined && r.state !== 'deleting';
   }
 
   remove(runnerId: string, name: string): void {

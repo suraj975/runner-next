@@ -95,7 +95,7 @@ export function toClaudeOptions(opts: SessionOptions): Options & Record<string, 
       ? { type: 'http' as const, url: m.url, ...(m.headers ? { headers: m.headers } : {}) }
       : { type: 'stdio' as const, command: m.command, args: m.args, ...(m.env ? { env: m.env } : {}) }])) },
     permissionMode: 'dontAsk',
-    ...withRunnerShell(opts, toolLists(opts, [...runnerTools, ...extra.map(m => `mcp__${m.name}`)])),
+    ...withRunnerShell(opts, toolLists(opts, [...runnerTools, ...extra.flatMap(m => m.enabledTools ? m.enabledTools.map(t => `mcp__${m.name}__${t}`) : [`mcp__${m.name}`])])),
     hooks: {
       PreToolUse: [{
         hooks: [async (input: unknown) => {

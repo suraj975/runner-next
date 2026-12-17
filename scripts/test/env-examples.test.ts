@@ -10,6 +10,9 @@ const SECRET_NAME = /(?:['"`]|env\.)([A-Z][A-Z0-9_]*_(?:TOKEN|PAT|PASSWORD|API_K
 const NOT_IN_ENV_FILES: Record<string, string> = {
   GH_TOKEN: 'read only as a fallback for GITHUB_TOKEN, as the gh CLI does',
   RUNNER_NEXT_TOKEN: 'typed on the command line for runner-next-attach',
+  GITHUB_MCP_TOKEN: 'typed on the Connectors page and kept in the runner\'s secret store',
+  SENTRY_MCP_TOKEN: 'typed on the Connectors page and kept in the runner\'s secret store',
+  PERSONAL_ACCESS_TOKEN: 'the name Microsoft\'s Azure DevOps server reads; typed on the Connectors page and kept in the runner\'s secret store',
 };
 
 function sourceFiles(dir: string): string[] {

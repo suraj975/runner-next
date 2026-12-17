@@ -31,7 +31,7 @@ const NAV: Array<{ href: string; label: string; page: Route['page']; icon: React
   { href: '#/repos', label: 'Repos', page: 'repos', icon: icon('M6 3v12M18 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM18 9a9 9 0 0 1-9 9') },
   { href: '#/skills', label: 'Skills', page: 'skills', icon: icon('M12 3l2.5 5.5L20 9l-4 4 1 6-5-3-5 3 1-6-4-4 5.5-.5z') },
   { href: '#/lessons', label: 'Lessons', page: 'lessons', icon: icon('M4 5a2 2 0 0 1 2-2h12v16H6a2 2 0 0 0-2 2zM4 19V5M9 7h6M9 11h6') },
-  { href: '#/mcp-servers', label: 'MCP servers', page: 'mcp', icon: icon('M9 3v4M15 3v4M7 7h10v4a5 5 0 0 1-10 0zM12 16v5') },
+  { href: '#/mcp-servers', label: 'Connectors', page: 'mcp', icon: icon('M9 3v4M15 3v4M7 7h10v4a5 5 0 0 1-10 0zM12 16v5') },
   { href: '#/runners', label: 'Runners', page: 'runners', icon: icon('M4 5h16v10H4zM8 19h8M12 15v4') },
   { href: '#/settings', label: 'Settings', page: 'settings', icon: icon('M4 7h10M18 7h2M4 17h2M10 17h10M16 5v4M8 15v4') },
 ];

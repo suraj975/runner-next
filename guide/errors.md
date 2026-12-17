@@ -82,9 +82,17 @@ in step with the codes in the control plane and core, so a new code needs a line
 | `secret_value_required` | Type a value. |
 | `secret_too_long` | A secret is at most 2,000 bytes. |
 | `secret_not_found` | That runner has no saved secret of that name. |
-| `mcp_server_not_found` | Check the server's name on the MCP servers page. |
+| `mcp_server_not_found` | Check the server's name on the Connectors page. |
+| `unknown_connector` | Pick a connector from the Ready-made list on the Connectors page. |
+| `connector_field_missing` | Fill in the field the message names. |
+| `connector_not_available` | That service takes only a browser sign-in, which Runner Next cannot do yet, or "from Settings" was asked of a service Settings holds no sign-in for. |
+| `settings_sign_in_missing` | The connector was to use the sign-in from Settings, but Settings does not have it for this runner. Save it in Settings, or type the token in the dialog. |
+| `connector_request_not_found` | The test, scan or import is more than ten minutes old, or the control plane restarted. Start it again. |
+| `connector_answer_mismatch` | The runner answered another kind of request than was asked. Update the runner to the control plane's version. |
 | `jira_in_config` | The Jira site is in the control plane config file; change it there. |
 | `jira_not_configured` | Add the Jira site and email, and the API token, in Settings. |
+
+A test, a scan or an import on the Connectors page that fails reads `runner_did_not_answer` (the runner gave no answer in 90 seconds: check that it is running) or `connector_request_failed` (the runner said why; the message is its reason).
 
 ## Allowed domains
 

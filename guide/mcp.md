@@ -74,10 +74,46 @@ the code, drop what only works in a chat session, such as committing or waiting 
 
 ## Servers the agents can reach
 
-The MCP servers page on the web UI (and `mcp_server_list`) shows what Claude and Codex get in a job. Built in, and
-not editable: the Runner Next tools (submit the plan or review, ask the operator) in every phase, and the browser in
-a browser check. Servers added there or with `mcp_server_save` are off until someone turns them on; each change is
-kept as a revision with who made it, shown on the page.
+The Connectors page on the web UI (and `mcp_server_list`) shows what Claude and Codex get in a job and in the chat.
+Built in, and not editable: the Runner Next tools (submit the plan or review, ask the operator) in every phase, and
+the browser in a browser check. Servers added there or with `mcp_server_save` are off until they pass a test or
+someone turns them on; each change is kept as a revision with who made it, shown on the page.
+
+### Connect a service
+
+- **Ready-made.** Jira and Confluence, Azure DevOps, GitHub and Sentry need only what the page asks: the site or
+  organisation and a token. Connect sends the token to the runner (as any secret, see below), has the runner start
+  the server and read its tools, and saves it turned on. A test that fails saves nothing and says why. Figma is
+  listed but cannot be connected: its server takes only a browser sign-in.
+- **With the sign-in Settings already has.** When Settings holds the Jira site and token, or the runner holds the
+  Azure DevOps or GitHub token saved there, the dialog offers "Use the sign-in from Settings", ticked. Jira and
+  GitHub then ask for nothing and Azure DevOps only for the organisation. The connector keeps no token of its own:
+  the runner reads the one from Settings at each session, so replacing it in Settings is enough. A new Jira token
+  is handed to the runner by itself, and removing it in Settings removes it there. Untick for a different account.
+  The token must reach what the connector reads: an Azure DevOps token made for pull requests needs Work Items
+  added to read work items.
+- **Already set up on this machine.** "Look in Codex and Claude Code" lists the servers set up in the operator's own
+  Codex (`codex mcp list`) and Claude Code (`~/.claude.json`) on the runner's machine. Bringing one in copies its
+  settings here and its tokens straight into the runner's secrets: no value goes to the control plane or the page.
+  One signed in through the browser has no token to copy, and one whose token is written into its command line or
+  address is added by hand instead. A secret name the runner already holds with another value is not overwritten.
+  Connectors of the Claude account (those added in the Claude app) cannot be copied.
+- **Your own.** Add server, with the fields below.
+
+Each connected server has:
+
+- **Access.** Read only gives the agent only the tools the server marks as reading (`readOnlyHint`); a tool the
+  server does not mark counts as one that changes something. Read and write gives all of them, and the agent is told
+  to change something only when the operator asked or the ticket's work needs it. A read-only server cannot be turned
+  on before a test has read its tools.
+- **Tools.** The list from its last test, each marked reads or changes, each with a switch. Test reads it again.
+
+The chat at an approval gets the servers ticked for chat; at the plan approval it gets those for analysis and for
+chat. A message sent while a phase runs goes to that phase's session, with that phase's servers.
+
+A test, a scan and an import are asked of one runner and wait for it up to 90 seconds; the runner must be running.
+
+### Fields
 
 - `transport`: `stdio` (`command`, `args`), which the agent CLI starts on the runner outside the agent's sandbox, or
   `http` (`url`, `headers`), reached from the runner's machine. Both work with Claude and Codex.
@@ -88,7 +124,8 @@ kept as a revision with who made it, shown on the page.
   which: `FIGMA_API_KEY (for figma) is not set on runner my-mac`, with a link to the Runners page. Save the secret
   there, then Retry.
 - `phases`: any of `analysis`, `implementation`, `fix` (implementation sent back after verification or review),
-  `review` and `discussion` (the chat at an approval; at the plan approval it uses the `analysis` servers).
+  `review` and `discussion` (the chat at an approval; at the plan approval it gets the `analysis` servers too).
+- `access`: `read` or `write` (the default). `tools` (from a test: `name`, `changes`) and `toolsOff` (names).
 - `providers`: `claude`, `codex`.
 - The names `runner-next`, `runner` and `browser` are taken (`mcp_name_reserved`).
 

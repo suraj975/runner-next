@@ -1,5 +1,6 @@
 import type { Environment, JobId, JobState, KeptLesson, McpServer, MessageAttachment, ModelInfo, PhaseRunId, RepoProfile, Skill } from '@runner-next/core';
 import type { PendingSecret } from './secrets.js';
+import type { ConnectorAnswer, ConnectorRequest } from './connector-requests.js';
 
 export class ControlPlaneError extends Error {
   constructor(public readonly code: string, public readonly status: number, message: string) {
@@ -135,6 +136,15 @@ export class ControlPlaneClient {
 
   async confirmSecret(name: string, body: { outcome: 'stored' | 'deleted' | 'failed'; revision: number; detail?: string }): Promise<void> {
     await this.call('POST', `/runner/secrets/${name}`, body);
+  }
+
+  /** What the Connectors page asked of this runner since the last poll: a test, a scan or an import (plan 58). */
+  async connectorRequests(): Promise<ConnectorRequest[]> {
+    return (await this.call<{ requests: ConnectorRequest[] }>('GET', '/runner/connector-requests')).body.requests;
+  }
+
+  async answerConnectorRequest(id: string, body: { answer: ConnectorAnswer } | { error: string }): Promise<void> {
+    await this.call('POST', `/runner/connector-requests/${id}`, body);
   }
 
   /** Done or cancelled jobs whose worktree this runner should remove now. */

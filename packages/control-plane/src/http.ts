@@ -19,6 +19,7 @@ import { bearerFromProtocols, registerTerminalRoutes, TerminalHub } from './term
 import { registerSkillRoutes, SkillLibrary } from './skills.js';
 import { registerSkillTemplateRoutes, SkillTemplateStore } from './skill-templates.js';
 import { McpServerStore, registerMcpServerRoutes } from './mcp-servers.js';
+import { ConnectorRequests, jiraFollowers, registerConnectorRoutes } from './connectors.js';
 import { registerUiCheckRoutes } from './ui-checks.js';
 import { registerCommentRoutes } from './comments.js';
 import type { TrackerSource } from './jira/tracker.js';
@@ -139,7 +140,6 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   });
 
   app.get('/healthz', { config: { public: true } }, async () => ({ ok: true }));
-  registerConnectionRoutes(app, deps.jira);
 
   // The code is this route's credential, as a bearer token is for every other route.
   app.post('/auth/code', { config: { public: true } }, async req => {
@@ -156,6 +156,10 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   registerSkillTemplateRoutes(app, { templates: skillTemplates, clock: () => new Date().toISOString() });
   const mcpServers = new McpServerStore(deps.db);
   registerMcpServerRoutes(app, { servers: mcpServers, clock: () => new Date().toISOString() });
+  registerConnectionRoutes(app, deps.jira, jiraFollowers({ jira: deps.jira, servers: mcpServers, secrets: deps.secrets, store, clock: () => new Date().toISOString() }));
+  registerConnectorRoutes(app, {
+    requests: new ConnectorRequests(() => new Date().toISOString()), servers: mcpServers, secrets: deps.secrets, store, jira: deps.jira, repos, clock: () => new Date().toISOString(),
+  });
   registerUiCheckRoutes(app, { store, dispatcher, repos, newId, clock: () => new Date().toISOString() });
   registerCommentRoutes(app, { store, clock: () => new Date().toISOString() });
   registerTerminalRoutes(app, { hub: deps.terminals ?? new TerminalHub(store), leases: deps.leases, store });

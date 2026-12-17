@@ -36,6 +36,8 @@ export interface RunnerRouteDeps {
   db: Db;
   tracker: TrackerSource;
   secrets: RunnerSecrets;
+  /** Told when a runner says hello (plan 61). */
+  onHello?: (runnerId: string) => Promise<void>;
 }
 
 const runner = { config: { role: 'runner' as const } };
@@ -127,6 +129,7 @@ export function registerRunnerRoutes(app: FastifyInstance, deps: RunnerRouteDeps
   app.post('/runner/hello', runner, async (req) => {
     const body = Hello.parse(req.body);
     store.upsertRunner(req.actor.id, body as Parameters<typeof store.upsertRunner>[1], clock());
+    await deps.onHello?.(req.actor.id);
     return { runnerId: req.actor.id };
   });
 

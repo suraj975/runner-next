@@ -183,6 +183,17 @@ describe('changedCheck', () => {
     expect(r.output).toContain('Maximum call stack size exceeded');
   });
 
+  it('exits 127 with "could not start:" when a command cannot start, in every mode', async () => {
+    const { dir, base } = monorepo();
+    changeAdmin(dir);
+    const runner: CommandRunner = () => Promise.reject(new Error('spawn /bin/sh ENOENT'));
+    for (const mode of ['lint', 'types', 'test'] as const) {
+      const r = await changedCheck({ mode, cwd: dir, base, runner, extensions: ['.ts', '.tsx'] });
+      expect(r.exitCode, mode).toBe(127);
+      expect(r.output, mode).toMatch(/^could not start: spawn \/bin\/sh ENOENT/m);
+    }
+  });
+
   it('types fails on a global tsc error such as a bad config', async () => {
     const { dir, base } = monorepo();
     changeAdmin(dir);

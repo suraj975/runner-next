@@ -15,6 +15,7 @@ export * from './models.js';
 export * from './skill-guard.js';
 export * from './attachments.js';
 export * from './mcp-servers.js';
+export * from './connectors.js';
 export * from './comments.js';
 export * from './attention.js';
 export * from './connections.js';

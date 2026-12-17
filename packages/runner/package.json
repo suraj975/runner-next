@@ -16,6 +16,7 @@
     "runner-next-changed": "./dist/changed-check.js"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.29.0",
     "@playwright/mcp": "0.0.85",
     "@runner-next/core": "*",
     "@runner-next/providers": "*",

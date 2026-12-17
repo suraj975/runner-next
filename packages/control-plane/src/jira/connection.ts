@@ -36,6 +36,11 @@ export class JiraConnection implements TrackerSource {
     return env ? { value: env, from: 'environment' } : null;
   }
 
+  /** The whole sign-in, for a connector that uses it (plan 61). The token leaves only for a runner's secret store. */
+  async signIn(): Promise<{ site: { baseUrl: string; email: string } | null; token: string | null }> {
+    return { site: this.site(), token: (await this.token())?.value ?? null };
+  }
+
   /** The Jira site's address, for links to tickets. */
   baseUrl(): string | null {
     return this.site()?.baseUrl.replace(/\/$/, '') ?? null;
@@ -90,19 +95,28 @@ export class JiraConnection implements TrackerSource {
   }
 }
 
-export function registerConnectionRoutes(app: FastifyInstance, jira: JiraConnection): void {
+/** Told of each change to the Jira sign-in, so what was made from it can follow (plan 61). */
+export interface JiraFollowers {
+  changed(what: 'site' | 'token', actor: string): Promise<void>;
+  /** A runner started: a token set in the control plane's env file has no moment of change, so it is handed over again. */
+  greeted(runnerId: string): Promise<void>;
+}
+
+export function registerConnectionRoutes(app: FastifyInstance, jira: JiraConnection, followers?: JiraFollowers): void {
   app.get('/connections/jira', async () => jira.view());
   app.put('/connections/jira/site', async req => {
     const site = z.object({ baseUrl: z.string().url().startsWith('https://'), email: z.string().email() }).strict().parse(req.body);
     jira.saveSite(site, req.actor.id);
+    await followers?.changed('site', req.actor.id);
     return jira.view();
   });
   app.delete('/connections/jira/site', async () => { jira.removeSite(); return jira.view(); });
   app.put('/connections/jira/token', async req => {
     const { value } = z.object({ value: z.string().min(1).max(2000) }).strict().parse(req.body);
     await jira.saveToken(value);
+    await followers?.changed('token', req.actor.id);
     return jira.view();
   });
-  app.delete('/connections/jira/token', async () => { await jira.removeToken(); return jira.view(); });
+  app.delete('/connections/jira/token', async req => { await jira.removeToken(); await followers?.changed('token', req.actor.id); return jira.view(); });
   app.post('/connections/jira/test', async () => jira.test());
 }

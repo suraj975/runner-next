@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { promisify } from 'node:util';
 import type { RepoProfile } from '@runner-next/core';
-import type { run as runFn } from './exec.js';
+import { couldNotStart, type run as runFn } from './exec.js';
 import { dependenciesOutsideWorktree } from './dependency-dirs.js';
 import { win } from './windows/load.js';
 import { changedFiles, commitAll, headSha, porcelainStatus, restoreTracked } from './git.js';
@@ -168,6 +168,27 @@ export async function dependencyFilesHash(worktree: string, commit: string, setu
   return createHash('sha256').update(lines.join('\n')).update('\0').update(JSON.stringify(setup)).digest('hex');
 }
 
+/**
+ * Whether a failed check never got to run its command: the machine is missing a program or shell, so another fix round
+ * of the code cannot help and the job stops for the operator instead. Only exit 127 counts, the shell's code for a
+ * program it cannot find, which the runner and its check helpers also use for a shell they cannot start: a test that
+ * fails while printing a spawn error, or a script the agent left unexecutable (126), is the code's to fix.
+ */
+export function checkDidNotStart(check: Pick<VerificationCheck, 'exitCode' | 'timedOut'>): boolean {
+  return check.exitCode === 127 && !check.timedOut;
+}
+
+/** The operator's line for a check that could not start: which check, and the line that says what is missing. */
+export function notStartedDetail(result: Pick<VerificationResult, 'checks'>): string {
+  const check = result.checks.find(c => checkDidNotStart(c)) ?? result.checks.at(-1);
+  if (!check) return 'A check could not start on this runner.';
+  const lines = check.outputTail.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  const why = lines.find(l => /could not start: |command not found|not recognized|No such file or directory/i.test(l)) ?? lines.at(-1) ?? `exit code ${check.exitCode}`;
+  return `The ${check.name} check could not start on this runner, so no fix round was started. Fix the runner machine, then press Retry. (${why})`;
+}
+
+const failureOf = (check: VerificationCheck) => checkDidNotStart(check) ? 'check_not_started' : 'check_failed';
+
 export function fingerprint(result: VerificationResult): string | null {
   if (result.status === 'pass') return null;
   const failed = result.checks.find(c => c.exitCode !== 0 || c.timedOut) ?? result.checks.at(-1);
@@ -180,6 +201,8 @@ export async function runVerification(deps: { run: typeof runFn; onStep?: (step:
   worktree: string; jobDir: string; baseCommit: string; profile: RepoProfile; ticketKey: string;
   /** The dependency files' hash when setup last succeeded for this job; null before the first. */
   lastSetup: string | null;
+  /** Laid over the runner's environment for every command: the code-host tokens saved in Settings (plan 62). */
+  env?: Record<string, string>;
 }): Promise<{ result: VerificationResult; setupRan: boolean; setupHash: string }> {
   const changed = await changedFiles(a.worktree, a.baseCommit);
   const trusted = await trustedInputs(a.worktree, a.baseCommit, changed, a.profile.trustedPaths);
@@ -202,7 +225,7 @@ export async function runVerification(deps: { run: typeof runFn; onStep?: (step:
   const exec = async (name: string, command: string, timeoutMs: number) => {
     const id = randomUUID();
     await deps.onStep?.({ at: 'start', id, name, command });
-    const r = await deps.run(command, { cwd: a.worktree, env: { RUNNER_BASE_COMMIT: a.baseCommit }, timeoutMs, maxOutputBytes: OUTPUT_CAP });
+    const r = await deps.run(command, { cwd: a.worktree, env: { ...a.env, RUNNER_BASE_COMMIT: a.baseCommit }, timeoutMs, maxOutputBytes: OUTPUT_CAP }).catch(couldNotStart);
     const check = { name, exitCode: r.exitCode, durationMs: r.durationMs, timedOut: r.timedOut, outputTail: tail(r.stdout, r.stderr) };
     checks.push(check);
     const ok = r.exitCode === 0 && !r.timedOut;
@@ -217,7 +240,7 @@ export async function runVerification(deps: { run: typeof runFn; onStep?: (step:
   if (a.lastSetup !== setupHash && a.profile.setup.length > 0) {
     setupRan = true;
     for (const command of a.profile.setup) {
-      if (!await exec('setup', command, SETUP_TIMEOUT)) return { result: { status: 'fail', headCommit: sha, changedFiles: changed, trustedInputs: trusted, checks, failure: 'check_failed' }, setupRan, setupHash };
+      if (!await exec('setup', command, SETUP_TIMEOUT)) return { result: { status: 'fail', headCommit: sha, changedFiles: changed, trustedInputs: trusted, checks, failure: failureOf(checks.at(-1)!) }, setupRan, setupHash };
     }
     const touched = await restoreTracked(a.worktree);
     if (touched.length > 0) {
@@ -227,7 +250,7 @@ export async function runVerification(deps: { run: typeof runFn; onStep?: (step:
 
   for (const v of a.profile.verify) {
     if (!await exec(v.name, v.command, VERIFY_TIMEOUT)) {
-      return { result: { status: 'fail', headCommit: sha, changedFiles: changed, trustedInputs: trusted, checks, failure: 'check_failed' }, setupRan, setupHash };
+      return { result: { status: 'fail', headCommit: sha, changedFiles: changed, trustedInputs: trusted, checks, failure: failureOf(checks.at(-1)!) }, setupRan, setupHash };
     }
   }
   const leftover = (await porcelainStatus(a.worktree)).trim();

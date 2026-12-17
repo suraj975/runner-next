@@ -82,6 +82,10 @@ offers **Start Runner Next** and starts it with the Node 22 it finds (the one th
 then the usual install folders; of those, the one the installed modules were built for); quitting the app leaves
 it running.
 
+Its icon is two white arrows on a blue tile. Closing the window does not quit the app: on macOS it stays in the Dock
+and the menu bar, on Windows and Linux in the tray by the clock, where Windows may keep it under the `^` arrow. Click
+the icon to bring the window back, or run `npm run desktop` again; **Quit** is in the icon's menu.
+
 The app has a second window, the **App browser**: a browser with tabs and its own sign-ins, kept in
 `~/.runner-next/desktop/app-browser`. While the app is open, a check "In my Chrome" and an agent's question about a
 page run in a tab there, not in your Chrome, so they need no Chrome extension and no Claude sign-in in Chrome. Sign

@@ -3,6 +3,11 @@ import { win } from './windows/load.js';
 
 export interface ExecResult { exitCode: number; stdout: string; stderr: string; durationMs: number; timedOut: boolean }
 
+/** A command whose shell could not start, as a result: exit 127, the shell's own code for a program it cannot find. */
+export function couldNotStart(e: unknown): ExecResult {
+  return { exitCode: 127, stdout: '', stderr: `could not start: ${e instanceof Error ? e.message : String(e)}`, durationMs: 0, timedOut: false };
+}
+
 export interface RunOptions { cwd: string; env?: Record<string, string>; timeoutMs: number; maxOutputBytes: number }
 
 class TailBuffer {
