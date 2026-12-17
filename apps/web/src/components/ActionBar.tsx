@@ -5,15 +5,15 @@ import type { ProofItem } from '../lib/proof';
 import { Button, Chevron, Field, Select, inputClass } from './ui';
 import { Popover, PopoverContent, PopoverTrigger } from './shadcn/popover';
 
-const GATE_LABEL: Record<string, string> = { plan: 'Approve plan', push_gate: 'Approve push' };
-const GATE_ASK: Record<string, string> = { plan: 'Plan ready · waiting for your approval', push_gate: 'Ready to push · waiting for you' };
-const GATE_HINT: Record<string, string> = {
+export const GATE_LABEL: Record<string, string> = { plan: 'Approve plan', push_gate: 'Approve push' };
+export const GATE_ASK: Record<string, string> = { plan: 'Plan ready · waiting for your approval', push_gate: 'Ready to push · waiting for you' };
+export const GATE_HINT: Record<string, string> = {
   plan: 'Want changes? Tell the agent in the chat below; it revises the plan and you approve the new revision.',
   push_gate: 'Want changes? Use Send back to fix in the chat below.',
 };
 
 /** Rejecting stops the job, so it sits behind a menu and a confirm; changes are asked for in the chat instead. */
-function RejectMenu({ onReject }: { onReject: () => void }) {
+export function RejectMenu({ onReject }: { onReject: () => void }) {
   const [open, setOpen] = useState(false);
   const [confirming, setConfirming] = useState(false);
   return (
@@ -39,7 +39,7 @@ function RejectMenu({ onReject }: { onReject: () => void }) {
 }
 
 /** At the plan approval: one more Jira ticket, read in full; the agent revises the plan to cover it (plan 64). */
-function AddTicketMenu({ onAdd }: { onAdd: (key: string) => Promise<void> }) {
+export function AddTicketMenu({ onAdd }: { onAdd: (key: string) => Promise<void> }) {
   const [open, setOpen] = useState(false);
   const [key, setKey] = useState('');
   const [busy, setBusy] = useState(false);

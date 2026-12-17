@@ -86,7 +86,7 @@ const menuItem = 'block w-full rounded-md px-2 py-1.5 text-left text-[13px] text
  * check in the operator's Chrome, and Stop. What cannot be done now is absent, never disabled; `canStart`, `canStop`
  * and `canCheck` come from the server's allowedActions.
  */
-export function AppsBar({ environment, environments = [], previews, changedFiles, canStart, canStop, canCheck, check, jobs = [], send, onStopAndRetry, onSwitchEnvironment, onRunAndCheck, extra }: {
+export function AppsBar({ environment, environments = [], previews, changedFiles, canStart, canStop, canCheck, check, jobs = [], send, onStopAndRetry, onSwitchEnvironment, onRunAndCheck, extra, bare = false }: {
   environment: Environment;
   /** Every environment of the repo by name; with `onSwitchEnvironment`, the menu offers the others. */
   environments?: string[];
@@ -102,6 +102,8 @@ export function AppsBar({ environment, environments = [], previews, changedFiles
   onRunAndCheck?: () => void;
   /** One more control beside the bar's buttons, such as Continue without a browser check. */
   extra?: ReactNode;
+  /** Inside another box, such as the message box: no border of its own. */
+  bare?: boolean;
 }) {
   const [added, setAdded] = useState<string[]>([]);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -200,7 +202,7 @@ export function AppsBar({ environment, environments = [], previews, changedFiles
   const several = (check.waitingFor?.length ?? 0) > 1;
   return (
     <section aria-label="Apps" className="min-w-0 basis-full space-y-1.5">
-      <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-2 rounded-lg border border-ink-200 bg-white px-3 py-2">
+      <div className={`flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-2 ${bare ? '' : 'rounded-lg border border-ink-200 bg-white px-3 py-2'}`}>
         <span className="shrink-0 text-[13px] font-medium text-ink-700">{readyNow.length > 0 ? 'Running on' : 'Try it on'} {environment.name}</span>
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 max-sm:basis-full">
           <ul aria-label="Apps of this job" className="flex min-w-0 flex-wrap items-center gap-1.5">{shown.map(chip)}</ul>

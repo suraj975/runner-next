@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { MESSAGE_ATTACHMENT_LIMITS } from '@runner-next/core';
 import { Tooltip, TooltipContent, TooltipTrigger } from './shadcn/tooltip';
+import { Popover, PopoverContent, PopoverTrigger } from './shadcn/popover';
 import { AttachButton, AttachmentChips, useAttachments } from './Attachments';
 import { HeardSoFar, MicButton } from './MicButton';
 import { useDictation } from '../lib/speech';
@@ -19,11 +20,14 @@ type Sender = (body: string, attachmentIds?: string[]) => Promise<void>;
  * uploaded first, then the command names them; when anything fails the text and the files stay.
  * The mic types speech in at the cursor; sending stops it.
  */
-export function Composer({ canSend, onSend, onSendBackToFix, onContinue, answersOnly = false, upload, fixed, status, pills, modelPill }: {
+export function Composer({ canSend, onSend, onSendBackToFix, onContinue, answersOnly = false, upload, fixed, pills, modelPill, strip, apps }: {
   canSend: boolean; onSend: Sender; onSendBackToFix?: Sender; onContinue?: Sender; answersOnly?: boolean;
-  /** Text to put in the box, such as an offered fix to edit first; a new `n` puts it in again. */
   upload?: (file: File) => Promise<string>;
-  fixed: boolean; status: string; pills: string[]; modelPill?: ReactNode;
+  fixed: boolean; pills: string[]; modelPill?: ReactNode;
+  /** What the job needs now, on the box's top edge (plan 65). */
+  strip?: ReactNode;
+  /** The job's apps, a row above the text. */
+  apps?: ReactNode;
 }) {
   const [body, setBody] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
@@ -121,16 +125,20 @@ export function Composer({ canSend, onSend, onSendBackToFix, onContinue, answers
   return (
     <form className="px-6 pt-1 pb-4" onSubmit={e => { e.preventDefault(); void submit(); }}>
       <div {...drop} className={`mx-auto max-w-[800px] rounded-xl border bg-white shadow-[0_1px_3px_rgb(0_0_0/0.05)] focus-within:border-brand ${dragging ? 'border-brand' : 'border-ink-300'}`}>
-        {status && <p className="border-b border-ink-200 px-3 py-1.5 text-xs text-ink-500">{status}{answersOnly ? '' : ' · messages reach the agent at its next step'}</p>}
+        {strip}
+        {apps && <div className="border-b border-ink-200 px-3 py-1.5">{apps}</div>}
         <div className="px-3 pt-2.5">{input}{heard}</div>
         {(chips || notes) && <div className="space-y-1.5 px-3 pb-1.5">{chips}{notes}</div>}
-        {hint && <div className="px-3 pb-1">{hint}</div>}
         <div className="flex flex-wrap items-center gap-1.5 px-2.5 pb-2.5">
           {attach}
           {mic}
           {modelPill}
           {pills.map(p => <span key={p} className="rounded-full border border-ink-300 bg-ink-100 px-2 text-xs leading-5 text-ink-600">{p}</span>)}
           <span className="ml-auto pr-1 text-xs text-ink-500">⏎ {askMode ? 'ask' : 'send'} · ⇧⏎ new line</span>
+          <Popover>
+            <PopoverTrigger aria-label="How sending works" className="flex size-6 items-center justify-center rounded-full text-xs text-ink-500 outline-none hover:bg-ink-100 hover:text-ink-900 focus-visible:ring-2 focus-visible:ring-brand">ⓘ</PopoverTrigger>
+            <PopoverContent align="end" className="w-80 p-3">{hint || <p className="text-xs leading-5 text-ink-500">Send: the agent reads your message at its next step. Shift+Enter starts a new line; screenshots and text files can be pasted or dropped on the box.</p>}</PopoverContent>
+          </Popover>
           {send}
           {fix}
         </div>

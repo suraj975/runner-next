@@ -23,11 +23,20 @@ function SidebarIcon() {
 const iconButton = 'flex size-8 items-center justify-center rounded-md text-ink-500 hover:bg-ink-100 hover:text-ink-900';
 
 /** The job page's job list; it folds to a thin strip with the counts that matter so the other columns get the width. */
-export function JobSidebar({ jobs, cards, currentId }: { jobs: JobState[]; cards: Record<string, JobCard>; currentId?: string }) {
-  const [hidden, setHidden] = useState(loadHidden);
+export function JobSidebar({ jobs, cards, currentId, folded = false, onUnfold }: {
+  jobs: JobState[]; cards: Record<string, JobCard>; currentId?: string;
+  /** Focus mode folds the list whatever it was; showing it again leaves Focus (`onUnfold`). */
+  folded?: boolean; onUnfold?: () => void;
+}) {
+  const [hiddenByChoice, setHidden] = useState(loadHidden);
   const [query, setQuery] = useState('');
   const matches = searchJobs(jobs, cards, query);
-  const set = (v: boolean) => { setHidden(v); saveHidden(v); };
+  const hidden = hiddenByChoice || folded;
+  const set = (v: boolean) => {
+    if (!v && folded) onUnfold?.();
+    setHidden(v);
+    saveHidden(v);
+  };
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

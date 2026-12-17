@@ -6,7 +6,7 @@ import { FakeRecognition, installFakeSpeech } from '../lib/fake-speech';
 
 afterEach(cleanup);
 
-const props = { canSend: true, fixed: false, status: '', pills: [] };
+const props = { canSend: true, fixed: false, pills: [] };
 
 describe('Composer', () => {
   it('while a phase runs there is one Send button and no Send back to fix', () => {
@@ -58,13 +58,15 @@ describe('Composer', () => {
     fireEvent.click(button);
     await waitFor(() => expect(onContinue).toHaveBeenCalledWith('Rename the button to Save'));
     await waitFor(() => expect(box.value).toBe(''));
-    expect(screen.getByText(/Send changes to Fix: your text is the brief for a new round on the same branch and pull request/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'How sending works' }));
+    expect(await screen.findByText(/Send changes to Fix: your text is the brief for a new round on the same branch and pull request/)).toBeTruthy();
   });
 
   it('on a finished job the box is in Answers only mode: Ask and Enter ask, and nothing else is offered', async () => {
     const onSend = vi.fn(async () => {});
-    render(<Composer {...props} onSend={onSend} answersOnly status="Done" />);
-    expect(screen.getByText(/Answers only/)).toBeTruthy();
+    render(<Composer {...props} onSend={onSend} answersOnly />);
+    fireEvent.click(screen.getByRole('button', { name: 'How sending works' }));
+    expect(await screen.findByText(/Answers only/)).toBeTruthy();
     expect(screen.getByText(/the agent answers from the job's record; nothing can be changed/)).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Send' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Send changes to Fix' })).toBeNull();

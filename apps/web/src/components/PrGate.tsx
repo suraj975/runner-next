@@ -31,7 +31,7 @@ function Listed({ title, items, tone }: { title: string; items: string[]; tone: 
 }
 
 /** What ending the job removes and keeps, before the operator marks it complete or cancels it. */
-function EndJobDialog({ kind, job, onConfirm, onClose }: { kind: 'complete' | 'cancel'; job: PrJob; onConfirm: () => Promise<void> | void; onClose: () => void }) {
+export function EndJobDialog({ kind, job, onConfirm, onClose }: { kind: 'complete' | 'cancel'; job: PrJob; onConfirm: () => Promise<void> | void; onClose: () => void }) {
   const [busy, setBusy] = useState(false);
   const pr = hasPullRequest(job);
   const state = job.prState ?? 'open';

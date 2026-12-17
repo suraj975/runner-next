@@ -14,7 +14,8 @@ import { streamJob } from '../lib/sse';
 import { TITLES } from '../lib/board';
 import { useMedia } from '../lib/media';
 import { ActionBar, ProofLine } from '../components/ActionBar';
-import { branchHref, LinksContext, ticketHref, type Links } from '../lib/links';
+import { DecisionStrip, JobTitleLine, StepRail, TicketKey } from '../components/JobBar';
+import { LinksContext, type Links } from '../lib/links';
 import { replace } from '../lib/router';
 import { type FixOffer, ActivityStream, browserChecks, DownloadTimeline, operatorMessages, Timeline } from '../components/Activity';
 import { PlanView } from '../components/PlanView';
@@ -29,12 +30,10 @@ import { EndedBanner, PrGateBanner, hasPullRequest } from '../components/PrGate'
 import { PrComments } from '../components/PrComments';
 import { EDITORS, editorLink, loadEditor, saveEditor, type Editor } from '../lib/editor';
 import { SkillsUsed } from '../components/SkillsUsed';
-import { Button, Chevron, ErrorText, Section, StatusBadge, Switch, inputClass } from '../components/ui';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from '../components/shadcn/dropdown-menu';
+import { Button, Chevron, ErrorText, Section, Switch, inputClass } from '../components/ui';
 import { Sheet as ShSheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '../components/shadcn/sheet';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/shadcn/tabs';
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '../components/shadcn/resizable';
-import { Tooltip, TooltipContent, TooltipTrigger } from '../components/shadcn/tooltip';
 import { cn } from '../lib/utils';
 import { ModelPicker } from '../components/ModelPicker';
 import { QuestionPicker } from '../components/QuestionPicker';
@@ -74,6 +73,8 @@ export function JobPage({ id, file }: { id: string; file?: string }) {
   const [connected, setConnected] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [editor, setEditor] = useState<Editor>(loadEditor);
+  const [focus, setFocus] = useState(loadFocus);
+  const focusOn = (on: boolean) => { setFocus(on); saveFocus(on); };
   const wide = useMedia('(min-width: 1024px)');
   const xl = useMedia('(min-width: 1280px)');
   const [tab, setTab] = useState<Tab | null>(null);
@@ -269,13 +270,14 @@ export function JobPage({ id, file }: { id: string; file?: string }) {
   // The environment leaves the browser check to the operator: the apps bar sits under that heading, with the skip beside it.
   const operatorCheck = awaitsOperatorCheck(job);
   const skip = operatorCheck && can('skipUiCheck') ? <Button onClick={() => void send({ type: 'skipUiCheck' })}>Continue without a browser check</Button> : null;
-  const apps = environment && (Object.keys(job.previews).length > 0 || can('previewStart'))
-    ? <AppsBar environment={environment} environments={repoEnvs.environments.map(e => e.name)} previews={job.previews} changedFiles={changes?.set.files.map(f => f.path) ?? []}
+  const appsBar = (bare: boolean) => environment && (Object.keys(job.previews).length > 0 || can('previewStart'))
+    ? <AppsBar bare={bare} environment={environment} environments={repoEnvs.environments.map(e => e.name)} previews={job.previews} changedFiles={changes?.set.files.map(f => f.path) ?? []}
         canStart={can('previewStart')} canStop={can('previewStop')} canCheck={can('attach')} check={checkWhenUp} jobs={jobs} send={send}
         onStopAndRetry={(holder, app) => void stopHolderAnd(holder, { type: 'previewStart', app })}
         {...(switchEnvironment ? { onSwitchEnvironment: switchEnvironment } : {})}
         {...(operatorCheck ? { onRunAndCheck: () => { void send({ type: 'attach', purpose: 'ui_check' }); } } : {})} extra={skip} />
     : null;
+  const apps = appsBar(false);
   const preview = operatorCheck ? null : apps;
   // Retry would only ask the runner again, and an operator environment answers the same; it stays for a job switched to an automatic one.
   const barActions = operatorCheck && environment?.browserCheck === 'operator' ? allowedActions.filter(a => a !== 'retry') : allowedActions;
@@ -371,9 +373,10 @@ export function JobPage({ id, file }: { id: string; file?: string }) {
     fix: can('sendBackToFix') ? change => commandOrThrow({ type: 'sendBackToFix', body: change }) : null,
     plan: can('updatePlan') ? (change, then) => commandOrThrow({ type: 'updatePlan', body: change, then }) : null,
   };
-  const composer = (fixed: boolean) => (
+  const composer = (fixed: boolean, strip?: ReactNode) => (
     <Composer canSend={can('message')} onSend={(body, attachmentIds) => commandOrThrow({ type: 'message', body, ...(attachmentIds ? { attachmentIds } : {}) })}
-      fixed={fixed} status={status} modelPill={modelPill} upload={uploadForChat} answersOnly={ended}
+      fixed={fixed} modelPill={modelPill} upload={uploadForChat} answersOnly={ended}
+      {...(strip ? { strip, apps: operatorCheck ? null : appsBar(true) } : {})}
       onSendBackToFix={can('sendBackToFix') ? (body, attachmentIds) => commandOrThrow({ type: 'sendBackToFix', body, ...(attachmentIds ? { attachmentIds } : {}) }) : undefined}
       onContinue={can('continueJob') ? (body, attachmentIds) => commandOrThrow({ type: 'continueJob', body, ...(attachmentIds ? { attachmentIds } : {}) }) : undefined}
       pills={[...(modelPill ? [] : [job.config.model]), job.config.autoApprovePlan && job.config.autoPush ? 'Autopilot on' : 'Autopilot off']} />
@@ -460,39 +463,46 @@ export function JobPage({ id, file }: { id: string; file?: string }) {
 
   const links: Links | null = view.links ? { ...view.links, branch: job.branch, jobId: id, files: changes?.set.files.filter(f => f.status !== 'deleted').map(f => f.path) ?? [] } : null;
   if (wide) {
+    const strip = (
+      <DecisionStrip job={job} allowed={barActions} gateSubject={view.gateSubject} summary={summary} send={send} addTicket={addTicket} workingCopy={view.workingCopy}
+        status={status && work?.tool ? `${status} · ${work.tool}` : status} />
+    );
+    const chat = (
+      <main className="flex h-full min-w-0 flex-col">
+        <div className="border-b border-ink-200 bg-white">
+          <div className="px-6 py-1.5"><div className="mx-auto max-w-[800px]">
+            <JobTitleLine job={job} title={title} links={links} connected={connected} diff={card.diff} worktree={view.worktree} worktreeRemovedAt={view.worktreeRemovedAt}
+              editor={editor} onEditor={v => { setEditor(v); saveEditor(v); }} allowed={barActions} phases={phases} send={send} focus={focus} onFocus={focusOn} />
+          </div></div>
+          <StepRail job={job} />
+        </div>
+        <div className="mx-auto box-content max-w-[800px] space-y-3 px-6 pt-3 empty:hidden">{attention}</div>
+        <ActivityStream items={activity} messages={messages} checks={checks} questions={job.browserQuestions} phaseLabel={phaseLabel} stoppedBy={stoppedBy} work={work} fixOffer={fixOffer} className="min-h-0 flex-1 px-6" />
+        {composer(false, strip)}
+      </main>
+    );
     return (
       <LinksContext.Provider value={links}>
       <div className="flex h-[calc(100dvh-3.5rem)]">
         {xl && (
-          <JobSidebar jobs={jobs} cards={cards} currentId={job.id} />
+          <JobSidebar jobs={jobs} cards={cards} currentId={job.id} folded={focus} onUnfold={() => focusOn(false)} />
         )}
-        <ResizablePanelGroup id="job-workspace" orientation="horizontal" className="min-w-0 flex-1" defaultLayout={loadLayout()} onLayoutChanged={saveLayout}>
-          <ResizablePanel id="main" minSize="35">
-            <main className="flex h-full min-w-0 flex-col">
-              <div className="border-b border-ink-200 bg-white px-6 py-4">
-                <div className="mx-auto max-w-[800px] space-y-3">
-                  <JobHeader view={view} title={title} card={card} connected={connected} editor={editor} onEditor={v => { setEditor(v); saveEditor(v); }} />
-                  {outcome}
-                  <ActionBar allowed={barActions} gate={job.gate} gateSubject={view.gateSubject} phases={phases} send={send} addTicket={addTicket} summary={summary} replying={job.replying}>{preview}</ActionBar>
-                  {attention}
+        {focus ? <div className="min-w-0 flex-1">{chat}</div> : (
+          <ResizablePanelGroup id="job-workspace" orientation="horizontal" className="min-w-0 flex-1" defaultLayout={loadLayout()} onLayoutChanged={saveLayout}>
+            <ResizablePanel id="main" minSize="35">{chat}</ResizablePanel>
+            <ResizableHandle withHandle aria-label="Resize the side panel" className="bg-ink-200 hover:bg-brand data-[separator=active]:bg-brand" />
+            <ResizablePanel id="side" defaultSize="36" minSize={360} maxSize="60">
+              <Tabs value={current} onValueChange={v => setTab(v as Tab)} className="flex h-full flex-col gap-0 bg-white">
+                <SideTabs tabs={sideTabs} />
+                <div className="min-h-0 flex-1 overflow-y-auto">
+                  {(Object.keys(panels) as Array<Exclude<Tab, 'activity'>>).map(k => (
+                    <TabsContent key={k} value={k} forceMount className="px-5 py-4 data-[state=inactive]:hidden">{panels[k]}</TabsContent>
+                  ))}
                 </div>
-              </div>
-              <ActivityStream items={activity} messages={messages} checks={checks} questions={job.browserQuestions} phaseLabel={phaseLabel} stoppedBy={stoppedBy} work={work} fixOffer={fixOffer} className="min-h-0 flex-1 px-6" />
-              {composer(false)}
-            </main>
-          </ResizablePanel>
-          <ResizableHandle withHandle aria-label="Resize the side panel" className="bg-ink-200 hover:bg-brand data-[separator=active]:bg-brand" />
-          <ResizablePanel id="side" defaultSize="36" minSize={360} maxSize="60">
-            <Tabs value={current} onValueChange={v => setTab(v as Tab)} className="flex h-full flex-col gap-0 bg-white">
-              <SideTabs tabs={sideTabs} />
-              <div className="min-h-0 flex-1 overflow-y-auto">
-                {(Object.keys(panels) as Array<Exclude<Tab, 'activity'>>).map(k => (
-                  <TabsContent key={k} value={k} forceMount className="px-5 py-4 data-[state=inactive]:hidden">{panels[k]}</TabsContent>
-                ))}
-              </div>
-            </Tabs>
-          </ResizablePanel>
-        </ResizablePanelGroup>
+              </Tabs>
+            </ResizablePanel>
+          </ResizablePanelGroup>
+        )}
       </div>
       </LinksContext.Provider>
     );
@@ -639,6 +649,9 @@ function Sheet({ title, onClose, children }: { title: string; onClose: () => voi
 }
 
 const LAYOUT_KEY = 'runner-next.job-layout';
+const FOCUS_KEY = 'runner-next.job-focus';
+const loadFocus = () => { try { return localStorage.getItem(FOCUS_KEY) === '1'; } catch { return false; } };
+const saveFocus = (on: boolean) => { try { localStorage.setItem(FOCUS_KEY, on ? '1' : '0'); } catch { /* storage blocked: Focus lasts this visit */ } };
 function loadLayout(): Record<string, number> | undefined {
   try { const v = localStorage.getItem(LAYOUT_KEY); return v ? JSON.parse(v) as Record<string, number> : undefined; } catch { return undefined; }
 }
@@ -731,8 +744,6 @@ export function PhaseDot({ state, tone, size = 'sm' }: { state: PhaseState; tone
   return <span aria-hidden className="size-2.5 shrink-0 rounded-full border-[1.5px] border-ink-300" />;
 }
 
-const STATE_WORD: Record<PhaseState, string> = { done: 'done', current: 'now', failed: 'failed last time', todo: 'to do' };
-
 /** A phone's stepper: one line and a thin bar instead of a row that scrolls sideways; a tap shows every phase. */
 function PhoneProgress({ job, onOpen }: { job: JobState; onOpen: () => void }) {
   const { at, finished, tone, steps } = phaseStates(job);
@@ -765,93 +776,6 @@ export function PhaseList({ job }: { job: JobState }) {
         </li>
       ))}
     </ol>
-  );
-}
-
-export function PhaseStepper({ job }: { job: JobState }) {
-  const { at, tone, steps } = phaseStates(job);
-  const list = useRef<HTMLOListElement>(null);
-  const fade = useScrollFade<HTMLOListElement>();
-  useEffect(() => {
-    const box = list.current;
-    const el = box?.querySelector<HTMLElement>('[aria-current="step"]');
-    if (box && el && box.scrollWidth > box.clientWidth) box.scrollLeft = el.offsetLeft - 48;
-  }, [at]);
-  return (
-    <ol ref={el => { list.current = el; fade(el); }} className="fade-x relative flex items-center overflow-x-auto text-xs [scrollbar-width:none]" aria-label="Phases">
-      {steps.map((s, i) => {
-        const lit = s.state === 'done' || s.state === 'current';
-        return (
-          <li key={s.id} className="flex shrink-0 items-center" aria-current={s.state === 'current' ? 'step' : undefined} aria-label={`${TITLES[s.id] ?? s.id}: ${STATE_WORD[s.state]}`}>
-            {i > 0 && <span aria-hidden className={`mx-1.5 h-0.5 w-4 rounded-full ${lit ? 'bg-emerald-600' : 'bg-ink-200'}`} />}
-            <span className={`flex items-center gap-1.5 ${s.state === 'current' ? 'font-medium text-ink-900' : s.state === 'done' ? 'text-ink-800' : s.state === 'failed' ? 'text-rose-700' : 'text-ink-500'}`}>
-              <PhaseDot state={s.state} tone={tone} />
-              {TITLES[s.id] ?? s.id}
-            </span>
-          </li>
-        );
-      })}
-    </ol>
-  );
-}
-
-/** The ticket key, a link to the ticket when Jira is connected. */
-function TicketKey({ links, ticketKey }: { links: Links | null; ticketKey: string }) {
-  const href = links && ticketHref(links, ticketKey);
-  return href ? <a href={href} target="_blank" rel="noreferrer" className="font-mono text-brand-text hover:underline">{ticketKey} ↗</a> : <span className="font-mono">{ticketKey}</span>;
-}
-
-function Branch({ links, branch }: { links: Links | null; branch: string }) {
-  const href = links && branchHref(links);
-  return href ? <a href={href} target="_blank" rel="noreferrer" className="max-w-full truncate font-mono text-brand-text hover:underline">{branch} ↗</a> : <span className="max-w-full truncate font-mono">{branch}</span>;
-}
-
-function JobHeader({ view, title, card, connected, editor, onEditor }: { view: JobView; title: string; card: JobCard; connected: boolean; editor: Editor; onEditor: (e: Editor) => void }) {
-  const { job } = view;
-  return (
-    <div className="space-y-2">
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <h1 className="min-w-0 truncate text-base font-semibold text-ink-900">{title}</h1>
-        <StatusBadge status={job.status} />
-        {job.config.autoApprovePlan && job.config.autoPush && <span className="rounded-full border border-ink-300 bg-ink-100 px-2 text-xs font-medium leading-5 text-ink-600">autopilot</span>}
-      </div>
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-ink-500">
-        <span className={`flex items-center gap-1.5 ${connected ? 'text-emerald-700' : 'text-ink-500'}`}><span className={`size-1.5 rounded-full ${connected ? 'bg-emerald-500' : 'bg-ink-400'}`} />{connected ? 'Live' : 'Reconnecting'}</span>
-        <TicketKey links={view.links ? { ...view.links, branch: job.branch } : null} ticketKey={job.ticketKey} />
-        {(job.alsoCovers ?? []).map(k => <TicketKey key={k} links={view.links ? { ...view.links, branch: job.branch } : null} ticketKey={k} />)}
-        {job.branch && <Branch links={view.links ? { ...view.links, branch: job.branch } : null} branch={job.branch} />}
-        {card.diff && <span>{card.diff.files} file{card.diff.files === 1 ? '' : 's'} <Diff diff={card.diff} /></span>}
-        {job.prUrl && <a className="text-brand-text hover:underline" href={job.prUrl}>Pull request ↗</a>}
-        {view.worktree && <EditorButton worktree={view.worktree} editor={editor} onEditor={onEditor} />}
-        {view.worktreeRemovedAt && <span title="The job's plan, changes, evidence and timeline are kept; the branch stays in the repository">Worktree removed {new Date(view.worktreeRemovedAt).toLocaleDateString()}</span>}
-      </div>
-      <PhaseStepper job={job} />
-    </div>
-  );
-}
-
-/** Opens the job's working copy in the operator's editor; the menu picks the editor or copies the path. */
-function EditorButton({ worktree, editor, onEditor }: { worktree: { runner: string; path: string }; editor: Editor; onEditor: (e: Editor) => void }) {
-  return (
-    <span className="ml-auto inline-flex h-7 items-stretch overflow-hidden rounded-md border border-ink-300 bg-white text-xs font-medium text-ink-900">
-      <a className="flex items-center gap-1.5 px-2.5 hover:bg-ink-50" href={editorLink(editor, worktree.path)} title={`The job's working copy on ${worktree.runner}: ${worktree.path}`}>
-        <Icon d="M14 3h7v7M10 14 21 3M19 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5" className="size-3.5" />Open in {EDITORS[editor].label}
-      </a>
-      <DropdownMenu>
-        <DropdownMenuTrigger aria-label="Editor options" className="flex items-center border-l border-ink-300 px-1.5 outline-none hover:bg-ink-50 focus-visible:bg-ink-100 data-[state=open]:bg-ink-100">
-          <Chevron className="size-3.5 text-ink-500" />
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="w-64">
-          <DropdownMenuLabel className="text-[11px] font-semibold tracking-[0.06em] text-ink-500 uppercase">Open with</DropdownMenuLabel>
-          <DropdownMenuRadioGroup value={editor} onValueChange={v => onEditor(v as Editor)}>
-            {(Object.entries(EDITORS) as Array<[Editor, { label: string }]>).map(([k, v]) => <DropdownMenuRadioItem key={k} value={k}>{v.label}</DropdownMenuRadioItem>)}
-          </DropdownMenuRadioGroup>
-          <DropdownMenuSeparator />
-          <DropdownMenuItem onSelect={() => void navigator.clipboard?.writeText(worktree.path)}>Copy the worktree path</DropdownMenuItem>
-          <p className="truncate px-2 pb-1.5 font-mono text-[11px] text-ink-500" title={worktree.path}>{worktree.runner}: {worktree.path}</p>
-        </DropdownMenuContent>
-      </DropdownMenu>
-    </span>
   );
 }
 
