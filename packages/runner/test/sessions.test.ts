@@ -8,7 +8,7 @@ import { SessionWorker, toolSummary, type SessionClient, type SessionWork } from
 
 const tick = (ms = 20) => new Promise(r => setTimeout(r, ms));
 
-function harness(script: FakeScript, opts: { servers?: McpServer[]; saved?: Record<string, string> } = {}) {
+function harness(script: FakeScript, opts: { servers?: McpServer[]; saved?: Record<string, string>; noKey?: boolean } = {}) {
   const dataDir = mkdtempSync(join(tmpdir(), 'rn-sessions-'));
   const sent: Array<{ id: string; body: any }> = [];
   const files: Array<{ id: string; path: string; content: string }> = [];
@@ -18,11 +18,12 @@ function harness(script: FakeScript, opts: { servers?: McpServer[]; saved?: Reco
     sessionCommand: async (id, body) => { sent.push({ id, body }); },
     sessionFile: async (id, f) => { files.push({ id, path: f.path, content: Buffer.from(f.contentBase64, 'base64').toString() }); },
     mcpServers: async () => opts.servers ?? [],
+    sessionKey: async id => { if (opts.noKey) throw new Error('session_archived'); return `key-for-${id}`; },
   };
   const fake = new FakeAdapter(script);
   const worker = new SessionWorker({
     client, adapters: { claude: fake }, dataDir, repoIds: ['web'], env: { HOME: '/home/me', ANTHROPIC_API_KEY: 'k' }, allowApiKey: false,
-    secrets: { get: async (n: string) => opts.saved?.[n] ?? null }, runnerName: 'mac', log: () => {}, flushMs: 5,
+    secrets: { get: async (n: string) => opts.saved?.[n] ?? null }, runnerName: 'mac', log: () => {}, flushMs: 5, controlPlaneUrl: 'http://cp.test:4100/',
   });
   const work = (w: Partial<SessionWork> & { id: string }) => {
     queue.push({ place: { kind: 'none' }, repoPath: null, model: 'opus', providerSessionId: null, messages: [{ seq: 2, text: 'hi', at: '' }], stop: false, jiraUrl: null, ...w });
@@ -110,7 +111,7 @@ describe('SessionWorker (plan 66)', () => {
     h.work({ id: 's1' });
     await h.worker.poll();
     await h.until(() => h.types().includes('endTurn'));
-    expect(h.fake.sessions[0]!.plain!.mcpServers.map(s => s.name)).toEqual(['jira']);
+    expect(h.fake.sessions[0]!.plain!.mcpServers.map(s => s.name)).toEqual(['jira', 'runner-next']);
   });
 });
 
@@ -176,6 +177,27 @@ describe('SessionWorker, between messages (plan 66 fixes)', () => {
     await h.until(() => h.types().includes('endTurn'));
     expect(plainOf(h).env).toMatchObject({ JIRA_URL: 'https://demo.atlassian.net', JIRA_EMAIL: 'me@example.com', JIRA_API_TOKEN: 'jt' });
     expect(plainOf(h).appendSystemPrompt).toContain('$JIRA_URL/rest/api/3');
+  });
+});
+
+describe('SessionWorker and Runner Next\'s own tools (board 38)', () => {
+  it('gives every session Runner Next as a connector, with the session\'s own key, and says what it may do', async () => {
+    const h = harness(() => [{ say: 'ok' }]);
+    h.work({ id: 's1' });
+    await h.worker.poll();
+    await h.until(() => h.types().includes('endTurn'));
+    expect(plainOf(h).mcpServers).toContainEqual({ name: 'runner-next', url: 'http://cp.test:4100/mcp', headers: { Authorization: 'Bearer key-for-s1' } });
+    expect(plainOf(h).appendSystemPrompt).toContain('runner-next');
+    expect(plainOf(h).appendSystemPrompt).toContain('job_create');
+  });
+
+  it('says so in the chat and goes on when no key is given', async () => {
+    const h = harness(() => [{ say: 'ok' }], { noKey: true });
+    h.work({ id: 's1' });
+    await h.worker.poll();
+    await h.until(() => h.types().includes('endTurn'));
+    expect(plainOf(h).mcpServers.some(m => m.name === 'runner-next')).toBe(false);
+    expect(h.sent.filter(s => s.body.type === 'record').flatMap(s => s.body.items).map((i: { text?: string }) => i.text)).toContainEqual(expect.stringContaining('Runner Next\'s own tools are left out'));
   });
 });
 

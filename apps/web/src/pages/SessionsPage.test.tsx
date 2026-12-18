@@ -6,6 +6,7 @@ import { reduceSession, type SessionEvent } from '@runner-next/core';
 const user = { kind: 'user' as const, id: 'alice' };
 const runner = { kind: 'runner' as const, id: 'mac' };
 let events: Record<string, SessionEvent[]>;
+let jobs: Record<string, unknown[]>;
 let files: Record<string, Array<{ path: string; size: number; modifiedAt: string }>>;
 const sessionFileUrl = vi.fn(async () => 'blob:flow');
 URL.revokeObjectURL = () => {};
@@ -29,7 +30,7 @@ vi.mock('../lib/api', () => ({
   sessionFileUrl: (...a: unknown[]) => sessionFileUrl(...(a as [])),
   api: {
     sessions: vi.fn(async () => Object.keys(events).map(state).filter(s => !s.archived)),
-    session: vi.fn(async (id: string) => ({ session: state(id), events: structuredClone(events[id]!), links: { jira: 'https://demo.atlassian.net', projects: ['DEMO'], code: null, rules: [], jobProjects: [] } })),
+    session: vi.fn(async (id: string) => ({ session: state(id), events: structuredClone(events[id]!), jobs: jobs[id] ?? [], links: { jira: 'https://demo.atlassian.net', projects: ['DEMO'], code: null, rules: [], jobProjects: [] } })),
     newSession: () => newSession(),
     sessionCommand: (id: string, c: { type: string }) => sessionCommand(id, c),
     repos: vi.fn(async () => [{ id: 'web', name: 'shop-web' }]),
@@ -44,6 +45,7 @@ const { SessionsPage } = await import('./SessionsPage');
 beforeEach(() => {
   events = {};
   files = {};
+  jobs = {};
   ev('s1', { type: 'session.created', provider: 'claude', model: 'opus' });
   window.location.hash = '';
 });
@@ -157,5 +159,23 @@ describe('SessionsPage (plan 66)', () => {
     await within(chat).findByText('Map the UI');
     expect(chat.querySelector('.sr-only')).toBeNull();
     expect(within(chat).getByText(/Found 12 screens/)).toBeTruthy();
+  });
+
+  it('shows each job Claude made as a card where it made it, and a failed try as a tool row', async () => {
+    jobs.s1 = [{ id: 'j1', ticketKey: 'DEMO-1', alsoCovers: ['DEMO-2', 'DEMO-3'], repoId: 'web', title: 'Refund screen', status: 'running', phase: 'analysis' }];
+    ev('s1', { type: 'message.sent', text: 'one job for DEMO-1 to 3' });
+    ev('s1', { type: 'turn.started', upToSeq: 2 }, runner);
+    ev('s1', { type: 'turn.activity', items: [
+      { kind: 'tool', id: 't0', name: 'mcp__runner-next__job_create', summary: 'NOPE-1' }, { kind: 'tool_result', id: 't0', ok: false },
+      { kind: 'tool', id: 't1', name: 'mcp__runner-next__job_create', summary: 'DEMO-1' }, { kind: 'tool_result', id: 't1', ok: true },
+    ] }, runner);
+    render(<SessionsPage id="s1" />);
+    const card = await screen.findByRole('link', { name: /Open job/ });
+    expect(card.getAttribute('href')).toBe('#/jobs/j1');
+    const chat = screen.getByRole('region', { name: 'Chat' });
+    expect(within(chat).getByText('Refund screen')).toBeTruthy();
+    expect(within(chat).getByText('+2')).toBeTruthy();
+    expect(within(chat).getByText(/Analysis/)).toBeTruthy();
+    expect(within(chat).getByText('NOPE-1')).toBeTruthy();
   });
 });

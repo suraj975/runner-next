@@ -11,6 +11,8 @@ export class HttpError extends Error {
 const hash = (token: string) => createHash('sha256').update(token).digest('hex');
 const SIGN_IN_CODE_MS = 10 * 60_000;
 
+export interface Scoped { actor: Actor; jobScope: string | null; sessionScope: string | null }
+
 export class TokenStore {
   constructor(private readonly db: Db) {}
 
@@ -30,18 +32,32 @@ export class TokenStore {
     return { token, tokenId: id };
   }
 
-  /** The actor for any token kind; a job token acts for its operator, limited to its job. */
-  resolveScoped(token: string): { actor: Actor; jobScope: string | null } | null {
+  /** A session's key (plan 66): it acts as the session's owner, and a new one ends the session's earlier key. */
+  createSessionToken(sessionId: string, owner: string): string {
+    this.revokeSession(sessionId);
+    const token = `rn_s_${randomBytes(24).toString('base64url')}`;
+    this.db.prepare('INSERT INTO api_tokens (id, kind, subject_id, label, token_hash, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(randomUUID(), 'session', sessionId, owner, hash(token), new Date().toISOString());
+    return token;
+  }
+
+  revokeSession(sessionId: string): void {
+    this.db.prepare("UPDATE api_tokens SET revoked_at = ? WHERE kind = 'session' AND subject_id = ? AND revoked_at IS NULL").run(new Date().toISOString(), sessionId);
+  }
+
+  /** The actor for any token kind; a job token acts for its operator, limited to its job; a session key for its owner, limited to its session. */
+  resolveScoped(token: string): Scoped | null {
     const row = this.db.prepare('SELECT kind, subject_id, label FROM api_tokens WHERE token_hash = ? AND revoked_at IS NULL').get(hash(token)) as
-      { kind: 'user' | 'runner' | 'job'; subject_id: string; label: string } | undefined;
+      { kind: 'user' | 'runner' | 'job' | 'session'; subject_id: string; label: string } | undefined;
     if (!row) return null;
-    if (row.kind === 'job') return { actor: { kind: 'user', id: `${row.label} (ui check)` }, jobScope: row.subject_id };
-    return { actor: { kind: row.kind, id: row.subject_id }, jobScope: null };
+    if (row.kind === 'job') return { actor: { kind: 'user', id: `${row.label} (ui check)` }, jobScope: row.subject_id, sessionScope: null };
+    if (row.kind === 'session') return { actor: { kind: 'user', id: row.label }, jobScope: null, sessionScope: row.subject_id };
+    return { actor: { kind: row.kind, id: row.subject_id }, jobScope: null, sessionScope: null };
   }
 
   resolve(token: string): Actor | null {
     const r = this.resolveScoped(token);
-    return r && r.jobScope === null ? r.actor : null;
+    return r && r.jobScope === null && r.sessionScope === null ? r.actor : null;
   }
 
   /** A one-time code that signs a browser in as `subjectId` for the next ten minutes. */
@@ -70,11 +86,11 @@ export class TokenStore {
 
 export function authenticate(tokens: TokenStore, header: string | undefined): Actor {
   const r = authenticateScoped(tokens, header);
-  if (r.jobScope !== null) throw new HttpError(403, 'a job token can only use the MCP server for its job', 'forbidden');
+  if (r.jobScope !== null || r.sessionScope !== null) throw new HttpError(403, 'a job or session key can only use the MCP server', 'forbidden');
   return r.actor;
 }
 
-export function authenticateScoped(tokens: TokenStore, header: string | undefined): { actor: Actor; jobScope: string | null } {
+export function authenticateScoped(tokens: TokenStore, header: string | undefined): Scoped {
   const m = /^Bearer (\S+)$/.exec(header ?? '');
   const r = m ? tokens.resolveScoped(m[1]!) : null;
   if (!r) throw new HttpError(401, 'missing or invalid bearer token', 'unauthorized');

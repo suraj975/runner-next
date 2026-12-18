@@ -3,7 +3,7 @@ import type { SessionEvent } from '@runner-next/core';
 export type SessionLine =
   | { kind: 'you'; key: string; text: string; at: string }
   | { kind: 'agent'; key: string; text: string }
-  | { kind: 'tool'; key: string; label: string; summary: string; ok: boolean | null }
+  | { kind: 'tool'; key: string; tool: string; label: string; summary: string; ok: boolean | null }
   | { kind: 'task'; key: string; what: 'agent' | 'command'; description: string; state: 'running' | 'completed' | 'failed' | 'stopped'; summary?: string }
   /** Claude carried on by itself, as when an agent it started reported back. */
   | { kind: 'own'; key: string }
@@ -13,7 +13,7 @@ export type SessionLine =
 export function toolLabel(name: string): string {
   const m = /^mcp__(.+?)__(.+)$/.exec(name);
   if (!m) return name;
-  const server = m[1] === 'claude-in-chrome' ? 'Chrome' : m[1]!;
+  const server = m[1] === 'claude-in-chrome' ? 'Chrome' : m[1] === 'runner-next' ? 'Runner Next' : m[1]!;
   return `${server} · ${m[2]!.replace(/_mcp$/, '').replace(/_/g, ' ')}`;
 }
 
@@ -38,7 +38,7 @@ export function sessionTranscript(events: SessionEvent[]): SessionLine[] {
           if (last?.kind === 'agent') last.text += `\n\n${item.text}`;
           else lines.push({ kind: 'agent', key, text: item.text });
         } else if (item.kind === 'tool') {
-          const line = { kind: 'tool' as const, key, label: toolLabel(item.name), summary: item.summary, ok: null };
+          const line = { kind: 'tool' as const, key, tool: item.name, label: toolLabel(item.name), summary: item.summary, ok: null };
           tools.set(item.id, line);
           lines.push(line);
         } else if (item.kind === 'agent') {

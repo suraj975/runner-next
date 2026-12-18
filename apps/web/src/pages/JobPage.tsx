@@ -16,7 +16,7 @@ import { useMedia } from '../lib/media';
 import { ActionBar, ProofLine } from '../components/ActionBar';
 import { DecisionStrip, JobTitleLine, StepRail, TicketKey } from '../components/JobBar';
 import { LinksContext, type Links } from '../lib/links';
-import { replace } from '../lib/router';
+import { replace, sessionPath } from '../lib/router';
 import { type FixOffer, ActivityStream, browserChecks, DownloadTimeline, operatorMessages, Timeline } from '../components/Activity';
 import { PlanView } from '../components/PlanView';
 import { TerminalPanel } from '../components/TerminalPanel';
@@ -473,6 +473,7 @@ export function JobPage({ id, file }: { id: string; file?: string }) {
           <div className="px-6 py-1.5"><div className="mx-auto max-w-[800px]">
             <JobTitleLine job={job} title={title} links={links} connected={connected} diff={card.diff} worktree={view.worktree} worktreeRemovedAt={view.worktreeRemovedAt}
               editor={editor} onEditor={v => { setEditor(v); saveEditor(v); }} allowed={barActions} phases={phases} send={send} focus={focus} onFocus={focusOn} />
+            {view.fromSession && <FromSession session={view.fromSession} />}
           </div></div>
           <StepRail job={job} />
         </div>
@@ -525,6 +526,7 @@ export function JobPage({ id, file }: { id: string; file?: string }) {
         <button aria-label="More" onClick={() => setSheet('more')} className="flex size-11 items-center justify-center text-ink-900"><Icon d="M5 12h.01M12 12h.01M19 12h.01" /></button>
       </header>
       <div className="space-y-2.5 border-b border-ink-200 bg-white px-4 py-3">
+        {view.fromSession && <FromSession session={view.fromSession} />}
         <PhoneProgress job={job} onOpen={() => setSheet('steps')} />
         {outcome}
         {gateOpen && (
@@ -879,4 +881,9 @@ function ConfigPanel({ config, agentPhases, currentPhase, revision, agents, live
       </p>
     </Section>
   );
+}
+
+/** A job made from one of your sessions links back to it (board 38). */
+function FromSession({ session }: { session: { id: string; title: string } }) {
+  return <p className="truncate text-[11.5px] text-ink-500">Made by you from the session <a href={`#${sessionPath(session.id)}`} className="text-blue-700 underline">{session.title}</a></p>;
 }

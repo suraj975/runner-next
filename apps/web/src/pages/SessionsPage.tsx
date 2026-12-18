@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { reduceSession, type SessionEvent, type SessionPlace, type SessionState } from '@runner-next/core';
-import { api, sessionFileUrl, type Repo, type SessionFileInfo, type SessionUserCommand } from '../lib/api';
+import { api, sessionFileUrl, type Repo, type SessionFileInfo, type SessionJob, type SessionUserCommand } from '../lib/api';
 import { go, replace, sessionPath } from '../lib/router';
 import { LinksContext, type Links } from '../lib/links';
 import { streamSession } from '../lib/sse';
@@ -96,6 +96,7 @@ export function SessionsPage({ id, file }: { id: string | null; file?: string })
 function SessionChat({ id, file, repos, onChanged }: { id: string; file?: string; repos: Repo[]; onChanged: (s: SessionState) => void }) {
   const [events, setEvents] = useState<SessionEvent[] | null>(null);
   const [links, setLinks] = useState<Links | null>(null);
+  const [jobs, setJobs] = useState<SessionJob[]>([]);
   const [error, setError] = useState<string | null>(null);
   const session = useMemo(() => (events?.length ? reduceSession(events) : null), [events]);
   const lines = useMemo(() => sessionTranscript(events ?? []), [events]);
@@ -109,6 +110,7 @@ function SessionChat({ id, file, repos, onChanged }: { id: string; file?: string
       if (!live) return;
       setEvents(r.events);
       setLinks(r.links);
+      setJobs(r.jobs);
       stop = streamSession(id, r.events.at(-1)?.seq ?? 0, e => setEvents(list => (list && !list.some(x => x.seq === e.seq) ? [...list, e] : list)));
     }, e => setError(message(e)));
     return () => { live = false; stop(); };
@@ -120,6 +122,15 @@ function SessionChat({ id, file, repos, onChanged }: { id: string; file?: string
   const [files, setFiles] = useState<SessionFileInfo[]>([]);
   const ended = events?.filter(e => e.type === 'turn.ended').length ?? 0;
   useEffect(() => { api.sessionFiles(id).then(setFiles, () => {}); }, [id, ended]);
+  // The jobs Claude made: their state as of the turn's end. Each card goes where Claude made it.
+  const activity = events?.filter(e => e.type === 'turn.activity').length ?? 0;
+  useEffect(() => { if (activity) api.session(id).then(r => setJobs(r.jobs), () => {}); }, [id, ended, activity]);
+  const jobAt = useMemo(() => {
+    const at = new Map<string, SessionJob>();
+    let n = 0;
+    for (const l of lines) if (l.kind === 'tool' && l.tool === JOB_CREATE && l.ok && jobs[n]) at.set(l.key, jobs[n++]!);
+    return at;
+  }, [lines, jobs]);
 
   // A file opens from Files or from its name in the chat, which puts it in the address.
   const [open, setOpen] = useState<string | null>(file ?? null);
@@ -136,6 +147,7 @@ function SessionChat({ id, file, repos, onChanged }: { id: string; file?: string
       await api.sessionCommand(id, c);
       const r = await api.session(id);
       setEvents(r.events);
+      setJobs(r.jobs);
     } catch (e) {
       setError(message(e));
     }
@@ -158,7 +170,7 @@ function SessionChat({ id, file, repos, onChanged }: { id: string; file?: string
       <div ref={log} className="min-h-0 flex-1 overflow-y-auto">
         {lines.length === 0
           ? <EmptyChat onPick={setDraft} />
-          : <LinksContext.Provider value={chatLinks}><div className="mx-auto max-w-[800px] space-y-3 px-6 py-4">{lines.map(l => <Line key={l.key} line={l} />)}</div></LinksContext.Provider>}
+          : <LinksContext.Provider value={chatLinks}><div className="mx-auto max-w-[800px] space-y-3 px-6 py-4">{lines.map(l => { const job = jobAt.get(l.key); return job ? <JobCard key={l.key} job={job} /> : <Line key={l.key} line={l} />; })}</div></LinksContext.Provider>}
       </div>
       <div className="mx-auto w-full max-w-[800px] px-4 pb-4">
         <ErrorText error={error} />
@@ -346,6 +358,29 @@ function EmptyChat({ onPick }: { onPick: (text: string) => void }) {
       <div className="mt-2 flex max-w-lg flex-wrap justify-center gap-2">
         {STARTERS.map(t => <button key={t} type="button" onClick={() => onPick(t)} className="rounded-full border border-ink-200 px-3 py-1 text-[12.5px] text-ink-700 hover:bg-ink-50">{t}</button>)}
       </div>
+    </div>
+  );
+}
+
+const JOB_CREATE = 'mcp__runner-next__job_create';
+const words = (s: string) => s.replace(/_/g, ' ');
+const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+
+/** A job Claude made from the session, where it made it. */
+function JobCard({ job }: { job: SessionJob }) {
+  const state = [job.phase && capital(words(job.phase)), words(job.status)].filter(Boolean).join(' · ');
+  return (
+    <div className="flex min-w-0 items-center gap-3 rounded-lg border border-ink-200 bg-white px-3 py-2 text-[13px]">
+      <span aria-hidden className={`size-2 shrink-0 rounded-full ${job.status === 'done' ? 'bg-emerald-500' : job.status === 'cancelled' ? 'bg-ink-300' : 'bg-brand'}`} />
+      <div className="min-w-0 flex-1">
+        <div className="flex min-w-0 items-baseline gap-1.5">
+          <span className="font-mono text-[12px] font-semibold text-ink-900">{job.ticketKey}</span>
+          {job.alsoCovers.length > 0 && <span className="font-mono text-[12px] text-ink-500">+{job.alsoCovers.length}</span>}
+          {job.title && <span className="truncate font-medium text-ink-900">{job.title}</span>}
+        </div>
+        <div className="text-[11.5px] text-ink-500"><span className="font-mono">{job.repoId}</span> · {state} · made from this session</div>
+      </div>
+      <a href={`#/jobs/${encodeURIComponent(job.id)}`} className="shrink-0 text-[12.5px] font-medium text-brand">Open job →</a>
     </div>
   );
 }

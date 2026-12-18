@@ -1,6 +1,9 @@
 import type { Links } from './links';
 import type { LinkRule, SessionCommand, SessionEvent, SessionState } from '@runner-next/core';
 
+/** A job a session made (board 38), as its card in the chat shows it. */
+export interface SessionJob { id: string; ticketKey: string; alsoCovers: string[]; repoId: string; title: string | null; status: string; phase: string | null }
+
 export interface SessionFileInfo { path: string; size: number; modifiedAt: string }
 
 export interface LinkRuleListing { rules: LinkRule[]; updatedBy: string | null; updatedAt: string | null }
@@ -19,6 +22,8 @@ export interface JobView {
   worktree: { runner: string; path: string } | null;
   /** When the runner removed a finished job's worktree; its records stay. */
   worktreeRemovedAt: string | null;
+  /** The session of yours that made the job (board 38); GET /jobs/:id only. */
+  fromSession?: { id: string; title: string } | null;
   /** What links in the page are built from (plan 46); GET /jobs/:id only. */
   links?: Omit<Links, 'branch'>;
 }
@@ -226,7 +231,7 @@ export const api = {
   repos: () => request<{ repos: Repo[] }>('GET', '/repos').then(r => r.repos),
   sessions: (archived = false) => request<{ sessions: SessionState[] }>('GET', `/sessions${archived ? '?archived=1' : ''}`).then(r => r.sessions),
   newSession: () => request<{ session: SessionState }>('POST', '/sessions', {}).then(r => r.session),
-  session: (id: string) => request<{ session: SessionState; events: SessionEvent[]; links: Links }>('GET', `/sessions/${encodeURIComponent(id)}`),
+  session: (id: string) => request<{ session: SessionState; events: SessionEvent[]; links: Links; jobs: SessionJob[] }>('GET', `/sessions/${encodeURIComponent(id)}`),
   sessionFiles: (id: string) => request<{ files: SessionFileInfo[] }>('GET', `/sessions/${encodeURIComponent(id)}/files`).then(r => r.files),
   sessionCommand: (id: string, command: SessionUserCommand) => request<{ session: SessionState }>('POST', `/sessions/${encodeURIComponent(id)}/commands`, command).then(r => r.session),
   createRepo: (body: unknown) => request<Repo>('POST', '/repos', body),

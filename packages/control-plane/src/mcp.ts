@@ -16,6 +16,7 @@ import type { SkillTemplateStore } from './skill-templates.js';
 import { mcpServerListing, type McpServerStore } from './mcp-servers.js';
 import type { RunnerSecrets } from './secrets.js';
 import type { AllowedDomains } from './allowed-domains.js';
+import type { SessionStore } from './sessions.js';
 import type { Lessons } from './lessons.js';
 
 export interface McpDeps extends OperationDeps {
@@ -28,6 +29,7 @@ export interface McpDeps extends OperationDeps {
   secrets: RunnerSecrets;
   allowedDomains: AllowedDomains;
   lessons: Lessons;
+  sessions: SessionStore;
 }
 
 const STATUS = z.enum(JOB_STATUSES as [JobStatus, ...JobStatus[]]);
@@ -95,8 +97,15 @@ function waitFor(deps: McpDeps, jobId: JobId, until: JobStatus[], seconds: numbe
 /** The only tools a UI check session's job token sees, each limited to that job. */
 const JOB_SCOPED_TOOLS = new Set(['job_get', 'job_artifact', 'job_submit_ui_check', 'job_ui_check_blocked', 'job_answer_browser_question', 'job_browser_question_blocked']);
 
-export function buildMcpServer(deps: McpDeps, actor: Actor, jobScope: string | null = null): McpServer {
+/** What a session's agent may do in Runner Next (board 38): make and follow jobs, never approve one or change settings. */
+const SESSION_TOOLS = new Set(['repo_list', 'job_create', 'job_add_ticket', 'job_list', 'job_get', 'job_activity', 'job_wait', 'job_pause', 'job_resume', 'job_cancel']);
+
+export function buildMcpServer(deps: McpDeps, actor: Actor, jobScope: string | null = null, sessionScope: string | null = null): McpServer {
   const server = new McpServer({ name: 'runner-next', version: '0.1.0' });
+  if (sessionScope !== null) {
+    const register = server.registerTool.bind(server) as (name: string, def: unknown, handler: unknown) => unknown;
+    (server as unknown as { registerTool: typeof register }).registerTool = (name, def, handler) => (SESSION_TOOLS.has(name) ? register(name, def, handler) : undefined);
+  }
   if (jobScope !== null) {
     // Registration is filtered here, so every tool below stays written once for both kinds of caller.
     const register = server.registerTool.bind(server) as (name: string, def: unknown, handler: (a: { jobId?: string }, extra: unknown) => Promise<Text>) => unknown;
@@ -139,12 +148,14 @@ export function buildMcpServer(deps: McpDeps, actor: Actor, jobScope: string | n
     if (a.subagents !== undefined) config.subagents = a.subagents;
     if (a.autopilot !== undefined) { config.autoApprovePlan = a.autopilot; config.autoPush = a.autopilot; }
     if (a.environment) config.environment = a.environment;
-    return await createJob(deps, {
+    const made = await createJob(deps, {
       ticketKey: a.ticketKey, repoId: a.repoId, ...(a.templateId ? { templateId: a.templateId } : {}),
       ...(a.ticketText ? { ticketText: a.ticketText } : {}), ...(Object.keys(config).length ? { config } : {}),
       ...(a.baseBranch ? { baseBranch: a.baseBranch } : {}), ...(a.attachmentIds ? { attachmentIds: a.attachmentIds } : {}),
       ...(a.alsoCovers ? { alsoCovers: a.alsoCovers } : {}),
     }, actor);
+    if (sessionScope !== null) deps.sessions.recordJob(sessionScope, made.job.id, new Date().toISOString());
+    return made;
   }));
 
   server.registerTool('job_add_ticket', {
@@ -228,6 +239,11 @@ export function buildMcpServer(deps: McpDeps, actor: Actor, jobScope: string | n
     description: 'Resume a paused job; an interrupted agent continues where it stopped.',
     inputSchema: { jobId: z.string().min(1) },
   }, safe(a => runCommand(deps, a.jobId, { type: 'resume' }, actor)));
+
+  server.registerTool('job_cancel', {
+    description: 'Cancel a job: a running agent is stopped and nothing more runs. Its branch and working copy are cleaned up later, as for any cancelled job.',
+    inputSchema: { jobId: z.string().min(1) },
+  }, safe(a => runCommand(deps, a.jobId, { type: 'cancel' }, actor)));
 
   server.registerTool('job_submit_ui_check', {
     description: [
@@ -457,7 +473,7 @@ export function buildMcpServer(deps: McpDeps, actor: Actor, jobScope: string | n
 /** Streamable HTTP, stateless: one MCP server per request, authenticated like every other route. */
 export function registerMcpRoute(app: FastifyInstance, deps: McpDeps): void {
   app.post('/mcp', { bodyLimit: UI_CHECK_BODY_LIMIT, config: { jobScoped: true } }, async (req, reply) => {
-    const server = buildMcpServer(deps, req.actor, req.jobScope);
+    const server = buildMcpServer(deps, req.actor, req.jobScope, req.sessionScope);
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     reply.raw.on('close', () => { void transport.close(); void server.close(); });
     await server.connect(transport);

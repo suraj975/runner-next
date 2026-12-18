@@ -49,7 +49,7 @@ export interface ServerDeps {
 }
 
 declare module 'fastify' {
-  interface FastifyRequest { actor: Actor; jobScope: string | null }
+  interface FastifyRequest { actor: Actor; jobScope: string | null; sessionScope: string | null }
   interface FastifyContextConfig { public?: boolean; role?: 'user' | 'runner'; jobScoped?: boolean }
 }
 
@@ -86,6 +86,8 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
 
   app.decorateRequest('actor', null as never);
   app.decorateRequest('jobScope', null);
+  app.decorateRequest('sessionScope', null);
+  const sessionStore = new SessionStore(deps.db);
 
   // Bearer tokens are never sent by a browser on its own, so a wildcard origin grants nothing without the token.
   app.addHook('onRequest', async (req, reply) => {
@@ -106,6 +108,13 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     const auth = authenticateScoped(tokens, req.headers.authorization ?? bearerFromProtocols(req.headers['sec-websocket-protocol']));
     req.actor = auth.actor;
     req.jobScope = auth.jobScope;
+    req.sessionScope = auth.sessionScope;
+    if (auth.sessionScope !== null) {
+      // The MCP server is a session key's only route, and the key lives as long as its session.
+      if (!cfg?.jobScoped) throw new HttpError(403, 'a session key can only use the MCP server', 'forbidden');
+      const session = sessionStore.load(auth.sessionScope);
+      if (!session || session.archived) throw new HttpError(401, 'the session for this key has ended', 'unauthorized');
+    }
     if (auth.jobScope !== null) {
       if (!cfg?.jobScoped) throw new HttpError(403, 'a job token can only use the MCP server for its job', 'forbidden');
       // A job token lives only as long as its UI check session.
@@ -174,11 +183,15 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   registerLinkRuleRoutes(app, { rules: linkRules, clock: () => new Date().toISOString() });
   const lessons = new Lessons(deps.db, repos, newId);
   registerLessonRoutes(app, { lessons, clock: () => new Date().toISOString() });
-  registerSessionRoutes(app, { sessions: new SessionStore(deps.db), repos, newId, clock: () => new Date().toISOString(), jiraUrl: () => deps.jira.baseUrl(),
+  registerSessionRoutes(app, { sessions: sessionStore, tokens, repos, newId, clock: () => new Date().toISOString(), jiraUrl: () => deps.jira.baseUrl(),
+    job: id => {
+      const j = store.load(id as JobId);
+      return j && { id: j.id, ticketKey: j.ticketKey, alsoCovers: j.alsoCovers, repoId: j.repoId, title: jobCard(store, j).title, status: j.status, phase: j.phase };
+    },
     links: repoId => ({ jira: deps.jira.baseUrl(), projects: store.ticketProjects(), code: repoId ? store.repoWeb(repoId) : null, rules: linkRules.list(), jobProjects: store.jobProjects() }) });
   const ops = { dispatcher, store, config, repos, newId, tracker: deps.tracker, uploads };
 
-  registerMcpRoute(app, { ...ops, bus, leases: deps.leases, skillLibrary, skillTemplates, mcpServers, secrets: deps.secrets, allowedDomains, lessons });
+  registerMcpRoute(app, { ...ops, bus, leases: deps.leases, skillLibrary, skillTemplates, mcpServers, secrets: deps.secrets, allowedDomains, lessons, sessions: sessionStore });
 
   // The pipelines as a new job runs them, ending in the PR approval.
   app.get('/templates', async () => ({ templates: Object.keys(TEMPLATES).map(templateId => templateFor({ templateId, prGate: true })) }));
@@ -195,7 +208,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
 
   app.get<{ Params: { id: string } }>('/jobs/:id', async (req) => {
     const job = requireJob(store, req.params.id);
-    return { ...jobView(deps, job), links: { jira: deps.jira.baseUrl(), projects: store.ticketProjects(), code: store.repoWeb(job.repoId), rules: linkRules.list(), jobProjects: store.jobProjects() } };
+    return { ...jobView(deps, job), fromSession: sessionStore.madeFrom(job.id, req.actor.id), links: { jira: deps.jira.baseUrl(), projects: store.ticketProjects(), code: store.repoWeb(job.repoId), rules: linkRules.list(), jobProjects: store.jobProjects() } };
   });
 
   app.post<{ Params: { id: string } }>('/jobs/:id/commands', async (req) => runCommand(ops, req.params.id, req.body, req.actor));

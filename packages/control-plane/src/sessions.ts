@@ -7,7 +7,7 @@ import {
 import type { Db } from './db.js';
 import type { RepoStore } from './repos.js';
 import { openSse } from './sse.js';
-import { HttpError } from './auth.js';
+import { HttpError, type TokenStore } from './auth.js';
 
 /** Sessions and their events (plan 66): every change is a command decided in core and stored as events. */
 export class SessionStore {
@@ -47,6 +47,22 @@ export class SessionStore {
     const stored = this.db.transaction(() => this.append(id, bodies, actor, now))();
     for (const e of stored) for (const fn of this.listeners.get(id) ?? []) fn(e);
     return this.load(id)!;
+  }
+
+  recordJob(id: string, jobId: string, at: string): void {
+    this.db.prepare('INSERT OR IGNORE INTO session_jobs (session_id, job_id, made_at) VALUES (?, ?, ?)').run(id, jobId, at);
+  }
+
+  /** The jobs the session made, the first first. */
+  jobIds(id: string): string[] {
+    return (this.db.prepare('SELECT job_id FROM session_jobs WHERE session_id = ? ORDER BY made_at, rowid').all(id) as Array<{ job_id: string }>).map(r => r.job_id);
+  }
+
+  /** The session that made a job, for that session's owner only: a session is private to the person who made it. */
+  madeFrom(jobId: string, actorId: string): { id: string; title: string } | null {
+    const row = this.db.prepare('SELECT session_id FROM session_jobs WHERE job_id = ?').get(jobId) as { session_id: string } | undefined;
+    const s = row ? this.load(row.session_id) : null;
+    return s && s.createdBy === actorId ? { id: s.id, title: s.title } : null;
   }
 
   saveFile(id: string, f: { path: string; modifiedAt: string; content: Buffer }): void {
@@ -112,6 +128,9 @@ export interface SessionWork {
   jiraUrl: string | null;
 }
 
+/** A job a session made, as its card in the chat shows it. */
+export interface SessionJob { id: string; ticketKey: string; alsoCovers: string[]; repoId: string; title: string | null; status: string; phase: string | null }
+
 const FILE_LIMIT = 2 * 1024 * 1024;
 const TYPES: Record<string, string> = {
   html: 'text/html; charset=utf-8', htm: 'text/html; charset=utf-8', svg: 'image/svg+xml', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg',
@@ -119,7 +138,10 @@ const TYPES: Record<string, string> = {
 };
 const contentType = (path: string) => TYPES[path.split('.').pop()?.toLowerCase() ?? ''] ?? 'text/plain; charset=utf-8';
 
-export function registerSessionRoutes(app: FastifyInstance, deps: { sessions: SessionStore; repos: RepoStore; newId: () => string; clock: () => string; jiraUrl: () => string | null; links: (repoId: string | null) => unknown }): void {
+export function registerSessionRoutes(app: FastifyInstance, deps: {
+  sessions: SessionStore; tokens: TokenStore; repos: RepoStore; newId: () => string; clock: () => string; jiraUrl: () => string | null;
+  links: (repoId: string | null) => unknown; job: (jobId: string) => SessionJob | null;
+}): void {
   const { sessions } = deps;
   const own = (id: string, actorId: string): SessionState => {
     const s = sessions.load(id);
@@ -142,13 +164,18 @@ export function registerSessionRoutes(app: FastifyInstance, deps: { sessions: Se
 
   app.get<{ Params: { id: string } }>('/sessions/:id', async req => {
     const session = own(req.params.id, req.actor.id);
-    return { session, events: sessions.events(req.params.id), links: deps.links(session.place.kind === 'repo' ? session.place.repoId : null) };
+    return {
+      session, events: sessions.events(req.params.id), links: deps.links(session.place.kind === 'repo' ? session.place.repoId : null),
+      jobs: sessions.jobIds(session.id).map(deps.job).filter(j => j !== null),
+    };
   });
 
   app.post<{ Params: { id: string } }>('/sessions/:id/commands', async req => {
     own(req.params.id, req.actor.id);
     const command = UserCommand.parse(req.body);
-    return { session: sessions.apply(req.params.id, command, req.actor, deps.clock()) };
+    const session = sessions.apply(req.params.id, command, req.actor, deps.clock());
+    if (session.archived) deps.tokens.revokeSession(session.id);
+    return { session };
   });
 
   app.get<{ Params: { id: string } }>('/sessions/:id/files', async req => {
@@ -193,6 +220,14 @@ export function registerSessionRoutes(app: FastifyInstance, deps: { sessions: Se
       work.push(item(s));
     }
     return { sessions: work };
+  });
+
+  // The key the session's agent uses for Runner Next's own tools; asked for when its conversation starts.
+  app.post<{ Params: { id: string } }>('/runner/sessions/:id/key', runner, async req => {
+    const s = sessions.load(req.params.id);
+    if (!s) throw new SessionError('session_not_found', `session ${req.params.id} not found`);
+    if (s.archived) throw new SessionError('session_archived', 'the session is archived');
+    return { token: deps.tokens.createSessionToken(s.id, s.createdBy) };
   });
 
   app.post<{ Params: { id: string } }>('/runner/sessions/:id/files', runner, async req => {

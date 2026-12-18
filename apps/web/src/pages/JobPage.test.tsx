@@ -129,4 +129,15 @@ describe('JobPage', () => {
       delete answers.artifact;
     }
   });
+
+  it('a job made from your session says so, with a link back to the session', async () => {
+    job = atUiCheck();
+    const plain = answers.job!;
+    answers.job = async () => ({ ...(await (plain as () => Promise<object>)()), fromSession: { id: 's1', title: 'Refund sprint' } });
+    try {
+      render(<JobPage id="job-3811" />);
+      const link = await screen.findByRole('link', { name: 'Refund sprint' });
+      expect(link.getAttribute('href')).toBe('#/sessions/s1');
+    } finally { answers.job = plain; }
+  });
 });

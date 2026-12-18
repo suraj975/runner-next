@@ -920,7 +920,7 @@ export async function runLoop(deps: RunnerDeps, signal: AbortSignal): Promise<vo
   signal.addEventListener('abort', () => signIns.stop(), { once: true });
   const sessions = new SessionWorker({
     client, adapters: deps.adapters, dataDir: cfg.dataDir, repoIds: cfg.repoIds, env: deps.env, allowApiKey: cfg.allowApiKey,
-    secrets: deps.secrets, runnerName: cfg.name, log,
+    secrets: deps.secrets, runnerName: cfg.name, log, controlPlaneUrl: cfg.controlPlaneUrl,
   });
   // Secrets set or deleted on the Runners page; the hello says which of the servers' names this runner's environment has.
   const secrets = async () => {

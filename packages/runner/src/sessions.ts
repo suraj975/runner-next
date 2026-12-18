@@ -23,6 +23,7 @@ export interface SessionClient {
   sessionWork(repoIds: string[]): Promise<SessionWork[]>;
   sessionCommand(id: string, body: unknown): Promise<void>;
   sessionFile(id: string, file: SessionFile): Promise<void>;
+  sessionKey(id: string): Promise<string>;
   mcpServers(): Promise<McpServer[]>;
 }
 
@@ -38,6 +39,8 @@ export interface SessionWorkerDeps {
   log: (line: string) => void;
   /** How long activity gathers before it is sent; a turn's end sends the rest. */
   flushMs?: number;
+  /** Where the session reaches Runner Next's own tools (board 38). */
+  controlPlaneUrl: string;
 }
 
 interface Turn {
@@ -87,6 +90,7 @@ export function sessionNote(jira: boolean): string {
   return [
     'You are running in a Runner Next session. The person reads this chat on the Sessions page of Runner Next, in a browser or its desktop app, not in a terminal: slash commands such as /mcp are not available to them. Connectors are set up on Runner Next\'s Connectors page and its Settings.',
     'Files you make for the person are listed on the session page, where they can open them: say the file name when you make one.',
+    'The runner-next connector is Runner Next itself. With it you make and follow jobs when the person asks: repo_list for the projects, job_create for a job (alsoCovers puts up to 5 more tickets in the same job: one plan, one branch, one pull request), job_add_ticket, job_list, job_get, job_activity, job_wait, job_pause, job_resume and job_cancel. Make the jobs the person asked for, one or several, and say which you made. When the project for a ticket is unclear, ask before you make anything. Approving a plan or a push is never yours: the person does that on the job page.',
     ...(jira ? ['Jira is at $JIRA_URL. When the jira connector\'s tools are refused, use Jira\'s REST API instead: curl -s -u "$JIRA_EMAIL:$JIRA_API_TOKEN" "$JIRA_URL/rest/api/3/search/jql?jql=..." and the other /rest/api/3 endpoints. Never print the token.'] : []),
   ].join('\n\n');
 }
@@ -293,7 +297,7 @@ export class SessionWorker {
     const servers = (await this.d.client.mcpServers()).filter(s => s.enabled && (s.providers as readonly string[]).includes('claude'));
     const env = await this.env(servers, w.jiraUrl);
     const session = await this.d.adapters.claude!.startPlain!({
-      cwd, model: w.model, resumeSessionId: w.providerSessionId, env, mcpServers: await this.connectors(servers, turn.items), chrome: true,
+      cwd, model: w.model, resumeSessionId: w.providerSessionId, env, mcpServers: [...await this.connectors(servers, turn.items), ...await this.runnerNext(w.id, turn.items)], chrome: true,
       appendSystemPrompt: sessionNote(Boolean(env.JIRA_API_TOKEN)),
     });
     const live: Live = {
@@ -319,6 +323,17 @@ export class SessionWorker {
       ...env, ...saved, ...(saved.GITHUB_TOKEN ? { GH_TOKEN: saved.GITHUB_TOKEN } : {}),
       ...(basic && token && jiraUrl ? { JIRA_URL: jiraUrl.replace(/\/$/, ''), JIRA_EMAIL: basic.user, JIRA_API_TOKEN: token } : {}),
     };
+  }
+
+  /** Runner Next's own tools, with a key for this session alone that ends when the session is archived. */
+  private async runnerNext(id: string, items: SessionActivity[]): Promise<McpServerSpec[]> {
+    try {
+      const key = await this.d.client.sessionKey(id);
+      return [{ name: 'runner-next', url: `${this.d.controlPlaneUrl.replace(/\/$/, '')}/mcp`, headers: { Authorization: `Bearer ${key}` } }];
+    } catch (e) {
+      items.push({ kind: 'text', text: `Runner Next's own tools are left out, so jobs cannot be made from here: ${e instanceof Error ? e.message : String(e)}` });
+      return [];
+    }
   }
 
   /** The connectors added in Runner Next for Claude; one this runner cannot fill is left out, and the chat says why. */

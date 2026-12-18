@@ -40,4 +40,10 @@ describe('sessionTranscript (plan 66)', () => {
     expect(lines.map(l => l.kind)).toEqual(['you', 'task', 'own', 'agent']);
     expect(lines[1]).toMatchObject({ what: 'agent', description: 'Map the API', state: 'completed', summary: '12 routes' });
   });
+
+  it('names Runner Next\'s own tools plainly and keeps each tool\'s name', () => {
+    expect(toolLabel('mcp__runner-next__job_create')).toBe('Runner Next · job create');
+    const lines = sessionTranscript(evs({ type: 'turn.activity', items: [{ kind: 'tool', id: 't', name: 'mcp__runner-next__job_create', summary: 'DEMO-1' }] }));
+    expect(lines[0]).toMatchObject({ kind: 'tool', tool: 'mcp__runner-next__job_create' });
+  });
 });

@@ -110,6 +110,10 @@ export class ControlPlaneClient {
     await this.call('POST', `/runner/sessions/${encodeURIComponent(id)}/commands`, body);
   }
 
+  async sessionKey(id: string): Promise<string> {
+    return (await this.call<{ token: string }>('POST', `/runner/sessions/${encodeURIComponent(id)}/key`, {})).body.token;
+  }
+
   async sessionFile(id: string, file: SessionFile): Promise<void> {
     await this.call('POST', `/runner/sessions/${encodeURIComponent(id)}/files`, file);
   }
