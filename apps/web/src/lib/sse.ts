@@ -1,3 +1,4 @@
+import type { SessionEvent } from '@runner-next/core';
 import { loadSettings, type ActivityItem, type StoredEvent } from './api';
 
 export interface StreamHandlers {
@@ -6,15 +7,24 @@ export interface StreamHandlers {
   onState?(connected: boolean): void;
 }
 
-/** SSE over fetch, so the bearer token travels in a header rather than the URL. Reconnects from the last seq. */
 export function streamJob(jobId: string, afterSeq: number, handlers: StreamHandlers): () => void {
+  return stream(`/jobs/${jobId}/stream`, afterSeq, handlers);
+}
+
+/** A session's events as they are stored (plan 66). */
+export function streamSession(id: string, afterSeq: number, onEvent: (e: SessionEvent) => void): () => void {
+  return stream(`/sessions/${encodeURIComponent(id)}/stream`, afterSeq, { onEvent: e => onEvent(e as unknown as SessionEvent), onActivity: () => {} });
+}
+
+/** SSE over fetch, so the bearer token travels in a header rather than the URL. Reconnects from the last seq. */
+function stream(path: string, afterSeq: number, handlers: StreamHandlers): () => void {
   const ctrl = new AbortController();
   let lastId = afterSeq;
   const settings = loadSettings();
 
   async function connect(): Promise<void> {
     if (!settings) return;
-    const res = await fetch(`${settings.url.replace(/\/$/, '')}/jobs/${jobId}/stream`, {
+    const res = await fetch(`${settings.url.replace(/\/$/, '')}${path}`, {
       headers: { authorization: `Bearer ${settings.token}`, ...(lastId ? { 'last-event-id': String(lastId) } : {}) },
       signal: ctrl.signal,
     });

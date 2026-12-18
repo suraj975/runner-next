@@ -1,0 +1,336 @@
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { isAbsolute, join, relative } from 'node:path';
+import type { McpServer, SessionActivity, SessionPlace } from '@runner-next/core';
+import type { AgentEvent, AgentSession, McpServerSpec, ProviderAdapter } from '@runner-next/providers';
+import { resolveServers } from './mcp-servers.js';
+import { checkEnv, type SecretStore } from './secrets.js';
+
+/** One session the control plane gives this runner: its waiting messages, or that its turn should stop (plan 66). */
+export interface SessionWork {
+  id: string;
+  place: SessionPlace;
+  repoPath: string | null;
+  model: string;
+  providerSessionId: string | null;
+  messages: Array<{ seq: number; text: string; at: string }>;
+  stop: boolean;
+  jiraUrl: string | null;
+}
+
+export interface SessionFile { path: string; modifiedAt: string; contentBase64: string }
+
+export interface SessionClient {
+  sessionWork(repoIds: string[]): Promise<SessionWork[]>;
+  sessionCommand(id: string, body: unknown): Promise<void>;
+  sessionFile(id: string, file: SessionFile): Promise<void>;
+  mcpServers(): Promise<McpServer[]>;
+}
+
+export interface SessionWorkerDeps {
+  client: SessionClient;
+  adapters: Record<string, ProviderAdapter>;
+  dataDir: string;
+  repoIds: string[];
+  env: Record<string, string | undefined>;
+  allowApiKey: boolean;
+  secrets: Pick<SecretStore, 'get'>;
+  runnerName: string;
+  log: (line: string) => void;
+  /** How long activity gathers before it is sent; a turn's end sends the rest. */
+  flushMs?: number;
+}
+
+interface Turn {
+  items: SessionActivity[];
+  /** The control plane refused the turn: what comes until its end is dropped. */
+  refused: boolean;
+  timer: NodeJS.Timeout;
+  ended: Promise<void>;
+  end: () => void;
+}
+
+interface Live {
+  id: string;
+  session: AgentSession;
+  events: AsyncIterator<AgentEvent>;
+  model: string;
+  cwd: string;
+  /** Files are listed from the folder itself; elsewhere only the files Claude wrote are. */
+  ownFolder: boolean;
+  providerSessionId: string | null;
+  turn: Turn | null;
+  /** Opening a turn, by a message or by Claude itself, happens one at a time. */
+  lock: Promise<unknown>;
+  /** Agent tool uses: their rows come from the agent's own start and end. */
+  agentTools: Set<string>;
+  written: Set<string>;
+  sent: Map<string, string>;
+}
+
+const API_KEYS = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'];
+const AGENT_TOOLS = new Set(['Agent', 'Task']);
+const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
+const FILE_LIMIT = 2 * 1024 * 1024;
+const MAX_FILES = 50;
+
+/** A tool use in one line: what it works on, never its whole input. */
+export function toolSummary(name: string, input: unknown): string {
+  const i = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
+  const known = ['command', 'file_path', 'path', 'pattern', 'url', 'query', 'description'].map(k => i[k]).find(v => typeof v === 'string');
+  const value = known ?? (name.startsWith('mcp__') ? Object.values(i).find(v => typeof v === 'string') : undefined);
+  const line = typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '';
+  return line.length > 160 ? `${line.slice(0, 159)}…` : line;
+}
+
+/** What Claude is told about where it runs: the person reads the chat on a page, not in a terminal. */
+export function sessionNote(jira: boolean): string {
+  return [
+    'You are running in a Runner Next session. The person reads this chat on the Sessions page of Runner Next, in a browser or its desktop app, not in a terminal: slash commands such as /mcp are not available to them. Connectors are set up on Runner Next\'s Connectors page and its Settings.',
+    'Files you make for the person are listed on the session page, where they can open them: say the file name when you make one.',
+    ...(jira ? ['Jira is at $JIRA_URL. When the jira connector\'s tools are refused, use Jira\'s REST API instead: curl -s -u "$JIRA_EMAIL:$JIRA_API_TOKEN" "$JIRA_URL/rest/api/3/search/jql?jql=..." and the other /rest/api/3 endpoints. Never print the token.'] : []),
+  ].join('\n\n');
+}
+
+function listFiles(dir: string): string[] {
+  const out: string[] = [];
+  const walk = (d: string, depth: number) => {
+    for (const e of readdirSync(d, { withFileTypes: true })) {
+      if (e.name.startsWith('.') || e.name === 'node_modules') continue;
+      const p = join(d, e.name);
+      if (e.isDirectory() && depth < 3) walk(p, depth + 1);
+      else if (e.isFile()) out.push(p);
+    }
+  };
+  walk(dir, 0);
+  return out;
+}
+
+/**
+ * Runs plain sessions on this runner: Claude as the person runs it, with their settings, in the session's folder,
+ * resuming its conversation. It reads each conversation all the time, so what Claude does by itself between
+ * messages, as when an agent it started reports back, shows as a turn of its own.
+ */
+export class SessionWorker {
+  private readonly live = new Map<string, Live>();
+  private readonly running = new Set<string>();
+
+  constructor(private readonly d: SessionWorkerDeps) {}
+
+  async poll(): Promise<void> {
+    for (const w of await this.d.client.sessionWork(this.d.repoIds)) {
+      if (w.stop) {
+        await this.live.get(w.id)?.session.interrupt().catch(e => this.d.log(`session ${w.id}: stop failed: ${String(e)}`));
+        continue;
+      }
+      if (this.running.has(w.id) || w.messages.length === 0) continue;
+      this.running.add(w.id);
+      void this.message(w).catch(e => this.d.log(`session ${w.id}: ${e instanceof Error ? e.message : String(e)}`)).finally(() => this.running.delete(w.id));
+    }
+  }
+
+  async closeAll(): Promise<void> {
+    for (const l of this.live.values()) await l.session.close().catch(() => {});
+    this.live.clear();
+  }
+
+  private send(id: string, body: unknown): Promise<void> {
+    return this.d.client.sessionCommand(id, body);
+  }
+
+  /** A turn for the person's waiting messages. */
+  private async message(w: SessionWork): Promise<void> {
+    const upToSeq = w.messages.at(-1)!.seq;
+    const held = this.live.get(w.id);
+    if (held) {
+      const opened = await this.openTurn(held, upToSeq);
+      if (!opened) return;
+      if (w.model && w.model !== held.model) { await held.session.setModel(w.model); held.model = w.model; }
+      await held.session.send(w.messages.map(m => m.text).join('\n\n'));
+      await opened.ended;
+      return;
+    }
+    // A refusal here means another runner, or a turn of Claude's own, came first.
+    try {
+      await this.send(w.id, { type: 'startTurn', upToSeq, ...(w.providerSessionId ? { resumed: true } : {}) });
+    } catch (e) {
+      this.d.log(`session ${w.id}: not taken: ${e instanceof Error ? e.message : String(e)}`);
+      return;
+    }
+    const cwd = this.folder(w);
+    const problem = typeof cwd === 'object' ? cwd.error : !this.d.adapters.claude?.startPlain ? 'Claude is not set up on this runner.' : null;
+    if (problem) {
+      await this.send(w.id, { type: 'endTurn', reason: 'error', usd: null, providerSessionId: w.providerSessionId, error: problem });
+      return;
+    }
+    const turn = this.newTurn(w.id);
+    let live: Live;
+    try {
+      live = await this.start(w, cwd as string, turn);
+    } catch (e) {
+      clearInterval(turn.timer);
+      await this.send(w.id, { type: 'endTurn', reason: 'error', usd: null, providerSessionId: w.providerSessionId, error: `Claude did not start: ${e instanceof Error ? e.message : String(e)}` });
+      return;
+    }
+    live.turn = turn;
+    void this.pump(live);
+    await live.session.send(w.messages.map(m => m.text).join('\n\n'));
+    await turn.ended;
+  }
+
+  private newTurn(id: string): Turn {
+    let end = () => {};
+    const ended = new Promise<void>(r => { end = r; });
+    const turn: Turn = { items: [], refused: false, ended, end, timer: setInterval(() => void this.flush(id, turn), this.d.flushMs ?? 700) };
+    return turn;
+  }
+
+  private async flush(id: string, turn: Turn): Promise<void> {
+    if (turn.refused || turn.items.length === 0) return;
+    await this.send(id, { type: 'record', items: turn.items.splice(0) }).catch(e => this.d.log(`session ${id}: ${String(e)}`));
+  }
+
+  /** Opens a turn on a held conversation, for a message (`upToSeq`) or for Claude carrying on by itself (`null`). */
+  private openTurn(live: Live, upToSeq: number | null): Promise<Turn | null> {
+    const next = live.lock.then(async () => {
+      if (live.turn) return null;
+      const turn = this.newTurn(live.id);
+      live.turn = turn;
+      try {
+        await this.send(live.id, { type: 'startTurn', upToSeq });
+        return turn;
+      } catch (e) {
+        this.d.log(`session ${live.id}: turn not opened: ${e instanceof Error ? e.message : String(e)}`);
+        if (upToSeq !== null) { this.closeTurn(live, turn); return null; }
+        turn.refused = true;
+        return turn;
+      }
+    });
+    live.lock = next.catch(() => {});
+    return next;
+  }
+
+  private closeTurn(live: Live, turn: Turn): void {
+    clearInterval(turn.timer);
+    if (live.turn === turn) live.turn = null;
+    turn.end();
+  }
+
+  /** Reads the conversation for as long as it lives: every turn, and what Claude does between them. */
+  private async pump(live: Live): Promise<void> {
+    for (;;) {
+      const next = await live.events.next();
+      if (next.done) {
+        this.live.delete(live.id);
+        const turn = live.turn;
+        if (turn) {
+          await this.flush(live.id, turn);
+          if (!turn.refused) await this.send(live.id, { type: 'endTurn', reason: 'error', usd: null, providerSessionId: live.providerSessionId, error: 'Claude stopped without ending the turn.' }).catch(() => {});
+          this.closeTurn(live, turn);
+        }
+        return;
+      }
+      const ev = next.value;
+      if (ev.type === 'session') { live.providerSessionId = ev.sessionId; continue; }
+      if (ev.type === 'tool_use' && WRITE_TOOLS.has(ev.name)) {
+        const i = ev.input as { file_path?: unknown; notebook_path?: unknown } | null;
+        const p = i?.file_path ?? i?.notebook_path;
+        if (typeof p === 'string') live.written.add(isAbsolute(p) ? p : join(live.cwd, p));
+      }
+      // What an agent does inside is its own; the person sees the agent's row.
+      if ('parent' in ev && ev.parent) continue;
+      if (ev.type === 'tool_use' && AGENT_TOOLS.has(ev.name)) { live.agentTools.add(ev.id); continue; }
+      if (ev.type === 'tool_result' && live.agentTools.delete(ev.id)) continue;
+
+      const turn = live.turn ?? await this.openTurn(live, null) ?? live.turn!;
+      if (ev.type === 'text') turn.items.push({ kind: 'text', text: ev.text });
+      else if (ev.type === 'tool_use') turn.items.push({ kind: 'tool', id: ev.id, name: ev.name, summary: toolSummary(ev.name, ev.input) });
+      else if (ev.type === 'tool_result') turn.items.push({ kind: 'tool_result', id: ev.id, ok: ev.ok });
+      else if (ev.type === 'task') turn.items.push({ kind: 'agent', id: ev.id, what: ev.what, description: ev.description, state: ev.state, ...(ev.summary ? { summary: ev.summary } : {}) });
+      else {
+        if (!turn.refused) {
+          await this.sendFiles(live, turn);
+          await this.flush(live.id, turn);
+          await this.send(live.id, {
+            type: 'endTurn', reason: ev.reason, usd: ev.usage?.usd ?? null, providerSessionId: live.session.sessionId ?? live.providerSessionId, ...(ev.error ? { error: ev.error } : {}),
+          }).catch(e => this.d.log(`session ${live.id}: ${String(e)}`));
+        }
+        this.closeTurn(live, turn);
+      }
+    }
+  }
+
+  /** New or changed files the session made, up to 2 MB each, so the page can open them. */
+  private async sendFiles(live: Live, turn: Turn): Promise<void> {
+    const paths = live.ownFolder ? listFiles(live.cwd) : [...live.written].filter(p => existsSync(p));
+    const files = paths.map(p => ({ p, st: statSync(p) })).sort((a, b) => b.st.mtimeMs - a.st.mtimeMs).slice(0, MAX_FILES);
+    for (const { p, st } of files) {
+      const name = live.ownFolder ? relative(live.cwd, p) : p;
+      const stamp = `${st.size}:${st.mtimeMs}`;
+      if (live.sent.get(name) === stamp) continue;
+      live.sent.set(name, stamp);
+      if (st.size > FILE_LIMIT) {
+        turn.items.push({ kind: 'text', text: `${name} is over 2 MB, so the page does not show it; it is at ${p} on runner ${this.d.runnerName}.` });
+        continue;
+      }
+      await this.d.client.sessionFile(live.id, { path: name, modifiedAt: st.mtime.toISOString(), contentBase64: readFileSync(p).toString('base64') })
+        .catch(e => this.d.log(`session ${live.id}: file ${name}: ${String(e)}`));
+    }
+  }
+
+  private folder(w: SessionWork): string | { error: string } {
+    if (w.place.kind === 'none') {
+      const dir = join(this.d.dataDir, 'sessions', w.id);
+      mkdirSync(dir, { recursive: true });
+      return dir;
+    }
+    const dir = w.place.kind === 'repo' ? w.repoPath : w.place.path;
+    if (!dir) return { error: 'This project has no checkout on this runner.' };
+    if (!existsSync(dir) || !statSync(dir).isDirectory()) return { error: `${dir} is not a folder on runner ${this.d.runnerName}.` };
+    return dir;
+  }
+
+  private async start(w: SessionWork, cwd: string, turn: Turn): Promise<Live> {
+    const servers = (await this.d.client.mcpServers()).filter(s => s.enabled && (s.providers as readonly string[]).includes('claude'));
+    const env = await this.env(servers, w.jiraUrl);
+    const session = await this.d.adapters.claude!.startPlain!({
+      cwd, model: w.model, resumeSessionId: w.providerSessionId, env, mcpServers: await this.connectors(servers, turn.items), chrome: true,
+      appendSystemPrompt: sessionNote(Boolean(env.JIRA_API_TOKEN)),
+    });
+    const live: Live = {
+      id: w.id, session, events: session.events()[Symbol.asyncIterator](), model: w.model, cwd, ownFolder: w.place.kind === 'none',
+      providerSessionId: w.providerSessionId, turn: null, lock: Promise.resolve(), agentTools: new Set(), written: new Set(), sent: new Map(),
+    };
+    this.live.set(w.id, live);
+    return live;
+  }
+
+  /**
+   * The runner's environment with the code-host tokens from Settings, so git, gh and az can push and open pull
+   * requests; and with the Jira connector's account, so Jira's REST API works where its MCP server refuses the token.
+   */
+  private async env(servers: McpServer[], jiraUrl: string | null): Promise<Record<string, string>> {
+    const env: Record<string, string> = {};
+    for (const [k, v] of Object.entries(this.d.env)) if (v !== undefined && (this.d.allowApiKey || !API_KEYS.includes(k))) env[k] = v;
+    const saved = await checkEnv(this.d.secrets);
+    const jira = servers.find(s => s.connector === 'jira');
+    const basic = jira?.basicFrom ? Object.values(jira.basicFrom)[0] : undefined;
+    const token = basic ? await this.d.secrets.get(basic.secret) ?? this.d.env[basic.secret] : undefined;
+    return {
+      ...env, ...saved, ...(saved.GITHUB_TOKEN ? { GH_TOKEN: saved.GITHUB_TOKEN } : {}),
+      ...(basic && token && jiraUrl ? { JIRA_URL: jiraUrl.replace(/\/$/, ''), JIRA_EMAIL: basic.user, JIRA_API_TOKEN: token } : {}),
+    };
+  }
+
+  /** The connectors added in Runner Next for Claude; one this runner cannot fill is left out, and the chat says why. */
+  private async connectors(servers: McpServer[], items: SessionActivity[]): Promise<McpServerSpec[]> {
+    const out: McpServerSpec[] = [];
+    for (const s of servers) {
+      try {
+        out.push(...await resolveServers([s], { env: this.d.env, secrets: this.d.secrets, runner: this.d.runnerName }));
+      } catch (e) {
+        items.push({ kind: 'text', text: `Connector ${s.name} is left out: ${e instanceof Error ? e.message : String(e)}` });
+      }
+    }
+    return out;
+  }
+}

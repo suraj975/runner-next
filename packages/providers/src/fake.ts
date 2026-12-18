@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { AsyncQueue } from './queue.js';
-import type { AgentEvent, AgentSession, ModelInfo, ProviderAdapter, SessionOptions } from './types.js';
+import type { AgentEvent, AgentSession, ModelInfo, PlainSessionOptions, ProviderAdapter, SessionOptions } from './types.js';
 
 export type FakeStep =
   | { say: string }
@@ -11,11 +11,14 @@ export type FakeStep =
   | { sleep: number }
   /** The account's usage limit refuses the request: the agent says this line and the turn ends there. */
   | { limit: string }
-  | { endTurn: { usd: number } };
+  | { endTurn: { usd: number } }
+  /** An event as it is, such as a subagent's text or a task; between turns it arrives as Claude carrying on by itself. */
+  | { event: AgentEvent };
 
 export type FakeScript = (opts: SessionOptions, received: string[]) => FakeStep[];
 
-interface Record { opts: SessionOptions; received: string[]; interrupted: number; model: string; closed: boolean }
+/** `plain`: the options of a plain session (plan 66), which the script sees as a session with no tools. */
+interface Record { opts: SessionOptions; received: string[]; interrupted: number; model: string; closed: boolean; plain?: PlainSessionOptions; wake?: () => Promise<void> }
 
 const tick = (ms = 0) => new Promise<void>(r => setTimeout(r, ms));
 
@@ -63,6 +66,11 @@ class FakeSession implements AgentSession {
     this.rec.model = model;
   }
 
+  /** Claude carrying on by itself, as when an agent it started reports back: a turn no message started. */
+  async wake(): Promise<void> {
+    if (!this.running) await this.runTurn();
+  }
+
   async close(): Promise<void> {
     this.rec.closed = true;
     this.interruptFlag = true;
@@ -90,6 +98,7 @@ class FakeSession implements AgentSession {
       }
       if ('sleep' in step) { await tick(step.sleep); continue; }
       if ('say' in step) { this.queue.push({ type: 'text', text: step.say }); continue; }
+      if ('event' in step) { this.queue.push(step.event); continue; }
       if ('write' in step) {
         const file = resolve(this.rec.opts.cwd, step.write.path);
         const ok = this.useTool('Write', { file_path: file, content: step.write.content }, async () => {
@@ -157,5 +166,17 @@ export class FakeAdapter implements ProviderAdapter {
     const rec: Record = { opts, received: [], interrupted: 0, model: opts.model, closed: false };
     this.sessions.push(rec);
     return new FakeSession(opts.resumeSessionId ?? `fake-session-${++this.n}`, this.script, rec);
+  }
+
+  async startPlain(plain: PlainSessionOptions): Promise<AgentSession> {
+    const opts: SessionOptions = {
+      cwd: plain.cwd, access: 'write', writablePaths: [], deniedReadPaths: [], allowedDomains: [], excludedCommands: [], model: plain.model,
+      systemPrompt: '', skills: [], tools: [], resumeSessionId: plain.resumeSessionId, env: plain.env, mcpServers: plain.mcpServers, beforeTool: () => ({ allow: true }),
+    };
+    const rec: Record = { opts, received: [], interrupted: 0, model: plain.model, closed: false, plain };
+    this.sessions.push(rec);
+    const session = new FakeSession(plain.resumeSessionId ?? `fake-session-${++this.n}`, this.script, rec);
+    rec.wake = () => session.wake();
+    return session;
   }
 }

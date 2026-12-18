@@ -27,6 +27,7 @@ import { browserMcpServer, downloadsDirOf } from './browser-mcp.js';
 import { defaultSpawnLogin, SignInWorker, type SpawnLogin } from './sign-in.js';
 import { bringDependencyDirs, DependencyDirError } from './dependency-dirs.js';
 import { withoutMcpEnv } from './mcp-servers.js';
+import { SessionWorker } from './sessions.js';
 import { applyPendingSecrets, checkEnv, withSavedSecrets, type SecretStore } from './secrets.js';
 import { takeConnectorRequests } from './connector-requests.js';
 import { localAgents, type LocalAgentsDeps } from './local-agents.js';
@@ -917,6 +918,10 @@ export async function runLoop(deps: RunnerDeps, signal: AbortSignal): Promise<vo
     onSignedIn: () => { greeted = false; models = null; },
   });
   signal.addEventListener('abort', () => signIns.stop(), { once: true });
+  const sessions = new SessionWorker({
+    client, adapters: deps.adapters, dataDir: cfg.dataDir, repoIds: cfg.repoIds, env: deps.env, allowApiKey: cfg.allowApiKey,
+    secrets: deps.secrets, runnerName: cfg.name, log,
+  });
   // Secrets set or deleted on the Runners page; the hello says which of the servers' names this runner's environment has.
   const secrets = async () => {
     const used = await applyPendingSecrets({ client, store: deps.secrets, log });
@@ -937,6 +942,7 @@ export async function runLoop(deps: RunnerDeps, signal: AbortSignal): Promise<vo
     await hello();
     await cleanup();
     await signIns.poll().catch(e => log(`sign-ins: ${e instanceof Error ? e.message : String(e)}`));
+    await sessions.poll().catch(e => log(`sessions: ${e instanceof Error ? e.message : String(e)}`));
     let claimed: Claim | null = null;
     if (state.phaseRunning.size < cfg.maxActiveJobs) {
       try {
@@ -959,6 +965,7 @@ export async function runLoop(deps: RunnerDeps, signal: AbortSignal): Promise<vo
     await sleep(cfg.pollSeconds * 1000, signal);
   }
   for (const live of state.sessions.values()) await live.session.interrupt().catch(() => {});
+  await sessions.closeAll();
   await state.previews.stopAll();
   await Promise.all(drives.values());
 }

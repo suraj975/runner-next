@@ -1,12 +1,13 @@
 import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
 import { ZodError, z } from 'zod';
 import {
-  CommandError, TEMPLATES, templateFor, allowedActions, gateSubject, JOB_STATUSES, planProblems,
+  CommandError, SessionError, TEMPLATES, templateFor, allowedActions, gateSubject, JOB_STATUSES, planProblems,
   type Actor, type JobId, type JobState, type JobStatus,
 } from '@runner-next/core';
 import type { Dispatcher } from './dispatch.js';
 import type { EventStore } from './store.js';
 import type { LeaseStore } from './leases.js';
+import { SessionStore, registerSessionRoutes } from './sessions.js';
 import { HttpError, authenticate, authenticateScoped, type TokenStore } from './auth.js';
 import { openSse, type EventBus } from './sse.js';
 import { jobCard } from './cards.js';
@@ -123,6 +124,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   app.setErrorHandler((err, req, reply) => {
     if (err instanceof HttpError) return reply.status(err.statusCode).send({ code: err.code ?? 'error', message: err.message });
     if (err instanceof CommandError) return reply.status(409).send({ code: err.code, message: err.message });
+    if (err instanceof SessionError) return reply.status(err.code.endsWith('_not_found') ? 404 : 409).send({ code: err.code, message: err.message });
     if (err instanceof ZodError) return reply.status(400).send({ code: 'invalid_request', message: err.issues.map(i => `${i.path.join('.')}: ${i.message}`).join('; ') });
     const e = err as { statusCode?: number; message: string; code?: string };
     if (e.code === 'FST_ERR_CTP_BODY_TOO_LARGE' && (req.routeOptions.url === '/jobs/:id/uploads' || req.routeOptions.url === '/uploads')) {
@@ -172,6 +174,8 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   registerLinkRuleRoutes(app, { rules: linkRules, clock: () => new Date().toISOString() });
   const lessons = new Lessons(deps.db, repos, newId);
   registerLessonRoutes(app, { lessons, clock: () => new Date().toISOString() });
+  registerSessionRoutes(app, { sessions: new SessionStore(deps.db), repos, newId, clock: () => new Date().toISOString(), jiraUrl: () => deps.jira.baseUrl(),
+    links: repoId => ({ jira: deps.jira.baseUrl(), projects: store.ticketProjects(), code: repoId ? store.repoWeb(repoId) : null, rules: linkRules.list(), jobProjects: store.jobProjects() }) });
   const ops = { dispatcher, store, config, repos, newId, tracker: deps.tracker, uploads };
 
   registerMcpRoute(app, { ...ops, bus, leases: deps.leases, skillLibrary, skillTemplates, mcpServers, secrets: deps.secrets, allowedDomains, lessons });

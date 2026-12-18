@@ -1,0 +1,233 @@
+import { z } from 'zod';
+import type { Actor } from './events.js';
+
+/** Where a session works (plan 66): a folder of its own, a repo's checkout on the runner, or any folder there. */
+export type SessionPlace = { kind: 'none' } | { kind: 'repo'; repoId: string } | { kind: 'folder'; path: string };
+export type SessionAccess = 'full' | 'ask';
+export type SessionStatus = 'idle' | 'waiting' | 'working' | 'stopping';
+export type SessionTurnEnd = 'completed' | 'interrupted' | 'error' | 'usage_limit';
+
+/** What the runner reports from a turn; a tool use carries a one-line summary of its input, not the input. */
+export type SessionActivity =
+  | { kind: 'text'; text: string }
+  | { kind: 'tool'; id: string; name: string; summary: string }
+  | { kind: 'tool_result'; id: string; ok: boolean }
+  /** An agent or background command Claude started; the same id comes again as it ends. */
+  | { kind: 'agent'; id: string; what: 'agent' | 'command'; description: string; state: SessionAgentState; summary?: string };
+
+export type SessionAgentState = 'running' | 'completed' | 'failed' | 'stopped';
+
+export const SessionPlaceSchema: z.ZodType<SessionPlace> = z.union([
+  z.object({ kind: z.literal('none') }),
+  z.object({ kind: z.literal('repo'), repoId: z.string().min(1) }),
+  z.object({ kind: z.literal('folder'), path: z.string().min(1) }),
+]);
+
+export const SessionActivitySchema: z.ZodType<SessionActivity> = z.union([
+  z.object({ kind: z.literal('text'), text: z.string() }),
+  z.object({ kind: z.literal('tool'), id: z.string(), name: z.string(), summary: z.string() }),
+  z.object({ kind: z.literal('tool_result'), id: z.string(), ok: z.boolean() }),
+  z.object({
+    kind: z.literal('agent'), id: z.string(), what: z.enum(['agent', 'command']), description: z.string(),
+    state: z.enum(['running', 'completed', 'failed', 'stopped']), summary: z.string().optional(),
+  }),
+]);
+
+type Body =
+  | { type: 'session.created'; provider: 'claude'; model: string }
+  | { type: 'session.configured'; place?: SessionPlace; model?: string; access?: SessionAccess }
+  | { type: 'session.renamed'; title: string }
+  | { type: 'message.sent'; text: string }
+  /**
+   * `upToSeq`: the last message this turn takes; later ones wait for the next turn. `null`: Claude carried on by
+   * itself, as when an agent it started reported back. `resumed`: the conversation's process was started again,
+   * so agents of the old one are gone.
+   */
+  | { type: 'turn.started'; upToSeq: number | null; resumed?: boolean }
+  | { type: 'turn.activity'; items: SessionActivity[] }
+  | { type: 'turn.ended'; reason: SessionTurnEnd; usd: number | null; providerSessionId: string | null; error?: string }
+  | { type: 'stop.requested' }
+  | { type: 'session.archived' };
+
+export type SessionEventBody = Body & { sessionId: string; at: string; actor: Actor };
+export type SessionEvent = SessionEventBody & { seq: number };
+
+export type SessionCommand =
+  | { type: 'create'; sessionId: string; model: string }
+  | { type: 'configure'; place?: SessionPlace; model?: string; access?: SessionAccess }
+  | { type: 'rename'; title: string }
+  | { type: 'send'; text: string }
+  | { type: 'startTurn'; upToSeq: number | null; resumed?: boolean }
+  | { type: 'record'; items: SessionActivity[] }
+  | { type: 'endTurn'; reason: SessionTurnEnd; usd: number | null; providerSessionId: string | null; error?: string }
+  | { type: 'stop' }
+  | { type: 'archive' };
+
+export interface SessionState {
+  id: string;
+  title: string;
+  place: SessionPlace;
+  provider: 'claude';
+  model: string;
+  access: SessionAccess;
+  status: SessionStatus;
+  /** The runner that took the last turn; the next turns go to it while it has the conversation. */
+  runnerId: string | null;
+  /** The runner running a turn now. */
+  turnRunner: string | null;
+  /** A message was sent: where the session works is fixed from then on. */
+  started: boolean;
+  providerSessionId: string | null;
+  /** Messages no turn has taken yet. */
+  pending: Array<{ seq: number; text: string; at: string }>;
+  usd: number;
+  turns: number;
+  /** Agents and background commands still running, in or between turns. */
+  agentsRunning: number;
+  lastError: string | null;
+  archived: boolean;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+  lastSeq: number;
+}
+
+export type SessionErrorCode =
+  | 'session_not_found' | 'session_place_locked' | 'session_archived' | 'session_busy' | 'session_empty_message'
+  | 'session_not_working' | 'session_nothing_waiting' | 'session_folder_relative' | 'session_access_unavailable' | 'session_exists'
+  | 'session_file_not_found';
+
+export class SessionError extends Error {
+  constructor(public code: SessionErrorCode, message: string) {
+    super(message);
+    this.name = 'SessionError';
+  }
+}
+
+const NEW_TITLE = 'New session';
+
+function titleFrom(text: string): string {
+  const line = text.trim().split('\n')[0]!.trim();
+  return line.length > 80 ? `${line.slice(0, 79)}…` : line;
+}
+
+/** The session as its events say it is. Nothing else sets the status. */
+export function reduceSession(events: SessionEvent[]): SessionState {
+  const first = events[0];
+  if (!first || first.type !== 'session.created') throw new SessionError('session_not_found', 'a session starts with session.created');
+  const s: SessionState = {
+    id: first.sessionId, title: NEW_TITLE, place: { kind: 'none' }, provider: first.provider, model: first.model, access: 'full',
+    status: 'idle', runnerId: null, turnRunner: null, started: false, providerSessionId: null, pending: [], usd: 0, turns: 0, agentsRunning: 0, lastError: null, archived: false,
+    createdBy: first.actor.id, createdAt: first.at, updatedAt: first.at, lastSeq: first.seq,
+  };
+  let titled = false;
+  let stopAsked = false;
+  const agents = new Map<string, SessionAgentState>();
+  for (const e of events.slice(1)) {
+    s.updatedAt = e.at;
+    s.lastSeq = e.seq;
+    switch (e.type) {
+      case 'session.configured':
+        if (e.place) s.place = e.place;
+        if (e.model) s.model = e.model;
+        if (e.access) s.access = e.access;
+        break;
+      case 'session.renamed':
+        s.title = e.title;
+        titled = true;
+        break;
+      case 'message.sent':
+        s.pending.push({ seq: e.seq, text: e.text, at: e.at });
+        s.started = true;
+        if (!titled) { s.title = titleFrom(e.text); titled = true; }
+        break;
+      case 'turn.started':
+        s.turnRunner = e.actor.id;
+        s.runnerId = e.actor.id;
+        if (e.upToSeq !== null) { const upTo = e.upToSeq; s.pending = s.pending.filter(m => m.seq > upTo); }
+        if (e.resumed) agents.clear();
+        s.lastError = null;
+        break;
+      case 'turn.ended':
+        s.turnRunner = null;
+        stopAsked = false;
+        s.turns += 1;
+        if (e.usd !== null) s.usd += e.usd;
+        if (e.providerSessionId) s.providerSessionId = e.providerSessionId;
+        s.lastError = e.reason === 'error' || e.reason === 'usage_limit' ? e.error ?? 'The turn failed.' : null;
+        break;
+      case 'stop.requested':
+        // Before a runner takes them, a stop withdraws the waiting messages.
+        if (s.turnRunner) stopAsked = true;
+        else s.pending = [];
+        break;
+      case 'turn.activity':
+        for (const item of e.items) if (item.kind === 'agent') agents.set(item.id, item.state);
+        break;
+      case 'session.archived':
+        s.archived = true;
+        break;
+      default:
+        break;
+    }
+  }
+  s.agentsRunning = [...agents.values()].filter(a => a === 'running').length;
+  s.status = s.turnRunner ? (stopAsked ? 'stopping' : 'working') : s.pending.length ? 'waiting' : 'idle';
+  return s;
+}
+
+const ABSOLUTE = /^(\/|[A-Za-z]:[\\/]|\\\\)/;
+
+export interface SessionContext { now: string; actor: Actor }
+
+/** A command as events, or a refusal with a code. */
+export function decideSession(state: SessionState | null, c: SessionCommand, ctx: SessionContext): SessionEventBody[] {
+  const base = { at: ctx.now, actor: ctx.actor };
+  if (c.type === 'create') {
+    if (state) throw new SessionError('session_exists', `session ${c.sessionId} already exists`);
+    return [{ ...base, sessionId: c.sessionId, type: 'session.created', provider: 'claude', model: c.model }];
+  }
+  if (!state) throw new SessionError('session_not_found', 'no such session');
+  const ev = (body: Body): SessionEventBody[] => [{ ...base, sessionId: state.id, ...body }];
+  const runnerHolds = () => {
+    if (state.turnRunner !== ctx.actor.id) throw new SessionError('session_busy', 'this runner does not hold the session\'s turn');
+  };
+  switch (c.type) {
+    case 'configure': {
+      if (state.archived) throw new SessionError('session_archived', 'the session is archived');
+      if (c.place) {
+        if (state.started)
+          throw new SessionError('session_place_locked', 'where a session works is fixed after its first message; start a new session to work somewhere else');
+        if (c.place.kind === 'folder' && !ABSOLUTE.test(c.place.path))
+          throw new SessionError('session_folder_relative', 'give the folder as a full path on the runner machine');
+      }
+      if (c.access === 'ask') throw new SessionError('session_access_unavailable', 'Ask first is not built yet; sessions run with full access');
+      return ev({ type: 'session.configured', ...(c.place ? { place: c.place } : {}), ...(c.model ? { model: c.model } : {}), ...(c.access ? { access: c.access } : {}) });
+    }
+    case 'rename': {
+      const title = c.title.trim();
+      if (!title) throw new SessionError('session_empty_message', 'a title cannot be empty');
+      return ev({ type: 'session.renamed', title: title.slice(0, 120) });
+    }
+    case 'send':
+      if (state.archived) throw new SessionError('session_archived', 'the session is archived');
+      if (!c.text.trim()) throw new SessionError('session_empty_message', 'write a message first');
+      return ev({ type: 'message.sent', text: c.text });
+    case 'startTurn':
+      if (state.turnRunner) throw new SessionError('session_busy', 'another turn is running');
+      if (c.upToSeq !== null && !state.pending.some(m => m.seq <= c.upToSeq!)) throw new SessionError('session_nothing_waiting', 'no message waits for this turn');
+      return ev({ type: 'turn.started', upToSeq: c.upToSeq, ...(c.resumed ? { resumed: true } : {}) });
+    case 'record':
+      runnerHolds();
+      return c.items.length ? ev({ type: 'turn.activity', items: c.items }) : [];
+    case 'endTurn':
+      runnerHolds();
+      return ev({ type: 'turn.ended', reason: c.reason, usd: c.usd, providerSessionId: c.providerSessionId, ...(c.error ? { error: c.error } : {}) });
+    case 'stop':
+      if (state.status === 'idle') throw new SessionError('session_not_working', 'nothing is running');
+      if (state.status === 'stopping') return [];
+      return ev({ type: 'stop.requested' });
+    case 'archive':
+      return state.archived ? [] : ev({ type: 'session.archived' });
+  }
+}

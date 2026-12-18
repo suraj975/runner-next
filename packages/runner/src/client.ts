@@ -1,6 +1,7 @@
 import type { Environment, JobId, JobState, KeptLesson, McpServer, MessageAttachment, ModelInfo, PhaseRunId, RepoProfile, Skill } from '@runner-next/core';
 import type { PendingSecret } from './secrets.js';
 import type { ConnectorAnswer, ConnectorRequest } from './connector-requests.js';
+import type { SessionFile, SessionWork } from './sessions.js';
 
 export class ControlPlaneError extends Error {
   constructor(public readonly code: string, public readonly status: number, message: string) {
@@ -98,6 +99,19 @@ export class ControlPlaneClient {
   /** The enabled servers added on the MCP servers page; each phase takes the ones for its phase and agent. */
   async mcpServers(): Promise<McpServer[]> {
     return (await this.call<{ servers: McpServer[] }>('GET', '/runner/mcp-servers')).body.servers;
+  }
+
+  /** Sessions with messages for this runner, or a turn it should stop (plan 66). */
+  async sessionWork(repoIds: string[]): Promise<SessionWork[]> {
+    return (await this.call<{ sessions: SessionWork[] }>('GET', `/runner/sessions/work?repoIds=${encodeURIComponent(repoIds.join(','))}`)).body.sessions;
+  }
+
+  async sessionCommand(id: string, body: unknown): Promise<void> {
+    await this.call('POST', `/runner/sessions/${encodeURIComponent(id)}/commands`, body);
+  }
+
+  async sessionFile(id: string, file: SessionFile): Promise<void> {
+    await this.call('POST', `/runner/sessions/${encodeURIComponent(id)}/files`, file);
   }
 
   async claim(repoIds: string[]): Promise<Claim | null> {

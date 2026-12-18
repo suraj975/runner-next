@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { AsyncQueue } from './queue.js';
 import { claudeCommand } from './claude-command.js';
 import { tmpdir } from 'node:os';
-import type { AgentEvent, AgentSession, ModelInfo, ProviderAdapter, SessionOptions } from './types.js';
+import type { AgentEvent, AgentSession, McpServerSpec, ModelInfo, PlainSessionOptions, ProviderAdapter, SessionOptions } from './types.js';
 
 const READ_TOOLS = ['Read', 'Glob', 'Grep', 'Bash', 'TodoWrite'];
 const EDIT_TOOLS = ['Edit', 'Write', 'NotebookEdit'];
@@ -91,9 +91,7 @@ export function toClaudeOptions(opts: SessionOptions): Options & Record<string, 
     ...(opts.resumeSessionId ? { resume: opts.resumeSessionId } : {}),
     // Repository-supplied agent config is not trusted (design section 10).
     settingSources: [],
-    mcpServers: { [RUNNER_SERVER]: server, ...Object.fromEntries(extra.map(m => [m.name, 'url' in m
-      ? { type: 'http' as const, url: m.url, ...(m.headers ? { headers: m.headers } : {}) }
-      : { type: 'stdio' as const, command: m.command, args: m.args, ...(m.env ? { env: m.env } : {}) }])) },
+    mcpServers: { [RUNNER_SERVER]: server, ...sdkServers(extra) },
     permissionMode: 'dontAsk',
     ...withRunnerShell(opts, toolLists(opts, [...runnerTools, ...extra.flatMap(m => m.enabledTools ? m.enabledTools.map(t => `mcp__${m.name}__${t}`) : [`mcp__${m.name}`])])),
     hooks: {
@@ -109,6 +107,53 @@ export function toClaudeOptions(opts: SessionOptions): Options & Record<string, 
     ...(opts.readDirs?.length ? { additionalDirectories: opts.readDirs } : {}),
     systemPrompt: { type: 'preset', preset: 'claude_code', append: withSkills(opts) },
   };
+}
+
+function sdkServers(servers: McpServerSpec[]) {
+  return Object.fromEntries(servers.map(m => [m.name, 'url' in m
+    ? { type: 'http' as const, url: m.url, ...(m.headers ? { headers: m.headers } : {}) }
+    : { type: 'stdio' as const, command: m.command, args: m.args, ...(m.env ? { env: m.env } : {}) }]));
+}
+
+/** A plain session's options (plan 66): the person's settings load, nothing asks, and nothing is fenced in. */
+export function toPlainClaudeOptions(opts: PlainSessionOptions): Options & Record<string, unknown> {
+  return {
+    cwd: opts.cwd,
+    ...(opts.model ? { model: opts.model } : {}),
+    env: opts.env,
+    ...(opts.resumeSessionId ? { resume: opts.resumeSessionId } : {}),
+    settingSources: ['user', 'project', 'local'],
+    permissionMode: 'bypassPermissions',
+    allowDangerouslySkipPermissions: true,
+    mcpServers: sdkServers(opts.mcpServers),
+    ...(opts.chrome ? { extraArgs: { chrome: null } } : {}),
+    systemPrompt: { type: 'preset', preset: 'claude_code', ...(opts.appendSystemPrompt ? { append: opts.appendSystemPrompt } : {}) },
+  };
+}
+
+type TaskMessage = {
+  type: 'system'; subtype: string; task_id: string; description?: string; task_type?: string; subagent_type?: string;
+  status?: string; summary?: string; patch?: { status?: string; description?: string }; ambient?: boolean; skip_transcript?: boolean;
+};
+
+const ENDED = { completed: 'completed', failed: 'failed', stopped: 'stopped', killed: 'stopped' } as const;
+
+/** The SDK's task messages as agent events; `descriptions` keeps each task's description for the messages that lack it. */
+export function taskEvent(m: TaskMessage, descriptions: Map<string, { what: 'agent' | 'command'; description: string }>): Extract<AgentEvent, { type: 'task' }> | null {
+  if (m.subtype === 'task_started') {
+    if (m.ambient || m.skip_transcript) return null;
+    const what = m.task_type === 'local_bash' ? 'command' as const : 'agent' as const;
+    const known = { what, description: m.description ?? '' };
+    descriptions.set(m.task_id, known);
+    return { type: 'task', id: m.task_id, ...known, state: 'running' };
+  }
+  const known = descriptions.get(m.task_id);
+  if (!known) return null;
+  const status = m.subtype === 'task_notification' ? m.status : m.subtype === 'task_updated' ? m.patch?.status : undefined;
+  const state = status ? ENDED[status as keyof typeof ENDED] : undefined;
+  if (!state) return null;
+  descriptions.delete(m.task_id);
+  return { type: 'task', id: m.task_id, ...known, state, ...(m.summary ? { summary: m.summary } : {}) };
 }
 
 interface ResultLike {
@@ -161,11 +206,12 @@ class ClaudeSession implements AgentSession {
   private model: string;
   private interrupted = false;
   private limit: string | null = null;
+  private readonly tasks = new Map<string, { what: 'agent' | 'command'; description: string }>();
 
-  constructor(opts: SessionOptions, private readonly costs: CostTracker) {
+  constructor(opts: Pick<SessionOptions, 'resumeSessionId' | 'model'>, options: Options, private readonly costs: CostTracker) {
     this.id = opts.resumeSessionId;
     this.model = opts.model;
-    this.q = query({ prompt: this.input, options: toClaudeOptions(opts) });
+    this.q = query({ prompt: this.input, options });
     void this.pump();
   }
 
@@ -186,16 +232,21 @@ class ClaudeSession implements AgentSession {
     if (m.type === 'system' && m.subtype === 'init') {
       this.id = m.session_id;
       this.out.push({ type: 'session', sessionId: m.session_id });
+    } else if (m.type === 'system' && m.subtype.startsWith('task_')) {
+      const t = taskEvent(m as unknown as TaskMessage, this.tasks);
+      if (t) this.out.push(t);
     } else if (m.type === 'assistant') {
+      const parent = m.parent_tool_use_id ? { parent: m.parent_tool_use_id } : {};
       // A later answer without the mark means the tool's own retry got through.
       this.limit = usageLimitLine(m as unknown as Parameters<typeof usageLimitLine>[0]);
       for (const block of m.message.content) {
-        if (block.type === 'text') this.out.push({ type: 'text', text: block.text });
-        else if (block.type === 'tool_use') this.out.push({ type: 'tool_use', id: block.id, name: block.name, input: block.input });
+        if (block.type === 'text') this.out.push({ type: 'text', text: block.text, ...parent });
+        else if (block.type === 'tool_use') this.out.push({ type: 'tool_use', id: block.id, name: block.name, input: block.input, ...parent });
       }
     } else if (m.type === 'user' && Array.isArray(m.message.content)) {
+      const parent = m.parent_tool_use_id ? { parent: m.parent_tool_use_id } : {};
       for (const block of m.message.content) {
-        if (block.type === 'tool_result') this.out.push({ type: 'tool_result', id: block.tool_use_id, ok: !block.is_error });
+        if (block.type === 'tool_result') this.out.push({ type: 'tool_result', id: block.tool_use_id, ok: !block.is_error, ...parent });
       }
     } else if (m.type === 'result') {
       const r = m as unknown as ResultLike;
@@ -259,7 +310,11 @@ export class ClaudeAdapter implements ProviderAdapter {
   }
 
   async start(opts: SessionOptions): Promise<AgentSession> {
-    return new ClaudeSession(opts, this.costs);
+    return new ClaudeSession(opts, toClaudeOptions(opts), this.costs);
+  }
+
+  async startPlain(opts: PlainSessionOptions): Promise<AgentSession> {
+    return new ClaudeSession(opts, toPlainClaudeOptions(opts), this.costs);
   }
 
   /** Asks a session that is never sent a prompt, so listing models spends nothing. */

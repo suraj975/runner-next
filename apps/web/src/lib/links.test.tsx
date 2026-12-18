@@ -81,4 +81,12 @@ describe('more links (plan 51)', () => {
     expect(parts('index.ts, utils.mjs, multiply.mjs.bak, old/multiply.mjs')).toEqual([]);
     expect(parts('a/index.ts')).toEqual([{ text: 'a/index.ts', href: '#/jobs/job-1?file=a%2Findex.ts', internal: true }]);
   });
+
+  it('opens a file a session made on the session page', () => {
+    const l: Links = { jira: 'https://acme.atlassian.net', projects: ['EST'], code: null, branch: null, sessionId: 's1', files: ['demo-flowmap.html'] };
+    expect(splitRefs('I made **x**: demo-flowmap.html for EST-3988.', l).filter(p => typeof p !== 'string')).toEqual([
+      { text: 'demo-flowmap.html', href: '#/sessions/s1?file=demo-flowmap.html', internal: true },
+      { text: 'EST-3988', href: 'https://acme.atlassian.net/browse/EST-3988' },
+    ]);
+  });
 });

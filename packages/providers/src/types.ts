@@ -2,11 +2,14 @@ import type { z } from 'zod';
 
 export interface Usage { usd: number | null; inputTokens: number; outputTokens: number; cachedTokens: number; model: string }
 
+/** `parent`: set on what a subagent says and does, its spawning tool use's id; absent for the main conversation. */
 export type AgentEvent =
   | { type: 'session'; sessionId: string }
-  | { type: 'text'; text: string }
-  | { type: 'tool_use'; id: string; name: string; input: unknown }
-  | { type: 'tool_result'; id: string; ok: boolean }
+  | { type: 'text'; text: string; parent?: string }
+  | { type: 'tool_use'; id: string; name: string; input: unknown; parent?: string }
+  | { type: 'tool_result'; id: string; ok: boolean; parent?: string }
+  /** An agent or background command started, or how it ended. Housekeeping tasks are left out. */
+  | { type: 'task'; id: string; what: 'agent' | 'command'; description: string; state: 'running' | 'completed' | 'failed' | 'stopped'; summary?: string }
   /** `usage_limit`: the account's limit refused the request; `error` is the agent's own line about it. */
   | { type: 'turn_end'; reason: 'completed' | 'interrupted' | 'error' | 'usage_limit'; usage: Usage | null; error?: string };
 
@@ -56,6 +59,21 @@ export interface SessionOptions {
   beforeTool(call: { name: string; input: unknown }): ToolDecision;
 }
 
+/**
+ * A plain session (plan 66): Claude as the person runs it themself, with their own settings, CLAUDE.md, skills and MCP
+ * servers, no sandbox and no tool lists. `chrome` turns on Claude in Chrome.
+ */
+export interface PlainSessionOptions {
+  cwd: string;
+  model: string;
+  resumeSessionId: string | null;
+  env: Record<string, string>;
+  mcpServers: McpServerSpec[];
+  chrome: boolean;
+  /** Added to Claude Code's own system prompt: where it runs and how the person sees it. */
+  appendSystemPrompt: string;
+}
+
 export interface AgentSession {
   readonly sessionId: string | null;
   /** Single consumer; the same iterator serves every turn of the session. */
@@ -75,6 +93,8 @@ export interface ProviderAdapter {
   capabilities(): { steer: 'native' | 'restart'; hooks: boolean; domainAllowlist: boolean; reportsUsd: boolean };
   available(): Promise<{ ok: true } | { ok: false; reason: string }>;
   start(opts: SessionOptions): Promise<AgentSession>;
+  /** An agent that can run a plain session; the others cannot be picked for one. */
+  startPlain?(opts: PlainSessionOptions): Promise<AgentSession>;
   /**
    * Whether this agent's sandbox holds commands to the allowed domains on this machine, asked without a model. An agent
    * without it always does. When it fails, the runner gives the agent no domains, so its network stays off.

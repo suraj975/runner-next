@@ -15,6 +15,12 @@ describe('parseRoute', () => {
     expect(parseRoute('#/new')).toEqual({ page: 'new', ticket: '' });
   });
 
+  it('Sessions and one session have their own links (plan 66)', () => {
+    expect(parseRoute('#/sessions')).toEqual({ page: 'sessions', id: null });
+    expect(parseRoute('#/sessions/a%2Fb')).toEqual({ page: 'sessions', id: 'a/b' });
+    expect(parseRoute('#/sessions/s1?file=flow.html')).toEqual({ page: 'sessions', id: 's1', file: 'flow.html' });
+  });
+
   it('the other pages parse as before', () => {
     expect(parseRoute('#/jobs/a%20b')).toEqual({ page: 'job', id: 'a b' });
     expect(parseRoute('#/repos')).toEqual({ page: 'repos' });

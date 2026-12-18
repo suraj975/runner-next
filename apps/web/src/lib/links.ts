@@ -14,6 +14,8 @@ export interface Links {
   /** The job on this page and the files it changed, which open in its Changes tab (plan 51). */
   jobId?: string;
   files?: string[];
+  /** Or the session on this page and the files it made, which open on the session page (plan 66). */
+  sessionId?: string;
 }
 
 export const LinksContext = createContext<Links | null>(null);
@@ -90,11 +92,12 @@ function fileNames(files: string[]): Map<string, string> {
 }
 
 function fileLinks(text: string, l: Links): Array<{ index: number; text: string; href: string; internal: true }> {
-  if (!l.jobId || !l.files?.length) return [];
+  const page = l.jobId ? `#/jobs/${l.jobId}` : l.sessionId ? `#/sessions/${encodeURIComponent(l.sessionId)}` : null;
+  if (!page || !l.files?.length) return [];
   const names = fileNames(l.files);
   // Longest first, so a path wins over the file name at its end; not inside a longer path or name.
   const re = new RegExp(`(?<![\\w/.-])(?:${[...names.keys()].sort((a, b) => b.length - a.length).map(escape).join('|')})(?!\\.?[\\w/-])`, 'g');
-  return [...text.matchAll(re)].map(m => ({ index: m.index, text: m[0], href: `#/jobs/${l.jobId}?file=${encodeURIComponent(names.get(m[0])!)}`, internal: true as const }));
+  return [...text.matchAll(re)].map(m => ({ index: m.index, text: m[0], href: `${page}?file=${encodeURIComponent(names.get(m[0])!)}`, internal: true as const }));
 }
 
 /** Text the built-in references left: the operator's rules, then the job's changed files. */

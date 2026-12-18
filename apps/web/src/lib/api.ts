@@ -1,5 +1,7 @@
 import type { Links } from './links';
-import type { LinkRule } from '@runner-next/core';
+import type { LinkRule, SessionCommand, SessionEvent, SessionState } from '@runner-next/core';
+
+export interface SessionFileInfo { path: string; size: number; modifiedAt: string }
 
 export interface LinkRuleListing { rules: LinkRule[]; updatedBy: string | null; updatedAt: string | null }
 import type { ActionName, ConnectorListing, JobConfig, JobEvent, JobState, Lesson, LessonPhase, McpServer, MessageAttachment, ModelInfo, OperatorCommand, ProviderName, RepoProfile, Skill, SkillPhase, Template } from '@runner-next/core';
@@ -51,6 +53,8 @@ export interface McpServersListing {
 }
 export interface SkillTemplateView { name: string; title: string; description: string; skills: string[]; source: 'shipped' | 'library'; updatedBy?: string; updatedAt?: string }
 /** The models one agent offers: the runner's own list, or the built-in one until a runner reports. */
+/** What the page may ask of a session (plan 66); the runner's commands are its own. */
+export type SessionUserCommand = Extract<SessionCommand, { type: 'configure' | 'rename' | 'send' | 'stop' | 'archive' }>;
 export interface AgentModels { provider: ProviderName; source: 'runner' | 'builtin'; models: ModelInfo[] }
 /** `network`: whether the agent holds commands to the allowed domains on that runner; when not, its jobs run with the network off. */
 export interface AgentStatus { signedIn: boolean; detail: string; network?: { ok: boolean; detail: string } }
@@ -145,6 +149,14 @@ export async function fileObjectUrl(artifactId: string, fileId: string, settings
   return URL.createObjectURL(await res.blob());
 }
 
+/** A file a session made (plan 66), as an object URL; a frame cannot send the token itself. */
+export async function sessionFileUrl(sessionId: string, path: string, settings = loadSettings()): Promise<string> {
+  if (!settings) throw new ApiError(401, 'unauthorized', 'not signed in');
+  const res = await fetch(`${settings.url.replace(/\/$/, '')}/sessions/${encodeURIComponent(sessionId)}/files/content?path=${encodeURIComponent(path)}`, { headers: { authorization: `Bearer ${settings.token}` } });
+  if (!res.ok) throw new ApiError(res.status, 'session_file_not_found', res.statusText);
+  return URL.createObjectURL(await res.blob());
+}
+
 /** A file the operator sent with a message, as an object URL; images cannot send the token themselves. */
 export async function uploadObjectUrl(jobId: string, uploadId: string, settings = loadSettings()): Promise<string> {
   if (!settings) throw new ApiError(401, 'unauthorized', 'not signed in');
@@ -212,6 +224,11 @@ export const api = {
     request<{ job: JobState }>('POST', '/jobs', body),
   uploadPending: (file: File) => uploadFile(null, file),
   repos: () => request<{ repos: Repo[] }>('GET', '/repos').then(r => r.repos),
+  sessions: (archived = false) => request<{ sessions: SessionState[] }>('GET', `/sessions${archived ? '?archived=1' : ''}`).then(r => r.sessions),
+  newSession: () => request<{ session: SessionState }>('POST', '/sessions', {}).then(r => r.session),
+  session: (id: string) => request<{ session: SessionState; events: SessionEvent[]; links: Links }>('GET', `/sessions/${encodeURIComponent(id)}`),
+  sessionFiles: (id: string) => request<{ files: SessionFileInfo[] }>('GET', `/sessions/${encodeURIComponent(id)}/files`).then(r => r.files),
+  sessionCommand: (id: string, command: SessionUserCommand) => request<{ session: SessionState }>('POST', `/sessions/${encodeURIComponent(id)}/commands`, command).then(r => r.session),
   createRepo: (body: unknown) => request<Repo>('POST', '/repos', body),
   updateRepo: (id: string, body: unknown) => request<Repo>('PUT', `/repos/${id}`, body),
   skills: () => request<SkillsView>('GET', '/skills'),

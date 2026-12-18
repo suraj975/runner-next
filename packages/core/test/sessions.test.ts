@@ -1,0 +1,149 @@
+import { describe, expect, it } from 'vitest';
+import { decideSession, reduceSession, SessionError, type SessionEvent, type SessionCommand } from '../src/sessions.js';
+
+const user = { kind: 'user' as const, id: 'u1' };
+const runner = { kind: 'runner' as const, id: 'r1' };
+const at = '2026-12-17T10:00:00.000Z';
+
+function run(...commands: Array<[SessionCommand, typeof user | typeof runner]>): SessionEvent[] {
+  const events: SessionEvent[] = [];
+  for (const [c, actor] of commands) {
+    const state = events.length ? reduceSession(events) : null;
+    for (const e of decideSession(state, c, { now: at, actor })) events.push({ ...e, seq: events.length + 1 });
+  }
+  return events;
+}
+
+const create: [SessionCommand, typeof user] = [{ type: 'create', sessionId: 's1', model: 'opus' }, user];
+
+describe('reduceSession', () => {
+  it('starts with no folder, full access and the given model, idle', () => {
+    const s = reduceSession(run(create));
+    expect(s).toMatchObject({ id: 's1', title: 'New session', place: { kind: 'none' }, model: 'opus', access: 'full', status: 'idle', archived: false });
+  });
+
+  it('waits for the runner once a message is sent, and takes its first line as the title', () => {
+    const s = reduceSession(run(create, [{ type: 'send', text: 'Fix DEMO-1\nwith care' }, user]));
+    expect(s.status).toBe('waiting');
+    expect(s.title).toBe('Fix DEMO-1');
+    expect(s.pending.map(m => m.text)).toEqual(['Fix DEMO-1\nwith care']);
+  });
+
+  it('works through a turn and ends idle with spend and the provider session', () => {
+    const events = run(create, [{ type: 'send', text: 'hi' }, user]);
+    const upTo = events.at(-1)!.seq;
+    const more = run(create, [{ type: 'send', text: 'hi' }, user],
+      [{ type: 'startTurn', upToSeq: upTo }, runner],
+      [{ type: 'record', items: [{ kind: 'text', text: 'Hello' }] }, runner],
+      [{ type: 'endTurn', reason: 'completed', usd: 0.25, providerSessionId: 'claude-1' }, runner]);
+    const s = reduceSession(more);
+    expect(s).toMatchObject({ status: 'idle', runnerId: 'r1', providerSessionId: 'claude-1', usd: 0.25, turns: 1, pending: [] });
+  });
+
+  it('keeps a message sent during a turn for the next one', () => {
+    const s = reduceSession(run(create, [{ type: 'send', text: 'one' }, user], [{ type: 'startTurn', upToSeq: 2 }, runner],
+      [{ type: 'send', text: 'two' }, user], [{ type: 'endTurn', reason: 'completed', usd: null, providerSessionId: 'c' }, runner]));
+    expect(s.status).toBe('waiting');
+    expect(s.pending.map(m => m.text)).toEqual(['two']);
+  });
+
+  it('is stopping once a stop is asked during a turn', () => {
+    const s = reduceSession(run(create, [{ type: 'send', text: 'one' }, user], [{ type: 'startTurn', upToSeq: 2 }, runner], [{ type: 'stop' }, user]));
+    expect(s.status).toBe('stopping');
+  });
+
+  it('keeps a manual title over the first message', () => {
+    const s = reduceSession(run(create, [{ type: 'rename', title: 'Invoices' }, user], [{ type: 'send', text: 'hi' }, user]));
+    expect(s.title).toBe('Invoices');
+  });
+});
+
+describe('Claude\'s own turns and agents (plan 66 fixes)', () => {
+  const agent = (state: string, id = 'a1') => ({ kind: 'agent' as const, id, what: 'agent' as const, description: 'Map the API', state: state as 'running' });
+
+  it('lets the runner open a turn of Claude\'s own when nothing waits, and keeps a waiting message for later', () => {
+    const s = reduceSession(run(create, [{ type: 'startTurn', upToSeq: null }, runner], [{ type: 'send', text: 'is it done' }, user]));
+    expect(s.status).toBe('working');
+    expect(s.pending.map(m => m.text)).toEqual(['is it done']);
+  });
+
+  it('counts the agents still running, across turns', () => {
+    const events = run(create, [{ type: 'send', text: 'map it' }, user], [{ type: 'startTurn', upToSeq: 2 }, runner],
+      [{ type: 'record', items: [agent('running'), agent('running', 'a2')] }, runner],
+      [{ type: 'endTurn', reason: 'completed', usd: 0.1, providerSessionId: 'c' }, runner]);
+    expect(reduceSession(events)).toMatchObject({ status: 'idle', agentsRunning: 2 });
+    const later = run(create, [{ type: 'send', text: 'map it' }, user], [{ type: 'startTurn', upToSeq: 2 }, runner],
+      [{ type: 'record', items: [agent('running'), agent('running', 'a2')] }, runner],
+      [{ type: 'endTurn', reason: 'completed', usd: 0.1, providerSessionId: 'c' }, runner],
+      [{ type: 'startTurn', upToSeq: null }, runner], [{ type: 'record', items: [{ ...agent('completed'), summary: 'done' }] }, runner]);
+    expect(reduceSession(later).agentsRunning).toBe(1);
+  });
+
+  it('stops counting agents when the conversation\'s process started again', () => {
+    const s = reduceSession(run(create, [{ type: 'send', text: 'map it' }, user], [{ type: 'startTurn', upToSeq: 2 }, runner],
+      [{ type: 'record', items: [agent('running')] }, runner], [{ type: 'endTurn', reason: 'completed', usd: 0, providerSessionId: 'c' }, runner],
+      [{ type: 'send', text: 'more' }, user], [{ type: 'startTurn', upToSeq: 6, resumed: true }, runner]));
+    expect(s.agentsRunning).toBe(0);
+  });
+});
+
+describe('decideSession', () => {
+  const refused = (fn: () => unknown, code: string) => {
+    try { fn(); } catch (e) { expect(e).toBeInstanceOf(SessionError); expect((e as SessionError).code).toBe(code); return; }
+    throw new Error('not refused');
+  };
+
+  it('sets where before the first message and refuses it after', () => {
+    const before = run(create, [{ type: 'configure', place: { kind: 'repo', repoId: 'web' } }, user]);
+    expect(reduceSession(before).place).toEqual({ kind: 'repo', repoId: 'web' });
+    const after = run(create, [{ type: 'send', text: 'hi' }, user]);
+    refused(() => decideSession(reduceSession(after), { type: 'configure', place: { kind: 'none' } }, { now: at, actor: user }), 'session_place_locked');
+  });
+
+  it('lets the model change at any time', () => {
+    const s = reduceSession(run(create, [{ type: 'send', text: 'hi' }, user], [{ type: 'configure', model: 'sonnet' }, user]));
+    expect(s.model).toBe('sonnet');
+  });
+
+  it('refuses a relative folder', () => {
+    refused(() => decideSession(reduceSession(run(create)), { type: 'configure', place: { kind: 'folder', path: 'work/api' } }, { now: at, actor: user }), 'session_folder_relative');
+  });
+
+  it('accepts a Windows folder', () => {
+    const s = reduceSession(run(create, [{ type: 'configure', place: { kind: 'folder', path: 'C:\\work\\api' } }, user]));
+    expect(s.place).toEqual({ kind: 'folder', path: 'C:\\work\\api' });
+  });
+
+  it('refuses an empty message', () => {
+    refused(() => decideSession(reduceSession(run(create)), { type: 'send', text: '  ' }, { now: at, actor: user }), 'session_empty_message');
+  });
+
+  it('refuses a second runner taking the same turn', () => {
+    const s = reduceSession(run(create, [{ type: 'send', text: 'one' }, user], [{ type: 'startTurn', upToSeq: 2 }, runner]));
+    refused(() => decideSession(s, { type: 'startTurn', upToSeq: 2 }, { now: at, actor: { kind: 'runner', id: 'r2' } }), 'session_busy');
+  });
+
+  it('refuses a turn when nothing waits', () => {
+    refused(() => decideSession(reduceSession(run(create)), { type: 'startTurn', upToSeq: 1 }, { now: at, actor: runner }), 'session_nothing_waiting');
+  });
+
+  it('refuses a stop when nothing runs', () => {
+    refused(() => decideSession(reduceSession(run(create)), { type: 'stop' }, { now: at, actor: user }), 'session_not_working');
+  });
+
+  it('cancels the waiting messages when stopped before the runner takes them', () => {
+    const s = reduceSession(run(create, [{ type: 'send', text: 'one' }, user], [{ type: 'stop' }, user]));
+    expect(s).toMatchObject({ status: 'idle', pending: [] });
+  });
+
+  it('refuses messages to an archived session', () => {
+    const s = reduceSession(run(create, [{ type: 'archive' }, user]));
+    expect(s.archived).toBe(true);
+    refused(() => decideSession(s, { type: 'send', text: 'hi' }, { now: at, actor: user }), 'session_archived');
+  });
+
+  it('refuses runner events from a runner that does not hold the turn', () => {
+    const s = reduceSession(run(create, [{ type: 'send', text: 'one' }, user], [{ type: 'startTurn', upToSeq: 2 }, runner]));
+    refused(() => decideSession(s, { type: 'endTurn', reason: 'completed', usd: null, providerSessionId: 'c' }, { now: at, actor: { kind: 'runner', id: 'r2' } }), 'session_busy');
+  });
+});
