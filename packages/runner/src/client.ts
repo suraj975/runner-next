@@ -1,7 +1,8 @@
 import type { Environment, JobId, JobState, KeptLesson, McpServer, MessageAttachment, ModelInfo, PhaseRunId, RepoProfile, Skill } from '@runner-next/core';
 import type { PendingSecret } from './secrets.js';
 import type { ConnectorAnswer, ConnectorRequest } from './connector-requests.js';
-import type { SessionFile, SessionWork } from './sessions.js';
+import type { SessionFile, SessionRequest, SessionWork } from './sessions.js';
+import type { ClaudeSetup } from './claude-setup.js';
 
 export class ControlPlaneError extends Error {
   constructor(public readonly code: string, public readonly status: number, message: string) {
@@ -69,7 +70,7 @@ export class ControlPlaneClient {
     return { status: res.status, body: parsed as T };
   }
 
-  async hello(body: { name: string; repoIds: string[]; capabilities: string[]; toolchain: Record<string, string>; skills?: Skill[]; dataDir?: string; models?: Record<string, ModelInfo[]>; agents?: Record<string, { signedIn: boolean; detail: string; network?: { ok: boolean; detail: string } }>; envNames?: string[]; repoWeb?: Record<string, { provider: 'github' | 'azure-devops'; web: string }> }): Promise<{ runnerId: string }> {
+  async hello(body: { name: string; repoIds: string[]; capabilities: string[]; toolchain: Record<string, string>; skills?: Skill[]; dataDir?: string; models?: Record<string, ModelInfo[]>; agents?: Record<string, { signedIn: boolean; detail: string; network?: { ok: boolean; detail: string } }>; envNames?: string[]; repoWeb?: Record<string, { provider: 'github' | 'azure-devops'; web: string }>; claudeSetup?: ClaudeSetup }): Promise<{ runnerId: string }> {
     return (await this.call<{ runnerId: string }>('POST', '/runner/hello', body)).body;
   }
 
@@ -108,6 +109,14 @@ export class ControlPlaneClient {
 
   async sessionCommand(id: string, body: unknown): Promise<void> {
     await this.call('POST', `/runner/sessions/${encodeURIComponent(id)}/commands`, body);
+  }
+
+  async sessionRequests(): Promise<SessionRequest[]> {
+    return (await this.call<{ requests: SessionRequest[] }>('GET', '/runner/session-requests')).body.requests;
+  }
+
+  async answerSessionRequest(id: string, body: { answer: unknown } | { error: string }): Promise<void> {
+    await this.call('POST', `/runner/session-requests/${encodeURIComponent(id)}`, body);
   }
 
   async sessionKey(id: string): Promise<string> {

@@ -123,6 +123,28 @@ describe('sessions', () => {
     expect(other.statusCode).toBe(404);
   });
 
+  it('deletes a session for good, with its files and key; refuses while it works, and for anyone else', async () => {
+    s = testServer();
+    const { id } = await created();
+    await asRunner('POST', `/runner/sessions/${id}/files`, { path: 'a.txt', modifiedAt: '2026-12-18T09:00:00.000Z', contentBase64: Buffer.from('a').toString('base64') });
+    const key = (await asRunner('POST', `/runner/sessions/${id}/key`)).json().token as string;
+    await command(id, { type: 'send', text: 'map it' });
+    await runnerCommand(id, { type: 'startTurn', upToSeq: 2 });
+
+    const bob = s.auth(s.tokens.create('user', 'bob', 'test'));
+    expect((await s.app.inject({ method: 'DELETE', url: `/sessions/${id}`, headers: bob })).statusCode).toBe(404);
+    const busy = await s.app.inject({ method: 'DELETE', url: `/sessions/${id}`, headers: s.user });
+    expect([busy.statusCode, busy.json().code]).toEqual([409, 'session_busy']);
+
+    await runnerCommand(id, { type: 'endTurn', reason: 'completed', usd: 0, providerSessionId: 'c' });
+    const gone = await s.app.inject({ method: 'DELETE', url: `/sessions/${id}`, headers: s.user });
+    expect(gone.json()).toEqual({ deleted: id });
+    expect((await api('GET', `/sessions/${id}`)).json().code).toBe('session_not_found');
+    expect((await api('GET', '/sessions')).json().sessions).toEqual([]);
+    expect(s.db.prepare('SELECT count(*) AS n FROM session_files WHERE session_id = ?').get(id)).toEqual({ n: 0 });
+    expect((await s.app.inject({ method: 'POST', url: '/mcp', headers: s.auth(key), payload: {} })).statusCode).toBe(401);
+  });
+
   it('archives a session out of the list', async () => {
     s = testServer();
     const { id } = await created();

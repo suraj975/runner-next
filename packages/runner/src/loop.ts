@@ -1,9 +1,12 @@
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, sep } from 'node:path';
+import { homedir } from 'node:os';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { agentFor, awaitsOperatorCheck, getPhase, templateFor, providersFor, resolveEnvironment, sessionPlan, touchedApps, type JobId, type JobState, type PhaseAgent, type PhaseRunId, type PortHolder, type ProviderName, type EnvironmentApp, type RepoProfile } from '@runner-next/core';
-import type { ModelInfo, ProviderAdapter } from '@runner-next/providers';
+import { claudeSessionHistory, listClaudeSessions, type ModelInfo, type ProviderAdapter } from '@runner-next/providers';
+import { readClaudeSetup } from './claude-setup.js';
+import type { SessionWorkerDeps } from './sessions.js';
 import { StaleLeaseError, type Claim, type ControlPlaneClient, type Inbox } from './client.js';
 import { codexHome, type RunnerConfig } from './config.js';
 import type { run as runFn } from './exec.js';
@@ -62,6 +65,8 @@ export interface RunnerDeps {
   prCheckEveryMs?: number;
   /** How long an app's start waits for a port another job's app holds; the preview manager's 10 seconds by default. */
   portClashWaitMs?: number;
+  /** The Claude Code sessions a session can continue; this computer's own by default (board 39). */
+  claudeSessions?: SessionWorkerDeps['claude'];
 }
 
 const RENEW_MS = 15_000;
@@ -895,6 +900,7 @@ export async function runLoop(deps: RunnerDeps, signal: AbortSignal): Promise<vo
   const state: DriveState = { sessions: new Map(), phaseRunning: new Set(), previews: new PreviewManager(log, deps.portClashWaitMs), chromeChecks: [], network: networkChecks(deps.adapters, log) };
   const drives = new Map<JobId, Promise<void>>();
 
+  const claudeDir = deps.env.CLAUDE_CONFIG_DIR ?? join(deps.env.HOME ?? homedir(), '.claude');
   // The hello carries this runner's skills and models to the UI; it is repeated until the control plane takes it.
   let greeted = false;
   let models: Record<string, ModelInfo[]> | null = null;
@@ -904,7 +910,7 @@ export async function runLoop(deps: RunnerDeps, signal: AbortSignal): Promise<vo
     if (greeted) return;
     models ??= await listModels(deps.adapters, log);
     const agents = await agentStatus(deps.adapters, state.network);
-    greeted = await client.hello({ name: cfg.name, repoIds: cfg.repoIds, capabilities: [], toolchain: {}, skills: [...deps.skills.values()], dataDir: cfg.dataDir, models, agents, envNames, repoWeb: repoWebs })
+    greeted = await client.hello({ name: cfg.name, repoIds: cfg.repoIds, capabilities: [], toolchain: {}, skills: [...deps.skills.values()], dataDir: cfg.dataDir, models, agents, envNames, repoWeb: repoWebs, claudeSetup: readClaudeSetup(claudeDir) })
       .then(() => true, e => { log(`hello failed: ${e instanceof Error ? e.message : String(e)}`); return false; });
   };
   const cleanup = everyInterval(async () => {
@@ -920,7 +926,8 @@ export async function runLoop(deps: RunnerDeps, signal: AbortSignal): Promise<vo
   signal.addEventListener('abort', () => signIns.stop(), { once: true });
   const sessions = new SessionWorker({
     client, adapters: deps.adapters, dataDir: cfg.dataDir, repoIds: cfg.repoIds, env: deps.env, allowApiKey: cfg.allowApiKey,
-    secrets: deps.secrets, runnerName: cfg.name, log, controlPlaneUrl: cfg.controlPlaneUrl,
+    secrets: deps.secrets, runnerName: cfg.name, log, controlPlaneUrl: cfg.controlPlaneUrl, claudeDir,
+    claude: deps.claudeSessions ?? { list: () => listClaudeSessions(), history: (id, dir) => claudeSessionHistory(id, dir) },
   });
   // Secrets set or deleted on the Runners page; the hello says which of the servers' names this runner's environment has.
   const secrets = async () => {

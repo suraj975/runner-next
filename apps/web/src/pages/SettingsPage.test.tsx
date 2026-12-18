@@ -24,6 +24,7 @@ const removeAllowedDomain = vi.fn(async (host: string, repoId?: string) => {
   else listing.shared = listing.shared.filter(d => d.host !== host);
   return { removed: host, repoId: repoId ?? null, stillAllowedIn: repoId ? [] : listing.repos.filter(r => r.hosts.includes(host)).map(r => r.repoId) };
 });
+const setSessionDefaults = vi.fn(async (off: string[]) => ({ skillsOff: off }));
 vi.mock('../lib/api', () => ({
   api: {
     allowedDomains: vi.fn(async () => structuredClone(listing)),
@@ -34,6 +35,8 @@ vi.mock('../lib/api', () => ({
     repos: vi.fn(async () => repos),
     jobs: vi.fn(async () => ({ jobs, cards: {} })),
     linkRules: vi.fn(async () => ({ rules: [], updatedBy: null, updatedAt: null })),
+    sessionSetup: vi.fn(async () => ({ runners: [{ id: 'mac', name: 'my-mac', lastSeenAt: null, setup: { skills: ['graphify'], plugins: [{ id: 'superpowers@official', name: 'superpowers', skills: 14 }], claudeMd: true } }], defaults: { skillsOff: ['plugin:superpowers@official'] } })),
+    setSessionDefaults: (off: string[]) => setSessionDefaults(off),
   },
 }));
 
@@ -179,5 +182,14 @@ describe('Settings: allowed domains', () => {
     const s = await section();
     await waitFor(() => expect(s.textContent).toContain('No domain is allowed'));
     expect(within(s).queryByRole('table')).toBeNull();
+  });
+
+  it('lists what new sessions turn off, and changes it (board 39)', async () => {
+    render(<SettingsPage />);
+    const card = await screen.findByRole('group', { name: 'Skills' });
+    expect(within(card).getByRole('checkbox', { name: /superpowers/ })).toHaveProperty('checked', false);
+    expect(within(card).getByRole('checkbox', { name: /graphify/ })).toHaveProperty('checked', true);
+    fireEvent.click(within(card).getByRole('checkbox', { name: /graphify/ }));
+    await waitFor(() => expect(setSessionDefaults).toHaveBeenCalledWith(['plugin:superpowers@official', 'skill:graphify']));
   });
 });

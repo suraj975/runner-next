@@ -72,7 +72,23 @@ export interface PlainSessionOptions {
   chrome: boolean;
   /** Added to Claude Code's own system prompt: where it runs and how the person sees it. */
   appendSystemPrompt: string;
+  /** Resume `resumeSessionId` as a copy: the first turn of a session that continues a Claude session (board 39). */
+  forkSession?: boolean;
+  /** Flag settings, over the person's own: what the session turned off of their skills, plugins and CLAUDE.md. */
+  settings?: PlainSessionSettings;
 }
+
+export interface PlainSessionSettings {
+  skillOverrides?: Record<string, 'off'>;
+  enabledPlugins?: Record<string, false>;
+  claudeMdExcludes?: string[];
+}
+
+/** A message of a Claude session, as text. */
+export interface ClaudeHistoryMessage { role: 'you' | 'claude'; text: string; at: string | null }
+
+/** A Claude Code session on the runner's computer, as the list to continue one shows it. */
+export interface ClaudeSessionRow { id: string; title: string; cwd: string | null; branch: string | null; lastModified: string; size: number | null }
 
 export interface AgentSession {
   readonly sessionId: string | null;

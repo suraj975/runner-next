@@ -1,13 +1,15 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import {
-  decideSession, reduceSession, SessionActivitySchema, SessionError, SessionPlaceSchema,
+  checkSkillsOff, decideSession, reduceSession, SessionActivitySchema, SessionError, SessionPlaceSchema, SkillsOffSchema,
   type Actor, type SessionCommand, type SessionEvent, type SessionEventBody, type SessionState,
 } from '@runner-next/core';
 import type { Db } from './db.js';
 import type { RepoStore } from './repos.js';
 import { openSse } from './sse.js';
 import { HttpError, type TokenStore } from './auth.js';
+import type { RunnerRequests } from './connectors.js';
+import type { ClaudeSetup } from './store.js';
 
 /** Sessions and their events (plan 66): every change is a command decided in core and stored as events. */
 export class SessionStore {
@@ -76,6 +78,25 @@ export class SessionStore {
       Array<{ path: string; size: number; modifiedAt: string }>;
   }
 
+  /** Takes a session out for good: its events, its files and its links to the jobs it made (the jobs stay). */
+  delete(id: string): void {
+    this.db.transaction(() => {
+      for (const table of ['session_files', 'session_jobs', 'session_events']) this.db.prepare(`DELETE FROM ${table} WHERE session_id = ?`).run(id);
+      this.db.prepare('DELETE FROM sessions WHERE id = ?').run(id);
+    })();
+  }
+
+  /** What a person turns off in each new session; nothing by default. */
+  defaults(userId: string): { skillsOff: string[] } {
+    const row = this.db.prepare('SELECT skills_off_json FROM session_defaults WHERE user_id = ?').get(userId) as { skills_off_json: string } | undefined;
+    return { skillsOff: row ? JSON.parse(row.skills_off_json) as string[] : [] };
+  }
+
+  setDefaults(userId: string, skillsOff: string[]): void {
+    this.db.prepare(`INSERT INTO session_defaults (user_id, skills_off_json) VALUES (?, ?)
+      ON CONFLICT (user_id) DO UPDATE SET skills_off_json = excluded.skills_off_json`).run(userId, JSON.stringify(skillsOff));
+  }
+
   file(id: string, path: string): Buffer | null {
     const row = this.db.prepare('SELECT content FROM session_files WHERE session_id = ? AND path = ?').get(id, path) as { content: Buffer } | undefined;
     return row?.content ?? null;
@@ -105,7 +126,10 @@ export class SessionStore {
 
 const Text = z.string().max(100_000);
 const UserCommand = z.discriminatedUnion('type', [
-  z.object({ type: z.literal('configure'), place: SessionPlaceSchema.optional(), model: z.string().max(200).optional(), access: z.enum(['full', 'ask']).optional() }).strict(),
+  z.object({
+    type: z.literal('configure'), place: SessionPlaceSchema.optional(), model: z.string().max(200).optional(), access: z.enum(['full', 'ask']).optional(),
+    skillsOff: SkillsOffSchema.optional(),
+  }).strict(),
   z.object({ type: z.literal('rename'), title: z.string().max(200) }).strict(),
   z.object({ type: z.literal('send'), text: Text }).strict(),
   z.object({ type: z.literal('stop') }).strict(),
@@ -126,7 +150,30 @@ export interface SessionWork {
   messages: SessionState['pending']; stop: boolean;
   /** The Jira site of Settings: a session reaches Jira's REST API there when the connector refuses. */
   jiraUrl: string | null;
+  skillsOff: string[];
+  continues: SessionState['continues'];
 }
+
+/** What a page asks a runner about its Claude Code sessions (board 39). */
+export type SessionAsk =
+  | { kind: 'claudeSessions' }
+  | { kind: 'claudeHistory'; sessionId: string; claudeSessionId: string; cwd: string };
+
+const ClaudeRow = z.object({
+  id: z.string().min(1).max(200), title: z.string().max(400), cwd: z.string().max(2000).nullable(), branch: z.string().max(400).nullable(),
+  lastModified: z.string().max(40), size: z.number().int().nonnegative().nullable(),
+}).strict();
+const HistoryMessage = z.object({ role: z.enum(['you', 'claude']), text: z.string().max(8000), at: z.string().max(40).nullable() }).strict();
+const SessionAnswer = z.union([
+  z.object({ answer: z.discriminatedUnion('kind', [
+    z.object({ kind: z.literal('claudeSessions'), sessions: z.array(ClaudeRow).max(500) }).strict(),
+    z.object({ kind: z.literal('claudeHistory'), messages: z.array(HistoryMessage).max(300), total: z.number().int().nonnegative() }).strict(),
+  ]) }).strict(),
+  z.object({ error: z.string().max(600) }).strict(),
+]);
+const Continue = z.object({
+  runnerId: z.string().min(1).max(200), claudeSessionId: z.string().min(1).max(200), path: z.string().min(1).max(2000), title: z.string().max(400),
+}).strict();
 
 /** A job a session made, as its card in the chat shows it. */
 export interface SessionJob { id: string; ticketKey: string; alsoCovers: string[]; repoId: string; title: string | null; status: string; phase: string | null }
@@ -141,8 +188,14 @@ const contentType = (path: string) => TYPES[path.split('.').pop()?.toLowerCase()
 export function registerSessionRoutes(app: FastifyInstance, deps: {
   sessions: SessionStore; tokens: TokenStore; repos: RepoStore; newId: () => string; clock: () => string; jiraUrl: () => string | null;
   links: (repoId: string | null) => unknown; job: (jobId: string) => SessionJob | null;
+  requests: RunnerRequests<SessionAsk>; runners: () => Array<{ id: string; name: string; lastSeenAt: string | null; setup: ClaudeSetup | null }>;
 }): void {
   const { sessions } = deps;
+  const knownRunner = (id: string) => {
+    const r = deps.runners().find(x => x.id === id);
+    if (!r) throw new HttpError(404, `runner ${id} not found`, 'runner_not_found');
+    return r;
+  };
   const own = (id: string, actorId: string): SessionState => {
     const s = sessions.load(id);
     if (!s || s.createdBy !== actorId) throw new SessionError('session_not_found', `session ${id} not found`);
@@ -155,12 +208,36 @@ export function registerSessionRoutes(app: FastifyInstance, deps: {
   });
 
   app.post('/sessions', async (req, reply) => {
-    const { model } = z.object({ model: z.string().max(200).optional() }).strict().parse(req.body ?? {});
+    const body = z.object({ model: z.string().max(200).optional(), continue: Continue.optional() }).strict().parse(req.body ?? {});
+    if (body.continue) knownRunner(body.continue.runnerId);
     const last = sessions.list(req.actor.id, false)[0] ?? sessions.list(req.actor.id, true)[0];
     const id = deps.newId();
-    const session = sessions.apply(id, { type: 'create', sessionId: id, model: model ?? last?.model ?? '' }, req.actor, deps.clock());
+    let session = sessions.apply(id, { type: 'create', sessionId: id, model: body.model ?? last?.model ?? '' }, req.actor, deps.clock());
+    const { skillsOff } = sessions.defaults(req.actor.id);
+    if (skillsOff.length) session = sessions.apply(id, { type: 'configure', skillsOff }, req.actor, deps.clock());
+    if (body.continue) {
+      const c = body.continue;
+      session = sessions.apply(id, { type: 'continue', ...c }, req.actor, deps.clock());
+      deps.requests.create(c.runnerId, { kind: 'claudeHistory', sessionId: id, claudeSessionId: c.claudeSessionId, cwd: c.path }, req.actor.id);
+    }
     return reply.status(201).send({ session });
   });
+
+  // The person's Claude setup on each runner, for the Skills list, and what they turn off in new sessions (board 39).
+  app.get('/sessions/setup', async req => ({ runners: deps.runners(), defaults: sessions.defaults(req.actor.id) }));
+
+  app.put('/sessions/defaults', async req => {
+    const { skillsOff } = z.object({ skillsOff: SkillsOffSchema }).strict().parse(req.body);
+    sessions.setDefaults(req.actor.id, checkSkillsOff(skillsOff));
+    return sessions.defaults(req.actor.id);
+  });
+
+  app.post('/sessions/claude-sessions', async req => {
+    const { runnerId } = z.object({ runnerId: z.string().min(1) }).strict().parse(req.body);
+    return { requestId: deps.requests.create(knownRunner(runnerId).id, { kind: 'claudeSessions' }, req.actor.id) };
+  });
+
+  app.get<{ Params: { id: string } }>('/session-requests/:id', async req => deps.requests.get(req.params.id, req.actor.id));
 
   app.get<{ Params: { id: string } }>('/sessions/:id', async req => {
     const session = own(req.params.id, req.actor.id);
@@ -176,6 +253,14 @@ export function registerSessionRoutes(app: FastifyInstance, deps: {
     const session = sessions.apply(req.params.id, command, req.actor, deps.clock());
     if (session.archived) deps.tokens.revokeSession(session.id);
     return { session };
+  });
+
+  app.delete<{ Params: { id: string } }>('/sessions/:id', async req => {
+    const s = own(req.params.id, req.actor.id);
+    if (s.status === 'working' || s.status === 'stopping') throw new SessionError('session_busy', 'the session is working: stop it first');
+    deps.tokens.revokeSession(s.id);
+    sessions.delete(s.id);
+    return { deleted: s.id };
   });
 
   app.get<{ Params: { id: string } }>('/sessions/:id/files', async req => {
@@ -204,6 +289,21 @@ export function registerSessionRoutes(app: FastifyInstance, deps: {
   });
 
   const runner = { config: { role: 'runner' as const } };
+
+  app.get('/runner/session-requests', runner, async req => ({ requests: deps.requests.takeFor(req.actor.id) }));
+
+  app.post<{ Params: { id: string } }>('/runner/session-requests/:id', { ...runner, bodyLimit: 4 * 1024 * 1024 }, async req => {
+    const body = SessionAnswer.parse(req.body);
+    const open = deps.requests.answer(req.actor.id, req.params.id);
+    if (!open) return { ok: true };
+    if (open.ask.kind === 'claudeHistory') {
+      const history = 'answer' in body && body.answer.kind === 'claudeHistory' ? body.answer : { messages: [], total: 0, error: 'error' in body ? body.error : 'The runner sent something else.' };
+      sessions.apply(open.ask.sessionId, { type: 'importHistory', ...history }, req.actor, deps.clock());
+    }
+    open.settle('error' in body ? { status: 'failed', code: 'session_request_failed', error: body.error }
+      : { status: 'done', result: body.answer.kind === 'claudeSessions' ? { sessions: body.answer.sessions } : { total: body.answer.total } });
+    return { ok: true };
+  });
 
   app.get('/runner/sessions/work', runner, async req => {
     const { repoIds } = z.object({ repoIds: z.string().optional() }).parse(req.query);
@@ -246,6 +346,9 @@ export function registerSessionRoutes(app: FastifyInstance, deps: {
 
   function item(s: SessionState): SessionWork {
     const repoPath = s.place.kind === 'repo' ? deps.repos.get(s.place.repoId)?.profile.path ?? null : null;
-    return { id: s.id, place: s.place, repoPath, model: s.model, providerSessionId: s.providerSessionId, messages: s.pending, stop: false, jiraUrl: deps.jiraUrl() };
+    return {
+      id: s.id, place: s.place, repoPath, model: s.model, providerSessionId: s.providerSessionId, messages: s.pending, stop: false, jiraUrl: deps.jiraUrl(),
+      skillsOff: s.skillsOff, continues: s.continues,
+    };
   }
 }

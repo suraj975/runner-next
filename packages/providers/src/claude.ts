@@ -1,10 +1,10 @@
 import { execFile } from 'node:child_process';
-import { createSdkMcpServer, query, tool, type ModelInfo as SdkModelInfo, type Options, type Query, type SDKMessage, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
+import { createSdkMcpServer, getSessionMessages, listSessions, query, tool, type ModelInfo as SdkModelInfo, type Options, type Query, type SDKMessage, type SDKSessionInfo, type SDKUserMessage, type SessionMessage, type Settings } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import { AsyncQueue } from './queue.js';
 import { claudeCommand } from './claude-command.js';
 import { tmpdir } from 'node:os';
-import type { AgentEvent, AgentSession, McpServerSpec, ModelInfo, PlainSessionOptions, ProviderAdapter, SessionOptions } from './types.js';
+import type { AgentEvent, AgentSession, ClaudeHistoryMessage, ClaudeSessionRow, McpServerSpec, ModelInfo, PlainSessionOptions, ProviderAdapter, SessionOptions } from './types.js';
 
 const READ_TOOLS = ['Read', 'Glob', 'Grep', 'Bash', 'TodoWrite'];
 const EDIT_TOOLS = ['Edit', 'Write', 'NotebookEdit'];
@@ -122,6 +122,8 @@ export function toPlainClaudeOptions(opts: PlainSessionOptions): Options & Recor
     ...(opts.model ? { model: opts.model } : {}),
     env: opts.env,
     ...(opts.resumeSessionId ? { resume: opts.resumeSessionId } : {}),
+    ...(opts.forkSession ? { forkSession: true } : {}),
+    ...(opts.settings ? { settings: opts.settings as Settings } : {}),
     settingSources: ['user', 'project', 'local'],
     permissionMode: 'bypassPermissions',
     allowDangerouslySkipPermissions: true,
@@ -328,4 +330,44 @@ export class ClaudeAdapter implements ProviderAdapter {
       q.close();
     }
   }
+}
+
+const REMINDER = /<system-reminder>[\s\S]*?<\/system-reminder>/g;
+
+function wordsOf(content: unknown): string {
+  const blocks = typeof content === 'string' ? [{ type: 'text', text: content }] : Array.isArray(content) ? content as Array<{ type?: string; text?: string }> : [];
+  return blocks.filter(b => b.type === 'text' && typeof b.text === 'string').map(b => b.text!).join('\n').replace(REMINDER, '').trim();
+}
+
+/**
+ * The words of a Claude session, the last `max` of them, for the page of a session that continues it (board 39):
+ * what the person typed and what Claude said. Tool calls, their results, reminders and the steps inside agents are
+ * left out, and so is Claude Code's own bookkeeping, such as a slash command's output.
+ */
+export function historyFrom(messages: SessionMessage[], max: number): { messages: ClaudeHistoryMessage[]; total: number } {
+  const all: ClaudeHistoryMessage[] = [];
+  for (const m of messages) {
+    if (m.parent_tool_use_id || (m.type !== 'user' && m.type !== 'assistant')) continue;
+    const text = wordsOf((m.message as { content?: unknown } | null)?.content);
+    if (!text || /^<(command|local-command)-/.test(text)) continue;
+    const at = (m as { timestamp?: unknown }).timestamp;
+    all.push({ role: m.type === 'user' ? 'you' : 'claude', text: text.slice(0, 8000), at: typeof at === 'string' ? at : null });
+  }
+  return { messages: all.slice(-max), total: all.length };
+}
+
+export function claudeSessionRow(s: SDKSessionInfo): ClaudeSessionRow {
+  return {
+    id: s.sessionId, title: (s.customTitle || s.summary || s.firstPrompt || s.sessionId).slice(0, 200), cwd: s.cwd ?? null, branch: s.gitBranch ?? null,
+    lastModified: new Date(s.lastModified).toISOString(), size: s.fileSize ?? null,
+  };
+}
+
+/** The Claude Code sessions on this computer, the last used first; sessions started by programs, Runner Next's included, are left out. */
+export async function listClaudeSessions(limit = 200): Promise<ClaudeSessionRow[]> {
+  return (await listSessions({ limit, includeProgrammatic: false })).map(claudeSessionRow);
+}
+
+export async function claudeSessionHistory(sessionId: string, dir: string, max = 300): Promise<{ messages: ClaudeHistoryMessage[]; total: number }> {
+  return historyFrom(await getSessionMessages(sessionId, { dir }), max);
 }

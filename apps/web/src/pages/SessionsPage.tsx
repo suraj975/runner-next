@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { reduceSession, type SessionEvent, type SessionPlace, type SessionState } from '@runner-next/core';
-import { api, sessionFileUrl, type Repo, type SessionFileInfo, type SessionJob, type SessionUserCommand } from '../lib/api';
+import { api, sessionFileUrl, type ClaudeSessionRow, type Repo, type SessionFileInfo, type SessionJob, type SessionSetup, type SessionUserCommand } from '../lib/api';
+import { SkillsPicker, skillItems, skillsSummary, type SkillItem } from '../components/SkillsPicker';
 import { go, replace, sessionPath } from '../lib/router';
 import { LinksContext, type Links } from '../lib/links';
 import { streamSession } from '../lib/sse';
 import { useModels } from '../lib/models';
-import { sessionTranscript, type SessionLine } from '../lib/session-transcript';
+import { foldSteps, sessionTranscript, stepFailed, stepLabel, stepsSummary, stepText, type StepLine, type SessionLine } from '../lib/session-transcript';
 import { Markdown } from '../components/Markdown';
 import { Button, ErrorText, inputClass } from '../components/ui';
 import {
@@ -42,18 +43,35 @@ export function SessionsPage({ id, file }: { id: string | null; file?: string })
   const [sessions, setSessions] = useState<SessionState[] | null>(null);
   const [repos, setRepos] = useState<Repo[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [setup, setSetup] = useState<SessionSetup | null>(null);
+  const [menu, setMenu] = useState(false);
+  const [continuing, setContinuing] = useState(false);
+  const [deleting, setDeleting] = useState<SessionState | null>(null);
 
   const reload = () => api.sessions().then(setSessions, e => setError(message(e)));
   useEffect(() => {
     void reload();
     api.repos().then(setRepos, () => {});
+    api.sessionSetup().then(setSetup, () => {});
   }, []);
 
-  const create = async () => {
+  const create = async (body?: Parameters<typeof api.newSession>[0]) => {
+    setMenu(false);
     try {
-      const s = await api.newSession();
+      const s = await api.newSession(body);
       setSessions(list => [s, ...(list ?? [])]);
       go(sessionPath(s.id));
+    } catch (e) {
+      setError(message(e));
+    }
+  };
+
+  const remove = async (s: SessionState) => {
+    setDeleting(null);
+    try {
+      await api.deleteSession(s.id);
+      setSessions(list => list?.filter(x => x.id !== s.id) ?? list);
+      if (s.id === id) go('/sessions');
     } catch (e) {
       setError(message(e));
     }
@@ -68,13 +86,29 @@ export function SessionsPage({ id, file }: { id: string | null; file?: string })
   return (
     <div className="flex h-[calc(100dvh-7.5rem)] md:h-[calc(100dvh-3.5rem)]">
       <aside className={`w-full shrink-0 flex-col border-r border-ink-200 p-2 md:flex md:w-64 ${id ? 'hidden' : 'flex'}`}>
-        <Button tone="primary" className="mb-2 w-full" onClick={() => void create()}>+ New session</Button>
+        <div className="relative mb-2 flex gap-1">
+          <Button tone="primary" className="flex-1" onClick={() => void create()}>+ New session</Button>
+          <Button tone="primary" aria-label="More ways to start" aria-expanded={menu} className="px-2" onClick={() => setMenu(v => !v)}>▾</Button>
+          {menu && (
+            <div className="absolute top-full right-0 left-0 z-10 mt-1 rounded-lg border border-ink-200 bg-white p-1 shadow-lg">
+              <button type="button" onClick={() => void create()} className="block w-full rounded px-2 py-1.5 text-left hover:bg-ink-50">
+                <span className="block text-[13px] font-medium">New session</span><span className="block text-[11.5px] text-ink-500">A plain session</span>
+              </button>
+              <button type="button" onClick={() => { setMenu(false); setContinuing(true); }} className="block w-full rounded px-2 py-1.5 text-left hover:bg-ink-50">
+                <span className="block text-[13px] font-medium">Continue a Claude session…</span><span className="block text-[11.5px] text-ink-500">One of your Claude Code sessions on the runner's computer</span>
+              </button>
+            </div>
+          )}
+        </div>
+        {continuing && setup && <ContinueDialog runners={setup.runners} onClose={() => setContinuing(false)}
+          onPick={(runnerId, row) => { setContinuing(false); void create({ continue: { runnerId, claudeSessionId: row.id, path: row.cwd!, title: row.title } }); }} />}
         <ErrorText error={error} />
         <nav aria-label="Sessions" className="min-h-0 flex-1 space-y-1 overflow-y-auto">
           {sessions?.length === 0 && <p className="px-2 py-3 text-[13px] text-ink-500">No sessions yet. A session is Claude as you use it in Claude Code, with Jira, Chrome and pull requests.</p>}
           {sessions?.map(s => (
-            <a key={s.id} href={`#${sessionPath(s.id)}`} aria-current={s.id === id ? 'page' : undefined}
-              className={`block rounded-md border px-2.5 py-2 ${s.id === id ? 'border-ink-200 bg-ink-50' : 'border-transparent hover:bg-ink-50'}`}>
+            <div key={s.id} className="group relative">
+            <a href={`#${sessionPath(s.id)}`} aria-current={s.id === id ? 'page' : undefined}
+              className={`block rounded-md border py-2 pr-8 pl-2.5 ${s.id === id ? 'border-ink-200 bg-ink-50' : 'border-transparent hover:bg-ink-50'}`}>
               <span className="block truncate text-[13px] font-medium text-ink-900">{s.title}</span>
               <span className="mt-0.5 flex items-center gap-1.5 text-[11.5px] text-ink-500">
                 <span className={`size-1.5 rounded-full ${s.agentsRunning > 0 && s.status === 'idle' ? 'animate-pulse bg-brand' : STATUS[s.status].dot}`} aria-hidden />
@@ -83,23 +117,48 @@ export function SessionsPage({ id, file }: { id: string | null; file?: string })
                 <span className="truncate font-mono">{whereLabel(s.place, repos)}</span>
               </span>
             </a>
+            <button type="button" aria-label={`Delete ${s.title}`} title="Delete" onClick={() => setDeleting(s)}
+              className="absolute top-2 right-1.5 rounded p-1 text-ink-500 opacity-0 group-hover:opacity-100 hover:bg-ink-100 hover:text-rose-600 focus-visible:opacity-100"><TrashIcon /></button>
+            </div>
           ))}
         </nav>
       </aside>
       {id
-        ? <SessionChat key={id} id={id} file={file} repos={repos} onChanged={changed} />
+        ? <SessionChat key={id} id={id} file={file} repos={repos} onChanged={changed} setup={setup} onDelete={setDeleting}
+            onDefaults={skillsOff => api.setSessionDefaults(skillsOff).then(d => setSetup(x => (x ? { ...x, defaults: d } : x)), e => setError(message(e)))} />
         : <div className="hidden flex-1 items-center justify-center text-sm text-ink-500 md:flex">Open a session, or start a new one.</div>}
+      {deleting && (
+        <Dialog open onOpenChange={o => { if (!o) setDeleting(null); }}>
+          <DialogContent className="sm:max-w-md">
+            <DialogHeader>
+              <DialogTitle>Delete this session?</DialogTitle>
+              <DialogDescription>
+                “{deleting.title}” leaves Runner Next for good, with its chat and the files it sent. The jobs it made stay, and so do the Claude conversation on the runner's computer and any files it changed in a folder.
+              </DialogDescription>
+            </DialogHeader>
+            {(deleting.status === 'working' || deleting.status === 'stopping') && <p className="text-[13px] text-rose-700">It is working: stop it first.</p>}
+            <div className="flex justify-end gap-2">
+              <Button tone="ghost" onClick={() => setDeleting(null)}>Cancel</Button>
+              <Button tone="danger" onClick={() => void remove(deleting)}>Delete</Button>
+            </div>
+          </DialogContent>
+        </Dialog>
+      )}
     </div>
   );
 }
 
-function SessionChat({ id, file, repos, onChanged }: { id: string; file?: string; repos: Repo[]; onChanged: (s: SessionState) => void }) {
+function SessionChat({ id, file, repos, onChanged, setup, onDefaults, onDelete }: {
+  id: string; file?: string; repos: Repo[]; onChanged: (s: SessionState) => void; setup: SessionSetup | null; onDefaults: (skillsOff: string[]) => Promise<unknown>;
+  onDelete: (s: SessionState) => void;
+}) {
   const [events, setEvents] = useState<SessionEvent[] | null>(null);
   const [links, setLinks] = useState<Links | null>(null);
   const [jobs, setJobs] = useState<SessionJob[]>([]);
   const [error, setError] = useState<string | null>(null);
   const session = useMemo(() => (events?.length ? reduceSession(events) : null), [events]);
   const lines = useMemo(() => sessionTranscript(events ?? []), [events]);
+  const items = useMemo(() => foldSteps(lines), [lines]);
   const log = useRef<HTMLDivElement>(null);
   const [draft, setDraft] = useState('');
 
@@ -164,13 +223,17 @@ function SessionChat({ id, file, repos, onChanged }: { id: string; file?: string
 
   return (
     <section aria-label="Chat" className="flex min-w-0 flex-1 flex-col">
-      <SessionHeader session={session} onRun={run} files={files} onOpen={setOpen} />
+      <SessionHeader session={session} onRun={run} files={files} onOpen={setOpen} onDelete={() => onDelete(session)} />
       {open && <FileView sessionId={id} path={open} onClose={close} />}
-      <SettingsLine session={session} repos={repos} onRun={run} />
+      <SettingsLine session={session} repos={repos} onRun={run} setup={setup} onDefaults={onDefaults} />
       <div ref={log} className="min-h-0 flex-1 overflow-y-auto">
         {lines.length === 0
           ? <EmptyChat onPick={setDraft} />
-          : <LinksContext.Provider value={chatLinks}><div className="mx-auto max-w-[800px] space-y-3 px-6 py-4">{lines.map(l => { const job = jobAt.get(l.key); return job ? <JobCard key={l.key} job={job} /> : <Line key={l.key} line={l} />; })}</div></LinksContext.Provider>}
+          : <LinksContext.Provider value={chatLinks}><div className="mx-auto max-w-[800px] space-y-3 px-6 py-4">{items.map((l, i) => {
+            if (l.kind === 'steps') return <Steps key={l.key} lines={l.lines} live={busy && i === items.length - 1} />;
+            const job = jobAt.get(l.key);
+            return job ? <JobCard key={l.key} job={job} /> : <Line key={l.key} line={l} />;
+          })}</div></LinksContext.Provider>}
       </div>
       <div className="mx-auto w-full max-w-[800px] px-4 pb-4">
         <ErrorText error={error} />
@@ -189,7 +252,17 @@ function SessionChat({ id, file, repos, onChanged }: { id: string; file?: string
   );
 }
 
-function SessionHeader({ session, onRun, files, onOpen }: { session: SessionState; onRun: (c: SessionUserCommand) => Promise<void>; files: SessionFileInfo[]; onOpen: (path: string) => void }) {
+function TrashIcon() {
+  return (
+    <svg aria-hidden viewBox="0 0 16 16" className="size-3.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M2.5 4h11M6.5 4V2.5h3V4M4 4l.7 9.5h6.6L12 4M6.8 6.5v4.5M9.2 6.5v4.5" />
+    </svg>
+  );
+}
+
+function SessionHeader({ session, onRun, files, onOpen, onDelete }: {
+  session: SessionState; onRun: (c: SessionUserCommand) => Promise<void>; files: SessionFileInfo[]; onOpen: (path: string) => void; onDelete: () => void;
+}) {
   const [renaming, setRenaming] = useState<string | null>(null);
   const [listing, setListing] = useState(false);
   return (
@@ -205,6 +278,7 @@ function SessionHeader({ session, onRun, files, onOpen }: { session: SessionStat
           </form>}
       {files.length > 0 && <Button tone="ghost" aria-expanded={listing} className="ml-auto h-7 text-[12px]" onClick={() => setListing(v => !v)}>Files ({files.length})</Button>}
       <span className={`${files.length > 0 ? '' : 'ml-auto '}shrink-0 text-[11.5px] text-ink-500`}>{session.turns > 0 && `$${session.usd.toFixed(2)} · ${session.turns} turn${session.turns === 1 ? '' : 's'}`}</span>
+      <Button tone="ghost" aria-label="Delete session" title="Delete session" className="px-2 text-ink-500 hover:text-rose-600" onClick={onDelete}><TrashIcon /></Button>
       <DropdownMenu>
         <DropdownMenuTrigger asChild><Button tone="ghost" aria-label="More actions">⋯</Button></DropdownMenuTrigger>
         <DropdownMenuContent align="end">
@@ -267,17 +341,29 @@ function FileView({ sessionId, path, onClose }: { sessionId: string; path: strin
   );
 }
 
-function Chip({ label, value, locked, tone = 'plain', ...rest }: { label: string; value: string; locked?: boolean; tone?: 'plain' | 'red' } & Record<string, unknown>) {
+function Chip({ label, value, locked, hint, tone = 'plain', ...rest }: { label: string; value: string; locked?: boolean; hint?: string; tone?: 'plain' | 'red' } & Record<string, unknown>) {
+  const title = [hint, locked && 'Fixed after the first message: start a new session to work somewhere else'].filter(Boolean).join('\n') || undefined;
   return (
-    <button type="button" {...rest} aria-label={`${label}: ${value}`} disabled={locked} title={locked ? 'Fixed after the first message: start a new session to work somewhere else' : undefined}
+    <button type="button" {...rest} aria-label={`${label}: ${value}`} disabled={locked} title={title}
       className={`inline-flex h-7 items-center gap-1 rounded-md px-2 text-[12px] font-medium whitespace-nowrap ${tone === 'red' ? 'bg-rose-50 text-rose-700' : 'bg-ink-100 text-ink-900'} disabled:opacity-80`}>
-      {locked ? '🔒' : label === 'Where' ? '📁' : null} {value}{!locked && <span className="text-ink-500" aria-hidden>▾</span>}
+      {locked ? '🔒' : label === 'Where' ? '📁' : null} {label === 'Skills' && <span className="text-ink-500">Skills:</span>}{value}{!locked && <span className="text-ink-500" aria-hidden>▾</span>}
     </button>
   );
 }
 
-/** Where, the agent and the access, on one line on top of the chat. */
-function SettingsLine({ session, repos, onRun }: { session: SessionState; repos: Repo[]; onRun: (c: SessionUserCommand) => Promise<void> }) {
+const sameSet = (a: string[], b: string[]) => a.length === b.length && a.every(x => b.includes(x));
+
+/** Where, the agent, the access and the skills, on one line on top of the chat. */
+function SettingsLine({ session, repos, onRun, setup, onDefaults }: {
+  session: SessionState; repos: Repo[]; onRun: (c: SessionUserCommand) => Promise<void>; setup: SessionSetup | null; onDefaults: (skillsOff: string[]) => Promise<unknown>;
+}) {
+  const items = useMemo<SkillItem[]>(() => skillItems(setup?.runners.map(r => r.setup) ?? []), [setup]);
+  const [skillsOpen, setSkillsOpen] = useState(false);
+  const kept = setup ? sameSet(setup.defaults.skillsOff, session.skillsOff) && session.skillsOff.length > 0 : false;
+  const setOff = (off: string[]) => {
+    void onRun({ type: 'configure', skillsOff: off });
+    if (kept) void onDefaults(off);
+  };
   const agents = useModels();
   const models = agents.find(a => a.provider === 'claude')?.models ?? [];
   const model = models.find(m => m.id === session.model) ?? models.find(m => m.isDefault);
@@ -293,7 +379,7 @@ function SettingsLine({ session, repos, onRun }: { session: SessionState; repos:
     <div className="shrink-0 border-b border-ink-200 px-4 py-1.5">
       <div role="toolbar" aria-label="Session settings" className="flex items-center gap-1.5 overflow-x-auto">
         <DropdownMenu>
-          <DropdownMenuTrigger asChild disabled={session.started}><Chip label="Where" value={place.kind === 'folder' ? place.path : whereLabel(place, repos)} locked={session.started} /></DropdownMenuTrigger>
+          <DropdownMenuTrigger asChild disabled={session.started}><Chip label="Where" value={whereLabel(place, repos)} hint={place.kind === 'folder' ? place.path : undefined} locked={session.started} /></DropdownMenuTrigger>
           <DropdownMenuContent align="start" className="w-72">
             <DropdownMenuRadioGroup value={value} onValueChange={where}>
               <DropdownMenuRadioItem value="none">No folder<span className="ml-auto pl-3 text-[11px] text-ink-500">a folder of its own</span></DropdownMenuRadioItem>
@@ -326,7 +412,14 @@ function SettingsLine({ session, repos, onRun }: { session: SessionState; repos:
             </DropdownMenuRadioGroup>
           </DropdownMenuContent>
         </DropdownMenu>
+        <Chip label="Skills" value={skillsSummary(session.skillsOff, items)} aria-expanded={skillsOpen} onClick={() => setSkillsOpen(v => !v)} />
       </div>
+      {skillsOpen && (
+        <div className="mt-1.5 max-h-72 overflow-y-auto rounded-lg border border-ink-200 bg-white p-2.5">
+          <SkillsPicker items={items} off={session.skillsOff} onChange={setOff} note="Takes effect from the next message."
+            keep={{ checked: kept, onChange: on => void onDefaults(on ? session.skillsOff : []) }} />
+        </div>
+      )}
       {folder !== null && (
         <form className="mt-1.5 flex gap-2" onSubmit={e => { e.preventDefault(); void onRun({ type: 'configure', place: { kind: 'folder', path: folder.trim() } }).then(() => setFolder(null)); }}>
           <input aria-label="Folder" autoFocus value={folder} onChange={e => setFolder(e.target.value)} placeholder="Full path on the runner machine, like /Users/you/work/api"
@@ -385,7 +478,55 @@ function JobCard({ job }: { job: SessionJob }) {
   );
 }
 
+const when = (iso: string) => new Date(iso).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+const FOLDED = 4;
+
+/** The Claude session this one continues: its last words, and all of them on asking (board 39). */
+function Earlier({ line }: { line: Extract<SessionLine, { kind: 'history' }> }) {
+  const [all, setAll] = useState(false);
+  let body: ReactNode;
+  if (line.messages === null) body = <p className="text-ink-500">Bringing in the earlier conversation from Claude…</p>;
+  else if (line.error) body = <p className="text-ink-500">The earlier conversation could not be shown here: {line.error}. Claude still has all of it.</p>;
+  else {
+    const shown = all ? line.messages : line.messages.slice(-FOLDED);
+    body = (
+      <>
+        <div className="flex items-center gap-2 text-ink-500">
+          <span>Earlier in Claude · {line.total} message{line.total === 1 ? '' : 's'}{all && line.total > line.messages.length && ` · the last ${line.messages.length} are shown`}</span>
+          {line.messages.length > FOLDED && <button type="button" onClick={() => setAll(v => !v)} className="ml-auto text-brand">{all ? 'Show fewer' : 'Show all'}</button>}
+        </div>
+        <div className="mt-2 space-y-2">
+          {shown.map((m, i) => (
+            <div key={i} className={m.role === 'you' ? 'ml-auto w-fit max-w-[85%] rounded-lg bg-ink-100 px-2.5 py-1.5 whitespace-pre-wrap' : 'whitespace-pre-wrap text-ink-700'}>{m.text}</div>
+          ))}
+        </div>
+      </>
+    );
+  }
+  return <section aria-label="Earlier in Claude" className="rounded-lg border border-dashed border-ink-200 px-3 py-2 text-[12.5px]">{body}</section>;
+}
+
+/** Steps in a row as one row: what they were, or while Claude works, the step it is on; it opens to every step. */
+function Steps({ lines, live }: { lines: StepLine[]; live: boolean }) {
+  const [open, setOpen] = useState(false);
+  const last = lines.at(-1)!;
+  const failed = lines.some(stepFailed);
+  return (
+    <div className="text-[12.5px] text-ink-500">
+      <button type="button" aria-expanded={open} onClick={() => setOpen(v => !v)} className="flex w-full min-w-0 items-baseline gap-2 rounded px-0.5 text-left hover:bg-ink-50">
+        <span aria-hidden className="w-3 shrink-0">{open ? '▾' : '▸'}</span>
+        {live
+          ? <span className="flex min-w-0 items-center gap-1.5"><span aria-hidden className="size-1.5 shrink-0 animate-pulse rounded-full bg-brand" /><span className="truncate"><span className="font-medium text-ink-700">Working · {stepLabel(last)}</span> · <span className="font-mono">{stepText(last)}</span></span><span className="shrink-0">({lines.length} steps)</span></span>
+          : <span className={`truncate ${failed ? 'text-rose-600' : ''}`}>{stepsSummary(lines)}</span>}
+      </button>
+      {open && <div className="mt-1 space-y-1 border-l border-ink-200 pl-3">{lines.map(l => <Line key={l.key} line={l} />)}</div>}
+    </div>
+  );
+}
+
 function Line({ line }: { line: SessionLine }) {
+  if (line.kind === 'history') return <Earlier line={line} />;
+  if (line.kind === 'continued') return <div className="flex items-center gap-2 text-[11.5px] text-ink-500"><span className="h-px flex-1 bg-ink-200" />Continued in Runner Next · {when(line.at)}<span className="h-px flex-1 bg-ink-200" /></div>;
   if (line.kind === 'you') return <div className="ml-auto w-fit max-w-[85%] rounded-xl bg-ink-100 px-3 py-2 text-[14px] whitespace-pre-wrap">{line.text}</div>;
   if (line.kind === 'agent') return <div className="text-[14px]"><Markdown text={line.text} /></div>;
   if (line.kind === 'tool') {
@@ -411,4 +552,84 @@ function Line({ line }: { line: SessionLine }) {
     );
   }
   return <div className={`rounded-md px-3 py-1.5 text-[12.5px] ${line.tone === 'error' ? 'bg-rose-50 text-rose-700' : 'bg-ink-50 text-ink-500'}`}>{line.text}</div>;
+}
+
+const ago = (iso: string) => {
+  const m = Math.round((Date.now() - Date.parse(iso)) / 60_000);
+  return m < 60 ? `${Math.max(m, 1)} min` : m < 48 * 60 ? `${Math.round(m / 60)} h` : `${Math.round(m / 1440)} days`;
+};
+
+/** Pick one of your Claude Code sessions on a runner's computer; the runner lists them when asked (board 39). */
+function ContinueDialog({ runners, onClose, onPick }: {
+  runners: SessionSetup['runners']; onClose: () => void; onPick: (runnerId: string, row: ClaudeSessionRow) => void;
+}) {
+  const [runnerId, setRunnerId] = useState(runners[0]?.id ?? '');
+  const [rows, setRows] = useState<ClaudeSessionRow[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [filter, setFilter] = useState('');
+  const [picked, setPicked] = useState<ClaudeSessionRow | null>(null);
+
+  useEffect(() => {
+    if (!runnerId) return;
+    let live = true;
+    setRows(null);
+    setError(null);
+    setPicked(null);
+    void (async () => {
+      try {
+        const requestId = await api.askClaudeSessions(runnerId);
+        for (;;) {
+          const r = await api.sessionRequest(requestId);
+          if (!live) return;
+          if (r.status === 'done') { setRows(r.result.sessions ?? []); return; }
+          if (r.status === 'failed') { setError(r.error); return; }
+          await new Promise(res => setTimeout(res, 1000));
+        }
+      } catch (e) {
+        if (live) setError(message(e));
+      }
+    })();
+    return () => { live = false; };
+  }, [runnerId]);
+
+  const q = filter.trim().toLowerCase();
+  const shown = (rows ?? []).filter(r => !q || r.title.toLowerCase().includes(q) || (r.cwd ?? '').toLowerCase().includes(q));
+  const runnerName = runners.find(r => r.id === runnerId)?.name ?? runnerId;
+  return (
+    <Dialog open onOpenChange={o => { if (!o) onClose(); }}>
+      <DialogContent className="flex max-h-[85dvh] flex-col sm:max-w-3xl">
+        <DialogHeader>
+          <DialogTitle>Continue a Claude session</DialogTitle>
+          <DialogDescription>Claude Code sessions on {runnerName}: the Code tab of the Claude app, the claude command, your editor.</DialogDescription>
+        </DialogHeader>
+        {runners.length === 0 && <p className="text-[13px] text-ink-500">No runner has checked in yet. Start a runner on the computer where you use Claude Code.</p>}
+        <div className="flex gap-2">
+          <input aria-label="Search Claude sessions" value={filter} onChange={e => setFilter(e.target.value)} placeholder="Search titles and folders" className={`${inputClass} h-8 flex-1`} />
+          {runners.length > 1 && (
+            <select aria-label="Runner" value={runnerId} onChange={e => setRunnerId(e.target.value)} className={`${inputClass} h-8 w-40`}>
+              {runners.map(r => <option key={r.id} value={r.id}>{r.name}</option>)}
+            </select>
+          )}
+        </div>
+        <ErrorText error={error} />
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          {rows === null && !error && runners.length > 0 && <p className="py-3 text-[13px] text-ink-500">Asking {runnerName}…</p>}
+          {rows?.length === 0 && <p className="py-3 text-[13px] text-ink-500">No Claude Code sessions on {runnerName}.</p>}
+          {shown.map(r => (
+            <button key={r.id} type="button" aria-pressed={picked?.id === r.id} disabled={!r.cwd} onClick={() => setPicked(r)}
+              className={`grid w-full grid-cols-[1fr_auto] gap-x-3 rounded-md px-2.5 py-2 text-left disabled:opacity-50 ${picked?.id === r.id ? 'bg-brand/10' : 'hover:bg-ink-50'}`}>
+              <span className="truncate text-[13px] font-medium text-ink-900">{r.title}</span>
+              <span className="text-right text-[11.5px] text-ink-500">{ago(r.lastModified)}{r.size !== null && ` · ${size(r.size)}`}</span>
+              <span className="truncate font-mono text-[11.5px] text-ink-500">{r.cwd ?? 'no folder'}{r.branch && ` · ${r.branch}`}</span>
+            </button>
+          ))}
+        </div>
+        <div className="flex items-center gap-2 border-t border-ink-200 pt-3">
+          <span className="text-[12px] text-ink-500">Runner Next continues a copy: the session stays in Claude as it was, and both can go on.</span>
+          <Button className="ml-auto" tone="ghost" onClick={onClose}>Cancel</Button>
+          <Button tone="primary" disabled={!picked} onClick={() => picked && onPick(runnerId, picked)}>Continue here</Button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
 }

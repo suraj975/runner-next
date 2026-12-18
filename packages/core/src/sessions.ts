@@ -17,6 +17,19 @@ export type SessionActivity =
 
 export type SessionAgentState = 'running' | 'completed' | 'failed' | 'stopped';
 
+/** A message of the Claude session a session continues, as text: the tool calls are left out. */
+export interface SessionHistoryMessage { role: 'you' | 'claude'; text: string; at: string | null }
+
+/** What a session has turned off of the person's Claude setup: a skill, a plugin with its hooks, or their own CLAUDE.md. */
+const SKILL_OFF = /^(skill|plugin):.+$|^claude-md$/;
+export const SkillsOffSchema = z.array(z.string().max(300)).max(500);
+
+export function checkSkillsOff(list: string[]): string[] {
+  const unknown = list.find(k => !SKILL_OFF.test(k));
+  if (unknown !== undefined) throw new SessionError('session_skill_unknown', `"${unknown}" is not a skill, a plugin or claude-md`);
+  return [...new Set(list)];
+}
+
 export const SessionPlaceSchema: z.ZodType<SessionPlace> = z.union([
   z.object({ kind: z.literal('none') }),
   z.object({ kind: z.literal('repo'), repoId: z.string().min(1) }),
@@ -35,7 +48,10 @@ export const SessionActivitySchema: z.ZodType<SessionActivity> = z.union([
 
 type Body =
   | { type: 'session.created'; provider: 'claude'; model: string }
-  | { type: 'session.configured'; place?: SessionPlace; model?: string; access?: SessionAccess }
+  | { type: 'session.configured'; place?: SessionPlace; model?: string; access?: SessionAccess; skillsOff?: string[] }
+  /** The session continues a Claude Code session of its runner, in that session's folder (board 39). */
+  | { type: 'session.continued'; claudeSessionId: string; path: string; runnerId: string; title: string }
+  | { type: 'history.imported'; messages: SessionHistoryMessage[]; total: number; error?: string }
   | { type: 'session.renamed'; title: string }
   | { type: 'message.sent'; text: string }
   /**
@@ -54,7 +70,9 @@ export type SessionEvent = SessionEventBody & { seq: number };
 
 export type SessionCommand =
   | { type: 'create'; sessionId: string; model: string }
-  | { type: 'configure'; place?: SessionPlace; model?: string; access?: SessionAccess }
+  | { type: 'configure'; place?: SessionPlace; model?: string; access?: SessionAccess; skillsOff?: string[] }
+  | { type: 'continue'; claudeSessionId: string; path: string; runnerId: string; title: string }
+  | { type: 'importHistory'; messages: SessionHistoryMessage[]; total: number; error?: string }
   | { type: 'rename'; title: string }
   | { type: 'send'; text: string }
   | { type: 'startTurn'; upToSeq: number | null; resumed?: boolean }
@@ -90,12 +108,18 @@ export interface SessionState {
   createdAt: string;
   updatedAt: string;
   lastSeq: number;
+  /** The person's skills, plugins and CLAUDE.md this session has turned off; everything else is on. */
+  skillsOff: string[];
+  /** The Claude Code session this one continues; the first turn resumes a copy of it. */
+  continues: { claudeSessionId: string } | null;
+  /** Whether the earlier conversation of the continued session has come in. */
+  historyImported: boolean;
 }
 
 export type SessionErrorCode =
   | 'session_not_found' | 'session_place_locked' | 'session_archived' | 'session_busy' | 'session_empty_message'
   | 'session_not_working' | 'session_nothing_waiting' | 'session_folder_relative' | 'session_access_unavailable' | 'session_exists'
-  | 'session_file_not_found';
+  | 'session_file_not_found' | 'session_skill_unknown' | 'session_not_continued' | 'session_history_taken';
 
 export class SessionError extends Error {
   constructor(public code: SessionErrorCode, message: string) {
@@ -118,7 +142,7 @@ export function reduceSession(events: SessionEvent[]): SessionState {
   const s: SessionState = {
     id: first.sessionId, title: NEW_TITLE, place: { kind: 'none' }, provider: first.provider, model: first.model, access: 'full',
     status: 'idle', runnerId: null, turnRunner: null, started: false, providerSessionId: null, pending: [], usd: 0, turns: 0, agentsRunning: 0, lastError: null, archived: false,
-    createdBy: first.actor.id, createdAt: first.at, updatedAt: first.at, lastSeq: first.seq,
+    createdBy: first.actor.id, createdAt: first.at, updatedAt: first.at, lastSeq: first.seq, skillsOff: [], continues: null, historyImported: false,
   };
   let titled = false;
   let stopAsked = false;
@@ -131,6 +155,17 @@ export function reduceSession(events: SessionEvent[]): SessionState {
         if (e.place) s.place = e.place;
         if (e.model) s.model = e.model;
         if (e.access) s.access = e.access;
+        if (e.skillsOff) s.skillsOff = e.skillsOff;
+        break;
+      case 'session.continued':
+        s.place = { kind: 'folder', path: e.path };
+        s.runnerId = e.runnerId;
+        s.title = e.title;
+        titled = true;
+        s.continues = { claudeSessionId: e.claudeSessionId };
+        break;
+      case 'history.imported':
+        s.historyImported = true;
         break;
       case 'session.renamed':
         s.title = e.title;
@@ -202,8 +237,22 @@ export function decideSession(state: SessionState | null, c: SessionCommand, ctx
           throw new SessionError('session_folder_relative', 'give the folder as a full path on the runner machine');
       }
       if (c.access === 'ask') throw new SessionError('session_access_unavailable', 'Ask first is not built yet; sessions run with full access');
-      return ev({ type: 'session.configured', ...(c.place ? { place: c.place } : {}), ...(c.model ? { model: c.model } : {}), ...(c.access ? { access: c.access } : {}) });
+      return ev({
+        type: 'session.configured', ...(c.place ? { place: c.place } : {}), ...(c.model ? { model: c.model } : {}), ...(c.access ? { access: c.access } : {}),
+        ...(c.skillsOff ? { skillsOff: checkSkillsOff(c.skillsOff) } : {}),
+      });
     }
+    case 'continue':
+      if (state.archived) throw new SessionError('session_archived', 'the session is archived');
+      if (state.started || state.continues)
+        throw new SessionError('session_place_locked', 'a session continues a Claude session only before its first message; start a new session for another');
+      if (!ABSOLUTE.test(c.path)) throw new SessionError('session_folder_relative', 'give the folder as a full path on the runner machine');
+      return ev({ type: 'session.continued', claudeSessionId: c.claudeSessionId, path: c.path, runnerId: c.runnerId, title: titleFrom(c.title) || NEW_TITLE });
+    case 'importHistory':
+      if (!state.continues) throw new SessionError('session_not_continued', 'this session does not continue a Claude session');
+      if (state.runnerId !== ctx.actor.id) throw new SessionError('session_busy', 'the Claude session is on another runner');
+      if (state.historyImported) throw new SessionError('session_history_taken', 'the earlier conversation has come in already');
+      return ev({ type: 'history.imported', messages: c.messages, total: c.total, ...(c.error ? { error: c.error } : {}) });
     case 'rename': {
       const title = c.title.trim();
       if (!title) throw new SessionError('session_empty_message', 'a title cannot be empty');

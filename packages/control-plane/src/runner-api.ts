@@ -63,6 +63,12 @@ const Hello = z.object({
   envNames: z.array(z.string().regex(ENV_NAME)).max(1000).optional(),
   /** Each repo's page on its code host, for links on the job page (plan 46). */
   repoWeb: z.record(z.string(), z.object({ provider: z.enum(['github', 'azure-devops']), web: z.string().max(500).regex(/^https:\/\/[^\s"'<>]+$/) }).strict()).optional(),
+  /** What this runner's Claude Code has, for the Skills list of a session (board 39). */
+  claudeSetup: z.object({
+    skills: z.array(z.string().max(200)).max(500),
+    plugins: z.array(z.object({ id: z.string().max(300), name: z.string().max(200), skills: z.number().int().min(0) }).strict()).max(200),
+    claudeMd: z.boolean(),
+  }).strict().optional(),
 }).strict();
 
 const Report = z.object({

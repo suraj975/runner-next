@@ -24,15 +24,32 @@ const sessionCommand = vi.fn(async (id: string, c: { type: string; [k: string]: 
   if (c.type === 'archive') ev(id, { type: 'session.archived' });
   return state(id);
 });
-const newSession = vi.fn(async () => { ev('s9', { type: 'session.created', provider: 'claude', model: 'opus' }); return state('s9'); });
+const newSession = vi.fn(async (body?: { continue?: { claudeSessionId: string; path: string; runnerId: string; title: string } }) => {
+  ev('s9', { type: 'session.created', provider: 'claude', model: 'opus' });
+  if (body?.continue) ev('s9', { type: 'session.continued', ...body.continue });
+  return state('s9');
+});
+let defaults: string[];
+const setup = { skills: ['graphify', 'playwright-cli'], plugins: [{ id: 'superpowers@official', name: 'superpowers', skills: 14 }], claudeMd: true };
+const setSessionDefaults = vi.fn(async (off: string[]) => { defaults = off; return { skillsOff: off }; });
+const claudeRows = [
+  { id: 'c-9', title: 'Fix the export of empty cells', cwd: '/work/shop-web', branch: 'fix/export', lastModified: '2026-12-18T09:00:00.000Z', size: 840 * 1024 },
+  { id: 'c-7', title: 'Why does the restore fail?', cwd: '/work/api', branch: 'develop', lastModified: '2026-12-15T09:00:00.000Z', size: 410 * 1024 },
+];
 
+const deleteSession = vi.fn(async (id: string) => { delete events[id]; return { deleted: id }; });
 vi.mock('../lib/api', () => ({
   sessionFileUrl: (...a: unknown[]) => sessionFileUrl(...(a as [])),
   api: {
     sessions: vi.fn(async () => Object.keys(events).map(state).filter(s => !s.archived)),
     session: vi.fn(async (id: string) => ({ session: state(id), events: structuredClone(events[id]!), jobs: jobs[id] ?? [], links: { jira: 'https://demo.atlassian.net', projects: ['DEMO'], code: null, rules: [], jobProjects: [] } })),
-    newSession: () => newSession(),
+    newSession: (body?: never) => newSession(body),
+    sessionSetup: vi.fn(async () => ({ runners: [{ id: 'mac', name: 'my-mac', lastSeenAt: at, setup }], defaults: { skillsOff: defaults } })),
+    setSessionDefaults: (off: string[]) => setSessionDefaults(off),
+    askClaudeSessions: vi.fn(async () => 'q1'),
+    sessionRequest: vi.fn(async () => ({ status: 'done', result: { sessions: claudeRows } })),
     sessionCommand: (id: string, c: { type: string }) => sessionCommand(id, c),
+    deleteSession: (id: string) => deleteSession(id),
     repos: vi.fn(async () => [{ id: 'web', name: 'shop-web' }]),
     sessionFiles: vi.fn(async (id: string) => files[id] ?? []),
     models: vi.fn(async () => [{ provider: 'claude', source: 'runner', models: [{ id: 'opus', label: 'Opus 5.5', description: '', efforts: [], isDefault: true }, { id: 'sonnet', label: 'Sonnet 5.5', description: '', efforts: [], isDefault: false }] }]),
@@ -46,6 +63,7 @@ beforeEach(() => {
   events = {};
   files = {};
   jobs = {};
+  defaults = [];
   ev('s1', { type: 'session.created', provider: 'claude', model: 'opus' });
   window.location.hash = '';
 });
@@ -177,5 +195,103 @@ describe('SessionsPage (plan 66)', () => {
     expect(within(chat).getByText('+2')).toBeTruthy();
     expect(within(chat).getByText(/Analysis/)).toBeTruthy();
     expect(within(chat).getByText('NOPE-1')).toBeTruthy();
+  });
+
+  it('has every skill on, and unticking one turns it off for the session, with the chip saying so (board 39)', async () => {
+    render(<SessionsPage id="s1" />);
+    const chip = await screen.findByRole('button', { name: 'Skills: all' });
+    fireEvent.click(chip);
+    const list = screen.getByRole('group', { name: 'Skills' });
+    expect(within(list).getByRole('checkbox', { name: /graphify/ })).toHaveProperty('checked', true);
+    fireEvent.click(within(list).getByRole('checkbox', { name: /superpowers/ }));
+    await waitFor(() => expect(sessionCommand).toHaveBeenCalledWith('s1', { type: 'configure', skillsOff: ['plugin:superpowers@official'] }));
+    expect(await screen.findByRole('button', { name: 'Skills: all but superpowers' })).toBeTruthy();
+    expect(setSessionDefaults).not.toHaveBeenCalled();
+
+    fireEvent.click(within(screen.getByRole('group', { name: 'Skills' })).getByRole('button', { name: 'None' }));
+    await waitFor(() => expect(sessionCommand).toHaveBeenLastCalledWith('s1', { type: 'configure', skillsOff: ['skill:graphify', 'skill:playwright-cli', 'plugin:superpowers@official', 'claude-md'] }));
+    expect(await screen.findByRole('button', { name: 'Skills: none' })).toBeTruthy();
+  });
+
+  it('keeps the list for new sessions when asked', async () => {
+    ev('s1', { type: 'session.configured', skillsOff: ['plugin:superpowers@official'] });
+    render(<SessionsPage id="s1" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Skills: all but superpowers' }));
+    const keep = within(screen.getByRole('group', { name: 'Skills' })).getByRole('checkbox', { name: 'Keep this for new sessions' });
+    expect(keep).toHaveProperty('checked', false);
+    fireEvent.click(keep);
+    await waitFor(() => expect(setSessionDefaults).toHaveBeenCalledWith(['plugin:superpowers@official']));
+  });
+
+  it('continues one of your Claude sessions: pick it, and a session opens in its folder (board 39)', async () => {
+    render(<SessionsPage id={null} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'More ways to start' }));
+    fireEvent.click(screen.getByRole('button', { name: /Continue a Claude session/ }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(await within(dialog).findByRole('button', { name: /Fix the export of empty cells/ }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Continue here' }));
+    await waitFor(() => expect(newSession).toHaveBeenCalledWith({ continue: { runnerId: 'mac', claudeSessionId: 'c-9', path: '/work/shop-web', title: 'Fix the export of empty cells' } }));
+    await waitFor(() => expect(window.location.hash).toBe('#/sessions/s9'));
+  });
+
+  it('shows the earlier conversation folded on top, and where Runner Next took over', async () => {
+    ev('s1', { type: 'session.continued', claudeSessionId: 'c-9', path: '/work/shop-web', runnerId: 'mac', title: 'Fix the export' });
+    render(<SessionsPage id="s1" />);
+    expect(await screen.findByText(/Bringing in the earlier conversation/)).toBeTruthy();
+    cleanup();
+    ev('s1', { type: 'history.imported', total: 40, messages: [1, 2, 3, 4, 5, 6].map(n => ({ role: n % 2 ? 'you' : 'claude', text: `message ${n}`, at: null })) }, runner);
+    render(<SessionsPage id="s1" />);
+    const earlier = await screen.findByRole('region', { name: 'Earlier in Claude' });
+    expect(within(earlier).getByText(/40 messages/)).toBeTruthy();
+    expect(within(earlier).queryByText('message 1')).toBeNull();
+    expect(within(earlier).getByText('message 6')).toBeTruthy();
+    fireEvent.click(within(earlier).getByRole('button', { name: 'Show all' }));
+    expect(within(earlier).getByText('message 1')).toBeTruthy();
+    expect(screen.getByText(/Continued in Runner Next/)).toBeTruthy();
+  });
+
+  it('folds a run of commands into one row that opens, and shows the step Claude is on while it works', async () => {
+    ev('s1', { type: 'message.sent', text: 'Run the tests' });
+    ev('s1', { type: 'turn.started', upToSeq: 1 }, runner);
+    ev('s1', { type: 'turn.activity', items: [
+      { kind: 'tool', id: 't1', name: 'Bash', summary: 'npm ci' }, { kind: 'tool_result', id: 't1', ok: true },
+      { kind: 'tool', id: 't2', name: 'Bash', summary: 'npm test' },
+    ] }, runner);
+    render(<SessionsPage id="s1" />);
+    const row = await screen.findByRole('button', { name: /Working · Bash · npm test/ });
+    expect(screen.queryByText('npm ci')).toBeNull();
+    fireEvent.click(row);
+    expect(screen.getByText('npm ci')).toBeTruthy();
+    cleanup();
+
+    ev('s1', { type: 'turn.activity', items: [{ kind: 'tool_result', id: 't2', ok: true }, { kind: 'text', text: 'All green.' }] }, runner);
+    ev('s1', { type: 'turn.ended', reason: 'completed', usd: 0.1, providerSessionId: 'c' }, runner);
+    render(<SessionsPage id="s1" />);
+    expect(await screen.findByRole('button', { name: /2 steps · Bash ×2/ })).toBeTruthy();
+    expect(screen.queryByText(/Working ·/)).toBeNull();
+  });
+
+  it('deletes a session after asking, from its top line or its row in the list', async () => {
+    ev('s2', { type: 'session.created', provider: 'claude', model: 'opus' });
+    window.location.hash = '#/sessions/s1';
+    render(<SessionsPage id="s1" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete session' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Delete this session?' });
+    expect(deleteSession).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
+    await waitFor(() => expect(deleteSession).toHaveBeenCalledWith('s1'));
+    await waitFor(() => expect(window.location.hash).toBe('#/sessions'));
+    await waitFor(() => expect(within(screen.getByRole('navigation', { name: 'Sessions' })).getAllByRole('link')).toHaveLength(1));
+
+    fireEvent.click(within(screen.getByRole('navigation', { name: 'Sessions' })).getByRole('button', { name: 'Delete New session' }));
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Cancel' }));
+    expect(deleteSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows a folder by its last name, with the whole path on hover', async () => {
+    ev('s1', { type: 'session.configured', place: { kind: 'folder', path: '/Users/me/Library/Application Support/Claude/scratch-workspaces/abc/scratch-2026-12-14' } });
+    render(<SessionsPage id="s1" />);
+    const chip = await screen.findByRole('button', { name: 'Where: scratch-2026-12-14' });
+    expect(chip.getAttribute('title')).toContain('/Users/me/Library/Application Support/Claude/scratch-workspaces/abc/scratch-2026-12-14');
   });
 });

@@ -26,55 +26,65 @@ export type ConnectorRequestState =
   | { status: 'done'; result: unknown }
   | { status: 'failed'; code: string; error: string };
 
-interface Entry { id: string; runnerId: string; ask: ConnectorAsk; actor: string; createdAt: number; taken: boolean; state: ConnectorRequestState }
+interface Entry<A> { id: string; runnerId: string; ask: A; actor: string; createdAt: number; taken: boolean; state: ConnectorRequestState }
 
 /**
- * What the Connectors page asks of one runner: test a server, list what Codex and Claude Code have, bring some in.
- * Kept in memory only, like a secret on its way to a runner: a restart forgets them and the page asks again.
+ * What a page asks of one runner, which the runner takes on its next check and answers. Kept in memory only, like a
+ * secret on its way to a runner: a restart forgets them and the page asks again.
  */
-export class ConnectorRequests {
-  private readonly entries = new Map<string, Entry>();
+export class RunnerRequests<A extends object> {
+  private readonly entries = new Map<string, Entry<A>>();
 
-  constructor(private readonly clock: () => string, private readonly newId: () => string = randomUUID) {}
+  constructor(private readonly clock: () => string, private readonly notFound: (id: string) => HttpError, private readonly newId: () => string = randomUUID) {}
 
   private now(): number {
     return Date.parse(this.clock());
   }
 
-  private entry(id: string): Entry {
+  private entry(id: string): Entry<A> {
     const now = this.now();
     for (const [key, e] of this.entries) if (now - e.createdAt >= REQUEST_KEPT_MS) this.entries.delete(key);
     const e = this.entries.get(id);
-    if (!e) throw new HttpError(404, `no connector request ${id}`, 'connector_request_not_found');
+    if (!e) throw this.notFound(id);
     if (e.state.status === 'pending' && now - e.createdAt >= REQUEST_WAIT_MS) {
       e.state = { status: 'failed', code: 'runner_did_not_answer', error: 'The runner did not answer in 90 seconds. Check that it is running, then try again.' };
     }
     return e;
   }
 
-  create(runnerId: string, ask: ConnectorAsk, actor: string): string {
+  create(runnerId: string, ask: A, actor: string): string {
     const id = this.newId();
     this.entries.set(id, { id, runnerId, ask, actor, createdAt: this.now(), taken: false, state: { status: 'pending' } });
     return id;
   }
 
-  get(id: string): ConnectorRequestState {
-    return this.entry(id).state;
+  /** A request's state; with `actor`, only for the person who asked. */
+  get(id: string, actor?: string): ConnectorRequestState {
+    const e = this.entry(id);
+    if (actor !== undefined && e.actor !== actor) throw this.notFound(id);
+    return e.state;
   }
 
   /** The requests this runner has not been handed yet; each is handed out once. */
-  takeFor(runnerId: string): Array<{ id: string } & ConnectorAsk> {
+  takeFor(runnerId: string): Array<{ id: string } & A> {
     const mine = [...this.entries.keys()].map(id => this.entry(id)).filter(e => e.runnerId === runnerId && !e.taken && e.state.status === 'pending');
     for (const e of mine) e.taken = true;
     return mine.map(e => ({ id: e.id, ...e.ask }));
   }
 
   /** The request a runner is answering; only its own, and only while the page still waits. */
-  answer(runnerId: string, id: string): { ask: ConnectorAsk; actor: string; settle: (state: ConnectorRequestState) => void } | null {
+  answer(runnerId: string, id: string): { ask: A; actor: string; settle: (state: ConnectorRequestState) => void } | null {
     const e = this.entry(id);
-    if (e.runnerId !== runnerId) throw new HttpError(404, `no connector request ${id}`, 'connector_request_not_found');
+    if (e.runnerId !== runnerId) throw this.notFound(id);
     if (e.state.status !== 'pending') return null;
     return { ask: e.ask, actor: e.actor, settle: state => { e.state = state; } };
+  }
+}
+
+/** What the Connectors page asks of one runner: test a server, list what Codex and Claude Code have, bring some in. */
+export class ConnectorRequests extends RunnerRequests<ConnectorAsk> {
+  constructor(clock: () => string, newId?: () => string) {
+    super(clock, id => new HttpError(404, `no connector request ${id}`, 'connector_request_not_found'), newId);
   }
 }
 

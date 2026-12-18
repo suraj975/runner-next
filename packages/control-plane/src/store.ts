@@ -5,6 +5,8 @@ import { CommentStore } from './comments.js';
 
 export interface StoredEvent { seq: number; event: JobEvent }
 /** Whether a runner's agent is signed in, from `available()` at its last hello. */
+/** What a runner's Claude Code has: the person's skills, the plugins their settings turn on, and their CLAUDE.md (board 39). */
+export interface ClaudeSetup { skills: string[]; plugins: Array<{ id: string; name: string; skills: number }>; claudeMd: boolean }
 export interface AgentStatus { signedIn: boolean; detail: string; network?: { ok: boolean; detail: string } }
 export interface ArtifactInput { kind: string; content: string }
 export interface ActivityItem { kind: 'text' | 'tool_use' | 'tool_result'; payload: unknown }
@@ -232,14 +234,14 @@ export class EventStore {
     return { name: String(p.name ?? 'tool'), input: p.input };
   }
 
-  upsertRunner(id: string, r: { name: string; repoIds: string[]; capabilities: string[]; toolchain: Record<string, string>; skills?: Skill[]; dataDir?: string; models?: Partial<Record<ProviderName, ModelInfo[]>>; agents?: Partial<Record<ProviderName, AgentStatus>>; envNames?: string[]; repoWeb?: Record<string, RepoWeb> }, now: string): void {
+  upsertRunner(id: string, r: { name: string; repoIds: string[]; capabilities: string[]; toolchain: Record<string, string>; skills?: Skill[]; dataDir?: string; models?: Partial<Record<ProviderName, ModelInfo[]>>; agents?: Partial<Record<ProviderName, AgentStatus>>; envNames?: string[]; repoWeb?: Record<string, RepoWeb>; claudeSetup?: ClaudeSetup }, now: string): void {
     // A hello names only the repos this runner has claimed jobs of since it started; the ones it named before are kept.
     this.db.prepare(`
-      INSERT INTO runners (id, name, repo_ids_json, capabilities_json, toolchain_json, skills_json, data_dir, models_json, agents_json, env_names_json, repo_web_json, last_seen_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO runners (id, name, repo_ids_json, capabilities_json, toolchain_json, skills_json, data_dir, models_json, agents_json, env_names_json, repo_web_json, claude_setup_json, last_seen_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (id) DO UPDATE SET name = excluded.name, repo_ids_json = excluded.repo_ids_json, capabilities_json = excluded.capabilities_json,
         toolchain_json = excluded.toolchain_json, skills_json = excluded.skills_json, data_dir = excluded.data_dir, models_json = excluded.models_json, agents_json = excluded.agents_json, env_names_json = excluded.env_names_json,
-        repo_web_json = json_patch(runners.repo_web_json, excluded.repo_web_json), last_seen_at = excluded.last_seen_at
-    `).run(id, r.name, JSON.stringify(r.repoIds), JSON.stringify(r.capabilities), JSON.stringify(r.toolchain), JSON.stringify(r.skills ?? []), r.dataDir ?? null, JSON.stringify(r.models ?? {}), JSON.stringify(r.agents ?? {}), JSON.stringify(r.envNames ?? []), JSON.stringify(r.repoWeb ?? {}), now);
+        repo_web_json = json_patch(runners.repo_web_json, excluded.repo_web_json), claude_setup_json = excluded.claude_setup_json, last_seen_at = excluded.last_seen_at
+    `).run(id, r.name, JSON.stringify(r.repoIds), JSON.stringify(r.capabilities), JSON.stringify(r.toolchain), JSON.stringify(r.skills ?? []), r.dataDir ?? null, JSON.stringify(r.models ?? {}), JSON.stringify(r.agents ?? {}), JSON.stringify(r.envNames ?? []), JSON.stringify(r.repoWeb ?? {}), r.claudeSetup ? JSON.stringify(r.claudeSetup) : null, now);
   }
 
   /** The repo's page on its code host, from the runner that reported it most recently. */
@@ -327,6 +329,12 @@ export class EventStore {
 
   touchRunner(id: string, now: string): void {
     this.db.prepare('UPDATE runners SET last_seen_at = ? WHERE id = ?').run(now, id);
+  }
+
+  /** Each runner's Claude Code setup as its last hello gave it; null from a runner that has not sent one (board 39). */
+  claudeSetups(): Array<{ id: string; name: string; lastSeenAt: string | null; setup: ClaudeSetup | null }> {
+    return (this.db.prepare('SELECT id, name, last_seen_at, claude_setup_json FROM runners ORDER BY last_seen_at DESC').all() as Array<Record<string, string | null>>)
+      .map(r => ({ id: r.id!, name: r.name!, lastSeenAt: r.last_seen_at ?? null, setup: r.claude_setup_json ? JSON.parse(r.claude_setup_json) as ClaudeSetup : null }));
   }
 
   listRunners(): Array<{ id: string; name: string; repoIds: string[]; capabilities: string[]; toolchain: Record<string, string>; skills: Skill[]; agents: Partial<Record<ProviderName, AgentStatus>>; envNames: string[]; lastSeenAt: string | null }> {

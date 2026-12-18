@@ -4,6 +4,13 @@ import type { LinkRule, SessionCommand, SessionEvent, SessionState } from '@runn
 /** A job a session made (board 38), as its card in the chat shows it. */
 export interface SessionJob { id: string; ticketKey: string; alsoCovers: string[]; repoId: string; title: string | null; status: string; phase: string | null }
 
+/** What a runner's Claude Code has, for the Skills list of a session (board 39). */
+export interface ClaudeSetup { skills: string[]; plugins: Array<{ id: string; name: string; skills: number }>; claudeMd: boolean }
+export interface SessionSetup { runners: Array<{ id: string; name: string; lastSeenAt: string | null; setup: ClaudeSetup | null }>; defaults: { skillsOff: string[] } }
+/** A Claude Code session on a runner's computer, to continue in Runner Next. */
+export interface ClaudeSessionRow { id: string; title: string; cwd: string | null; branch: string | null; lastModified: string; size: number | null }
+export type SessionRequestState = { status: 'pending' } | { status: 'done'; result: { sessions?: ClaudeSessionRow[] } } | { status: 'failed'; code: string; error: string };
+
 export interface SessionFileInfo { path: string; size: number; modifiedAt: string }
 
 export interface LinkRuleListing { rules: LinkRule[]; updatedBy: string | null; updatedAt: string | null }
@@ -230,7 +237,12 @@ export const api = {
   uploadPending: (file: File) => uploadFile(null, file),
   repos: () => request<{ repos: Repo[] }>('GET', '/repos').then(r => r.repos),
   sessions: (archived = false) => request<{ sessions: SessionState[] }>('GET', `/sessions${archived ? '?archived=1' : ''}`).then(r => r.sessions),
-  newSession: () => request<{ session: SessionState }>('POST', '/sessions', {}).then(r => r.session),
+  newSession: (body: { continue?: { runnerId: string; claudeSessionId: string; path: string; title: string } } = {}) => request<{ session: SessionState }>('POST', '/sessions', body).then(r => r.session),
+  deleteSession: (id: string) => request<{ deleted: string }>('DELETE', `/sessions/${encodeURIComponent(id)}`),
+  sessionSetup: () => request<SessionSetup>('GET', '/sessions/setup'),
+  setSessionDefaults: (skillsOff: string[]) => request<{ skillsOff: string[] }>('PUT', '/sessions/defaults', { skillsOff }),
+  askClaudeSessions: (runnerId: string) => request<{ requestId: string }>('POST', '/sessions/claude-sessions', { runnerId }).then(r => r.requestId),
+  sessionRequest: (id: string) => request<SessionRequestState>('GET', `/session-requests/${encodeURIComponent(id)}`),
   session: (id: string) => request<{ session: SessionState; events: SessionEvent[]; links: Links; jobs: SessionJob[] }>('GET', `/sessions/${encodeURIComponent(id)}`),
   sessionFiles: (id: string) => request<{ files: SessionFileInfo[] }>('GET', `/sessions/${encodeURIComponent(id)}/files`).then(r => r.files),
   sessionCommand: (id: string, command: SessionUserCommand) => request<{ session: SessionState }>('POST', `/sessions/${encodeURIComponent(id)}/commands`, command).then(r => r.session),

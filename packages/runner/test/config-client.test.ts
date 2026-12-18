@@ -95,7 +95,7 @@ describe('runner hello', () => {
     };
     const ctrl = new AbortController();
     const skills = new Map([['tdd', parseSkill('---\nname: tdd\ndescription: d\nphases: [fix]\n---\nx', 'p')]]);
-    const loop = runLoop({ cfg: { name: 'm', repoIds: [], pollSeconds: 0.01, maxActiveJobs: 1 }, client, skills, adapters: {}, log: () => {} } as never, ctrl.signal);
+    const loop = runLoop({ cfg: { name: 'm', repoIds: [], pollSeconds: 0.01, maxActiveJobs: 1 }, client, skills, adapters: {}, env: {}, log: () => {} } as never, ctrl.signal);
     for (const end = Date.now() + 2000; Date.now() < end && sent.length === 0; await new Promise(r => setTimeout(r, 5)));
     ctrl.abort();
     await loop;
@@ -115,7 +115,7 @@ describe('runner hello', () => {
       codex: new FakeAdapter(() => [], { name: 'codex', models: new Error('not signed in') }),
     };
     const ctrl = new AbortController();
-    const loop = runLoop({ cfg: { name: 'm', repoIds: [], pollSeconds: 0.01, maxActiveJobs: 1 }, client, skills: new Map(), adapters, log: (l: string) => logs.push(l) } as never, ctrl.signal);
+    const loop = runLoop({ cfg: { name: 'm', repoIds: [], pollSeconds: 0.01, maxActiveJobs: 1 }, client, skills: new Map(), adapters, env: {}, log: (l: string) => logs.push(l) } as never, ctrl.signal);
     for (const end = Date.now() + 2000; Date.now() < end && sent.length === 0; await new Promise(r => setTimeout(r, 5)));
     ctrl.abort();
     await loop;

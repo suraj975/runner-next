@@ -1,7 +1,8 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { isAbsolute, join, relative } from 'node:path';
 import type { McpServer, SessionActivity, SessionPlace } from '@runner-next/core';
-import type { AgentEvent, AgentSession, McpServerSpec, ProviderAdapter } from '@runner-next/providers';
+import type { AgentEvent, AgentSession, ClaudeHistoryMessage, ClaudeSessionRow, McpServerSpec, ProviderAdapter } from '@runner-next/providers';
+import { offSettings } from './claude-setup.js';
 import { resolveServers } from './mcp-servers.js';
 import { checkEnv, type SecretStore } from './secrets.js';
 
@@ -15,7 +16,16 @@ export interface SessionWork {
   messages: Array<{ seq: number; text: string; at: string }>;
   stop: boolean;
   jiraUrl: string | null;
+  /** What the session turned off of the person's Claude setup (board 39). */
+  skillsOff: string[];
+  /** The Claude Code session it continues: its first turn resumes a copy of it. */
+  continues: { claudeSessionId: string } | null;
 }
+
+/** What the page asks this runner about its Claude Code sessions (board 39). */
+export type SessionRequest =
+  | { id: string; kind: 'claudeSessions' }
+  | { id: string; kind: 'claudeHistory'; claudeSessionId: string; cwd: string };
 
 export interface SessionFile { path: string; modifiedAt: string; contentBase64: string }
 
@@ -25,6 +35,8 @@ export interface SessionClient {
   sessionFile(id: string, file: SessionFile): Promise<void>;
   sessionKey(id: string): Promise<string>;
   mcpServers(): Promise<McpServer[]>;
+  sessionRequests(): Promise<SessionRequest[]>;
+  answerSessionRequest(id: string, body: { answer: unknown } | { error: string }): Promise<void>;
 }
 
 export interface SessionWorkerDeps {
@@ -41,6 +53,13 @@ export interface SessionWorkerDeps {
   flushMs?: number;
   /** Where the session reaches Runner Next's own tools (board 38). */
   controlPlaneUrl: string;
+  /** Claude Code's own folder on this computer, where the person's CLAUDE.md is. */
+  claudeDir: string;
+  /** The Claude Code sessions on this computer, and the words of one. */
+  claude: {
+    list(): Promise<ClaudeSessionRow[]>;
+    history(claudeSessionId: string, dir: string): Promise<{ messages: ClaudeHistoryMessage[]; total: number }>;
+  };
 }
 
 interface Turn {
@@ -57,6 +76,8 @@ interface Live {
   session: AgentSession;
   events: AsyncIterator<AgentEvent>;
   model: string;
+  /** What it was started with turned off: a change needs Claude started again. */
+  skillsOff: string;
   cwd: string;
   /** Files are listed from the folder itself; elsewhere only the files Claude wrote are. */
   ownFolder: boolean;
@@ -95,6 +116,14 @@ export function sessionNote(jira: boolean): string {
   ].join('\n\n');
 }
 
+/** Claude Code never says a skill went away, and a continued conversation still holds the list it was given before. */
+export function offNote(skillsOff: string[]): string {
+  if (skillsOff.length === 0) return '';
+  const names = skillsOff.map(k => k === 'claude-md' ? 'their own CLAUDE.md'
+    : k.startsWith('skill:') ? `the skill ${k.slice(6)}` : `the plugin ${k.slice(7)} (its skills and hooks)`);
+  return `\n\nThe person turned off for this session: ${names.join(', ')}. They are not available, even where an earlier list in this conversation names them.`;
+}
+
 function listFiles(dir: string): string[] {
   const out: string[] = [];
   const walk = (d: string, depth: number) => {
@@ -121,6 +150,7 @@ export class SessionWorker {
   constructor(private readonly d: SessionWorkerDeps) {}
 
   async poll(): Promise<void> {
+    for (const r of await this.d.client.sessionRequests()) void this.answer(r);
     for (const w of await this.d.client.sessionWork(this.d.repoIds)) {
       if (w.stop) {
         await this.live.get(w.id)?.session.interrupt().catch(e => this.d.log(`session ${w.id}: stop failed: ${String(e)}`));
@@ -137,6 +167,19 @@ export class SessionWorker {
     this.live.clear();
   }
 
+  private async answer(r: SessionRequest): Promise<void> {
+    try {
+      const answer = r.kind === 'claudeSessions'
+        ? { kind: r.kind, sessions: await this.d.claude.list() }
+        : { kind: r.kind, ...await this.d.claude.history(r.claudeSessionId, r.cwd) };
+      await this.d.client.answerSessionRequest(r.id, { answer });
+    } catch (e) {
+      const error = e instanceof Error ? e.message : String(e);
+      this.d.log(`session request ${r.kind}: ${error}`);
+      await this.d.client.answerSessionRequest(r.id, { error: error.slice(0, 600) }).catch(() => {});
+    }
+  }
+
   private send(id: string, body: unknown): Promise<void> {
     return this.d.client.sessionCommand(id, body);
   }
@@ -144,7 +187,14 @@ export class SessionWorker {
   /** A turn for the person's waiting messages. */
   private async message(w: SessionWork): Promise<void> {
     const upToSeq = w.messages.at(-1)!.seq;
-    const held = this.live.get(w.id);
+    let held = this.live.get(w.id);
+    // Skills are set when Claude starts: a changed list starts it again on the same conversation.
+    if (held && !held.turn && held.skillsOff !== w.skillsOff.join()) {
+      this.live.delete(w.id);
+      await held.session.close().catch(() => {});
+      w = { ...w, providerSessionId: held.session.sessionId ?? held.providerSessionId ?? w.providerSessionId };
+      held = undefined;
+    }
     if (held) {
       const opened = await this.openTurn(held, upToSeq);
       if (!opened) return;
@@ -224,7 +274,7 @@ export class SessionWorker {
     for (;;) {
       const next = await live.events.next();
       if (next.done) {
-        this.live.delete(live.id);
+        if (this.live.get(live.id) === live) this.live.delete(live.id);
         const turn = live.turn;
         if (turn) {
           await this.flush(live.id, turn);
@@ -245,6 +295,11 @@ export class SessionWorker {
       if (ev.type === 'tool_use' && AGENT_TOOLS.has(ev.name)) { live.agentTools.add(ev.id); continue; }
       if (ev.type === 'tool_result' && live.agentTools.delete(ev.id)) continue;
 
+      // An end with no turn open is Claude Code exiting between turns, as when the runner stops: nothing to show.
+      if (ev.type === 'turn_end' && !live.turn) {
+        if (ev.error) this.d.log(`session ${live.id}: between turns: ${ev.error}`);
+        continue;
+      }
       const turn = live.turn ?? await this.openTurn(live, null) ?? live.turn!;
       if (ev.type === 'text') turn.items.push({ kind: 'text', text: ev.text });
       else if (ev.type === 'tool_use') turn.items.push({ kind: 'tool', id: ev.id, name: ev.name, summary: toolSummary(ev.name, ev.input) });
@@ -296,12 +351,15 @@ export class SessionWorker {
   private async start(w: SessionWork, cwd: string, turn: Turn): Promise<Live> {
     const servers = (await this.d.client.mcpServers()).filter(s => s.enabled && (s.providers as readonly string[]).includes('claude'));
     const env = await this.env(servers, w.jiraUrl);
+    const fork = !w.providerSessionId && w.continues !== null;
+    const settings = offSettings(w.skillsOff, this.d.claudeDir);
     const session = await this.d.adapters.claude!.startPlain!({
-      cwd, model: w.model, resumeSessionId: w.providerSessionId, env, mcpServers: [...await this.connectors(servers, turn.items), ...await this.runnerNext(w.id, turn.items)], chrome: true,
-      appendSystemPrompt: sessionNote(Boolean(env.JIRA_API_TOKEN)),
+      cwd, model: w.model, resumeSessionId: w.providerSessionId ?? w.continues?.claudeSessionId ?? null, env,
+      mcpServers: [...await this.connectors(servers, turn.items), ...await this.runnerNext(w.id, turn.items)], chrome: true,
+      appendSystemPrompt: sessionNote(Boolean(env.JIRA_API_TOKEN)) + offNote(w.skillsOff), ...(fork ? { forkSession: true } : {}), ...(settings ? { settings } : {}),
     });
     const live: Live = {
-      id: w.id, session, events: session.events()[Symbol.asyncIterator](), model: w.model, cwd, ownFolder: w.place.kind === 'none',
+      id: w.id, session, events: session.events()[Symbol.asyncIterator](), model: w.model, skillsOff: w.skillsOff.join(), cwd, ownFolder: w.place.kind === 'none',
       providerSessionId: w.providerSessionId, turn: null, lock: Promise.resolve(), agentTools: new Set(), written: new Set(), sent: new Map(),
     };
     this.live.set(w.id, live);

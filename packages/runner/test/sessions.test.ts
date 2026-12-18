@@ -4,32 +4,40 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { FakeAdapter, type FakeScript } from '@runner-next/providers';
 import type { McpServer } from '@runner-next/core';
-import { SessionWorker, toolSummary, type SessionClient, type SessionWork } from '../src/sessions.js';
+import { SessionWorker, toolSummary, type SessionClient, type SessionRequest, type SessionWork } from '../src/sessions.js';
 
 const tick = (ms = 20) => new Promise(r => setTimeout(r, ms));
 
-function harness(script: FakeScript, opts: { servers?: McpServer[]; saved?: Record<string, string>; noKey?: boolean } = {}) {
+function harness(script: FakeScript, opts: { servers?: McpServer[]; saved?: Record<string, string>; noKey?: boolean; requests?: SessionRequest[] } = {}) {
   const dataDir = mkdtempSync(join(tmpdir(), 'rn-sessions-'));
   const sent: Array<{ id: string; body: any }> = [];
   const files: Array<{ id: string; path: string; content: string }> = [];
   let queue: SessionWork[] = [];
+  const answers: Array<{ id: string; body: any }> = [];
+  let requests = opts.requests ?? [];
   const client: SessionClient = {
     sessionWork: async () => { const w = queue; queue = []; return w; },
     sessionCommand: async (id, body) => { sent.push({ id, body }); },
     sessionFile: async (id, f) => { files.push({ id, path: f.path, content: Buffer.from(f.contentBase64, 'base64').toString() }); },
     mcpServers: async () => opts.servers ?? [],
     sessionKey: async id => { if (opts.noKey) throw new Error('session_archived'); return `key-for-${id}`; },
+    sessionRequests: async () => { const r = requests; requests = []; return r; },
+    answerSessionRequest: async (id, body) => { answers.push({ id, body }); },
   };
   const fake = new FakeAdapter(script);
   const worker = new SessionWorker({
     client, adapters: { claude: fake }, dataDir, repoIds: ['web'], env: { HOME: '/home/me', ANTHROPIC_API_KEY: 'k' }, allowApiKey: false,
-    secrets: { get: async (n: string) => opts.saved?.[n] ?? null }, runnerName: 'mac', log: () => {}, flushMs: 5, controlPlaneUrl: 'http://cp.test:4100/',
+    secrets: { get: async (n: string) => opts.saved?.[n] ?? null }, runnerName: 'mac', log: () => {}, flushMs: 5, controlPlaneUrl: 'http://cp.test:4100/', claudeDir: '/home/me/.claude',
+    claude: {
+      list: async () => [{ id: 'c-1', title: 'Fix the export', cwd: '/work/app', branch: 'main', lastModified: '2026-12-18T09:00:00.000Z', size: 2048 }],
+      history: async (id, dir) => { if (id === 'gone') throw new Error('no such session'); return { messages: [{ role: 'you' as const, text: `from ${dir}`, at: null }], total: 1 }; },
+    },
   });
   const work = (w: Partial<SessionWork> & { id: string }) => {
-    queue.push({ place: { kind: 'none' }, repoPath: null, model: 'opus', providerSessionId: null, messages: [{ seq: 2, text: 'hi', at: '' }], stop: false, jiraUrl: null, ...w });
+    queue.push({ place: { kind: 'none' }, repoPath: null, model: 'opus', providerSessionId: null, messages: [{ seq: 2, text: 'hi', at: '' }], stop: false, jiraUrl: null, skillsOff: [], continues: null, ...w });
   };
   const until = async (pred: () => boolean) => { for (let i = 0; i < 200 && !pred(); i++) await tick(10); };
-  return { dataDir, sent, files, fake, worker, work, until, types: () => sent.map(s => s.body.type) };
+  return { dataDir, sent, files, answers, fake, worker, work, until, types: () => sent.map(s => s.body.type) };
 }
 
 describe('SessionWorker (plan 66)', () => {
@@ -139,6 +147,18 @@ describe('SessionWorker, between messages (plan 66 fixes)', () => {
     ]);
   });
 
+  it('adds nothing when Claude Code ends between turns, as when the runner stops', async () => {
+    let turn = 0;
+    const h = harness(() => (++turn === 1 ? [{ say: 'ok' }] : [{ event: { type: 'turn_end', reason: 'error', usage: null, error: 'Claude Code process exited with code 143' } }]));
+    h.work({ id: 's1' });
+    await h.worker.poll();
+    await h.until(() => h.types().includes('endTurn'));
+    const before = h.sent.length;
+    await h.fake.sessions[0]!.wake!();
+    await new Promise(r => setTimeout(r, 50));
+    expect(h.sent.slice(before).map(s => s.body.type)).toEqual([]);
+  });
+
   it('leaves out what an agent does inside', async () => {
     const h = harness(() => [{ event: { type: 'text', text: 'reading a file', parent: 'toolu_1' } }, { event: { type: 'tool_use', id: 'x', name: 'Read', input: {}, parent: 'toolu_1' } }, { say: 'done' }]);
     h.work({ id: 's1' });
@@ -198,6 +218,68 @@ describe('SessionWorker and Runner Next\'s own tools (board 38)', () => {
     await h.until(() => h.types().includes('endTurn'));
     expect(plainOf(h).mcpServers.some(m => m.name === 'runner-next')).toBe(false);
     expect(h.sent.filter(s => s.body.type === 'record').flatMap(s => s.body.items).map((i: { text?: string }) => i.text)).toContainEqual(expect.stringContaining('Runner Next\'s own tools are left out'));
+  });
+});
+
+describe('SessionWorker: skills you untick and continuing a Claude session (board 39)', () => {
+  const ended = (h: ReturnType<typeof harness>, n: number) => () => h.types().filter(t => t === 'endTurn').length >= n;
+
+  it('turns off the unticked skills, plugins and CLAUDE.md through flag settings, and leaves the rest to the person\'s own', async () => {
+    const h = harness(() => [{ say: 'ok' }]);
+    h.work({ id: 's1', skillsOff: ['skill:graphify', 'plugin:superpowers@official', 'claude-md'] });
+    h.work({ id: 's2' });
+    await h.worker.poll();
+    await h.until(ended(h, 2));
+    const plain = h.fake.sessions.map(r => r.plain!);
+    expect(plain.find(p => p.cwd.endsWith('s1'))!.settings).toEqual({
+      skillOverrides: { graphify: 'off' }, enabledPlugins: { 'superpowers@official': false }, claudeMdExcludes: ['/home/me/.claude/CLAUDE.md'],
+    });
+    expect(plain.find(p => p.cwd.endsWith('s2'))!.settings).toBeUndefined();
+    // Claude Code never says a skill went away, and a continued conversation still holds the old list.
+    expect(plain.find(p => p.cwd.endsWith('s1'))!.appendSystemPrompt).toContain('turned off for this session: the skill graphify, the plugin superpowers@official (its skills and hooks), their own CLAUDE.md');
+    expect(plain.find(p => p.cwd.endsWith('s2'))!.appendSystemPrompt).not.toContain('turned off');
+  });
+
+  it('starts Claude again, on the same conversation, when the list changes between messages', async () => {
+    const h = harness(() => [{ say: 'ok' }]);
+    h.work({ id: 's1' });
+    await h.worker.poll();
+    await h.until(ended(h, 1));
+    h.work({ id: 's1', skillsOff: ['skill:graphify'], providerSessionId: 'fake-session-1', messages: [{ seq: 5, text: 'again', at: '' }] });
+    await h.worker.poll();
+    await h.until(ended(h, 2));
+    expect(h.fake.sessions).toHaveLength(2);
+    expect(plainOf(h, 1)).toMatchObject({ resumeSessionId: 'fake-session-1', settings: { skillOverrides: { graphify: 'off' } } });
+    expect(h.sent.filter(s => s.body.type === 'startTurn')[1]!.body).toEqual({ type: 'startTurn', upToSeq: 5, resumed: true });
+  });
+
+  it('resumes the Claude session it continues as a copy, in its folder, then its own copy after', async () => {
+    const h = harness(() => [{ say: 'ok' }]);
+    h.work({ id: 's1', place: { kind: 'folder', path: h.dataDir }, continues: { claudeSessionId: 'c-9' } });
+    await h.worker.poll();
+    await h.until(ended(h, 1));
+    expect(plainOf(h)).toMatchObject({ cwd: h.dataDir, resumeSessionId: 'c-9', forkSession: true });
+    expect(h.sent.find(s => s.body.type === 'startTurn')!.body).toEqual({ type: 'startTurn', upToSeq: 2 });
+    await h.worker.closeAll();
+    h.work({ id: 's1', place: { kind: 'folder', path: h.dataDir }, continues: { claudeSessionId: 'c-9' }, providerSessionId: 'fork-1', messages: [{ seq: 6, text: 'more', at: '' }] });
+    await h.worker.poll();
+    await h.until(ended(h, 2));
+    expect(plainOf(h, 1).resumeSessionId).toBe('fork-1');
+    expect(plainOf(h, 1).forkSession).toBeUndefined();
+  });
+
+  it('answers the page: its Claude sessions, and the earlier conversation of the one a session continues', async () => {
+    const h = harness(() => [], { requests: [
+      { id: 'q1', kind: 'claudeSessions' },
+      { id: 'q2', kind: 'claudeHistory', claudeSessionId: 'c-1', cwd: '/work/app' },
+      { id: 'q3', kind: 'claudeHistory', claudeSessionId: 'gone', cwd: '/work/app' },
+    ] });
+    await h.worker.poll();
+    await h.until(() => h.answers.length === 3);
+    const by = Object.fromEntries(h.answers.map(a => [a.id, a.body]));
+    expect(by.q1).toEqual({ answer: { kind: 'claudeSessions', sessions: [expect.objectContaining({ id: 'c-1', cwd: '/work/app' })] } });
+    expect(by.q2).toEqual({ answer: { kind: 'claudeHistory', messages: [{ role: 'you', text: 'from /work/app', at: null }], total: 1 } });
+    expect(by.q3).toEqual({ error: 'no such session' });
   });
 });
 

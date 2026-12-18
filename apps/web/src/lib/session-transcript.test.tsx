@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { SessionEvent } from '@runner-next/core';
-import { sessionTranscript, toolLabel } from './session-transcript';
+import { foldSteps, sessionTranscript, stepsSummary, toolLabel } from './session-transcript';
 
 const base = { sessionId: 's', at: '2026-12-17T10:00:00.000Z', actor: { kind: 'runner' as const, id: 'mac' } };
 const evs = (...bodies: Array<Record<string, unknown>>) => bodies.map((b, i) => ({ ...base, seq: i + 1, ...b }) as SessionEvent);
@@ -45,5 +45,35 @@ describe('sessionTranscript (plan 66)', () => {
     expect(toolLabel('mcp__runner-next__job_create')).toBe('Runner Next · job create');
     const lines = sessionTranscript(evs({ type: 'turn.activity', items: [{ kind: 'tool', id: 't', name: 'mcp__runner-next__job_create', summary: 'DEMO-1' }] }));
     expect(lines[0]).toMatchObject({ kind: 'tool', tool: 'mcp__runner-next__job_create' });
+  });
+
+  it('folds two or more steps in a row into one, and keeps a single step, an agent and a job made apart', () => {
+    const tool = (id: string, name: string, ok = true) => [{ kind: 'tool', id, name, summary: id }, { kind: 'tool_result', id, ok }];
+    const lines = sessionTranscript(evs(
+      { type: 'turn.activity', items: [
+        ...tool('a', 'Bash'), ...tool('b', 'Bash'), ...tool('c', 'Read', false),
+        { kind: 'text', text: 'Now the job.' },
+        ...tool('d', 'Bash'),
+        ...tool('e', 'mcp__runner-next__job_create'),
+        ...tool('f', 'Grep'), { kind: 'agent', id: 'g', what: 'agent', description: 'Map it', state: 'running' }, ...tool('h', 'Bash'), ...tool('i', 'Bash'),
+      ] },
+    ));
+    const folded = foldSteps(lines);
+    expect(folded.map(l => (l.kind === 'steps' ? `steps:${l.lines.map(x => x.summary).join('')}` : l.kind === 'tool' ? `tool:${l.summary}` : l.kind))).toEqual([
+      'steps:abc', 'agent', 'tool:d', 'tool:e', 'tool:f', 'task', 'steps:hi',
+    ]);
+    const first = folded[0]!;
+    expect(first.kind === 'steps' && stepsSummary(first.lines)).toBe('3 steps · Bash ×2, Read · 1 failed');
+  });
+
+  it('folds a command Claude ran in the background with the steps around it', () => {
+    const lines = sessionTranscript(evs({ type: 'turn.activity', items: [
+      { kind: 'tool', id: 'a', name: 'Bash', summary: 'sleep 4' }, { kind: 'tool_result', id: 'a', ok: true },
+      { kind: 'agent', id: 'c', what: 'command', description: 'Pause for four seconds', state: 'completed' },
+      { kind: 'tool', id: 'b', name: 'Bash', summary: 'ls' }, { kind: 'tool_result', id: 'b', ok: true },
+    ] }));
+    const folded = foldSteps(lines);
+    expect(folded).toHaveLength(1);
+    expect(folded[0]!.kind === 'steps' && stepsSummary(folded[0]!.lines)).toBe('3 steps · Bash ×2, Command');
   });
 });

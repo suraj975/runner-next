@@ -6,6 +6,7 @@ import { Button, Card, ErrorText, PageHeader, Select, inputClass } from '../comp
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../components/shadcn/dialog';
 import { AnotherDevice } from '../components/AnotherDevice';
 import { Connections } from '../components/Connections';
+import { SessionDefaults } from '../components/SkillsPicker';
 
 const OFTEN_NEEDED = [
   { host: 'github.com', why: 'source and releases' },
@@ -118,6 +119,7 @@ export function SettingsPage() {
       <PageHeader title="Settings" />
       <Connections />
       <LinkRules />
+      <SessionDefaults />
       <Card title="Sign in another device" description="A link that signs a phone or another browser in as you, without a token.">
         <AnotherDevice origin={window.location.origin} />
       </Card>

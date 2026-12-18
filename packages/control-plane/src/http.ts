@@ -7,7 +7,7 @@ import {
 import type { Dispatcher } from './dispatch.js';
 import type { EventStore } from './store.js';
 import type { LeaseStore } from './leases.js';
-import { SessionStore, registerSessionRoutes } from './sessions.js';
+import { SessionStore, registerSessionRoutes, type SessionAsk } from './sessions.js';
 import { HttpError, authenticate, authenticateScoped, type TokenStore } from './auth.js';
 import { openSse, type EventBus } from './sse.js';
 import { jobCard } from './cards.js';
@@ -20,7 +20,7 @@ import { bearerFromProtocols, registerTerminalRoutes, TerminalHub } from './term
 import { registerSkillRoutes, SkillLibrary } from './skills.js';
 import { registerSkillTemplateRoutes, SkillTemplateStore } from './skill-templates.js';
 import { McpServerStore, registerMcpServerRoutes } from './mcp-servers.js';
-import { ConnectorRequests, jiraFollowers, registerConnectorRoutes } from './connectors.js';
+import { ConnectorRequests, RunnerRequests, jiraFollowers, registerConnectorRoutes } from './connectors.js';
 import { registerUiCheckRoutes } from './ui-checks.js';
 import { registerCommentRoutes } from './comments.js';
 import type { TrackerSource } from './jira/tracker.js';
@@ -183,7 +183,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   registerLinkRuleRoutes(app, { rules: linkRules, clock: () => new Date().toISOString() });
   const lessons = new Lessons(deps.db, repos, newId);
   registerLessonRoutes(app, { lessons, clock: () => new Date().toISOString() });
-  registerSessionRoutes(app, { sessions: sessionStore, tokens, repos, newId, clock: () => new Date().toISOString(), jiraUrl: () => deps.jira.baseUrl(),
+  registerSessionRoutes(app, { sessions: sessionStore, tokens, repos, requests: new RunnerRequests<SessionAsk>(() => new Date().toISOString(), id => new HttpError(404, `no session request ${id}`, 'session_request_not_found')), runners: () => store.claudeSetups(), newId, clock: () => new Date().toISOString(), jiraUrl: () => deps.jira.baseUrl(),
     job: id => {
       const j = store.load(id as JobId);
       return j && { id: j.id, ticketKey: j.ticketKey, alsoCovers: j.alsoCovers, repoId: j.repoId, title: jobCard(store, j).title, status: j.status, phase: j.phase };

@@ -87,11 +87,12 @@ describe('Claude\'s own turns and agents (plan 66 fixes)', () => {
   });
 });
 
+const refused = (fn: () => unknown, code: string) => {
+  try { fn(); } catch (e) { expect(e).toBeInstanceOf(SessionError); expect((e as SessionError).code).toBe(code); return; }
+  throw new Error('not refused');
+};
+
 describe('decideSession', () => {
-  const refused = (fn: () => unknown, code: string) => {
-    try { fn(); } catch (e) { expect(e).toBeInstanceOf(SessionError); expect((e as SessionError).code).toBe(code); return; }
-    throw new Error('not refused');
-  };
 
   it('sets where before the first message and refuses it after', () => {
     const before = run(create, [{ type: 'configure', place: { kind: 'repo', repoId: 'web' } }, user]);
@@ -145,5 +146,34 @@ describe('decideSession', () => {
   it('refuses runner events from a runner that does not hold the turn', () => {
     const s = reduceSession(run(create, [{ type: 'send', text: 'one' }, user], [{ type: 'startTurn', upToSeq: 2 }, runner]));
     refused(() => decideSession(s, { type: 'endTurn', reason: 'completed', usd: null, providerSessionId: 'c' }, { now: at, actor: { kind: 'runner', id: 'r2' } }), 'session_busy');
+  });
+});
+
+describe('skills you untick and continuing a Claude session (board 39)', () => {
+  it('keeps what was unticked, changes it at any time, and refuses a name it does not know the kind of', () => {
+    const s = reduceSession(run(create, [{ type: 'send', text: 'hi' }, user],
+      [{ type: 'configure', skillsOff: ['plugin:superpowers@claude-plugins-official', 'skill:graphify', 'claude-md'] }, user]));
+    expect(s.skillsOff).toEqual(['plugin:superpowers@claude-plugins-official', 'skill:graphify', 'claude-md']);
+    expect(reduceSession(run(create, [{ type: 'configure', skillsOff: [] }, user])).skillsOff).toEqual([]);
+    refused(() => decideSession(s, { type: 'configure', skillsOff: ['graphify'] }, { now: at, actor: user }), 'session_skill_unknown');
+  });
+
+  it('continues a Claude session in its folder, on its runner, with its title, before the first message only', () => {
+    const go: [SessionCommand, typeof user] = [{ type: 'continue', claudeSessionId: 'c-9', path: '/work/app', runnerId: 'r1', title: 'Fix the export' }, user];
+    const s = reduceSession(run(create, go));
+    expect(s).toMatchObject({ place: { kind: 'folder', path: '/work/app' }, runnerId: 'r1', title: 'Fix the export', continues: { claudeSessionId: 'c-9' } });
+    expect(reduceSession(run(create, go, [{ type: 'send', text: 'go on' }, user])).title).toBe('Fix the export');
+    refused(() => decideSession(reduceSession(run(create, [{ type: 'send', text: 'hi' }, user])), go[0], { now: at, actor: user }), 'session_place_locked');
+    refused(() => decideSession(reduceSession(run(create)), { ...go[0], path: 'work/app' } as SessionCommand, { now: at, actor: user }), 'session_folder_relative');
+  });
+
+  it('takes the earlier conversation from the session\'s own runner only, once', () => {
+    const go: [SessionCommand, typeof user] = [{ type: 'continue', claudeSessionId: 'c-9', path: '/work/app', runnerId: 'r1', title: 'Fix' }, user];
+    const history: SessionCommand = { type: 'importHistory', messages: [{ role: 'you', text: 'Why?', at: null }, { role: 'claude', text: 'Because.', at: null }], total: 2 };
+    const events = run(create, go, [history, runner]);
+    expect(events.at(-1)).toMatchObject({ type: 'history.imported', total: 2 });
+    refused(() => decideSession(reduceSession(events), history, { now: at, actor: runner }), 'session_history_taken');
+    refused(() => decideSession(reduceSession(run(create, go)), history, { now: at, actor: { kind: 'runner', id: 'r2' } }), 'session_busy');
+    refused(() => decideSession(reduceSession(run(create)), history, { now: at, actor: runner }), 'session_not_continued');
   });
 });
