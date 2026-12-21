@@ -66,7 +66,8 @@ export interface McpServersListing {
 export interface SkillTemplateView { name: string; title: string; description: string; skills: string[]; source: 'shipped' | 'library'; updatedBy?: string; updatedAt?: string }
 /** The models one agent offers: the runner's own list, or the built-in one until a runner reports. */
 /** What the page may ask of a session (plan 66); the runner's commands are its own. */
-export type SessionUserCommand = Extract<SessionCommand, { type: 'configure' | 'rename' | 'send' | 'stop' | 'archive' }>;
+/** A message names its files by the ids `uploadSessionFile` gave them. */
+export type SessionUserCommand = Extract<SessionCommand, { type: 'configure' | 'rename' | 'stop' | 'archive' }> | { type: 'send'; text: string; files?: string[] };
 export interface AgentModels { provider: ProviderName; source: 'runner' | 'builtin'; models: ModelInfo[] }
 /** `network`: whether the agent holds commands to the allowed domains on that runner; when not, its jobs run with the network off. */
 export interface AgentStatus { signedIn: boolean; detail: string; network?: { ok: boolean; detail: string } }
@@ -83,7 +84,12 @@ export interface JiraConnection {
   site: { baseUrl: string; email: string; from: 'config' | 'settings' } | null;
   token: 'saved' | 'environment' | 'missing';
 }
-export interface RunnerView { id: string; name: string; lastSeenAt: string | null; agents: Partial<Record<'claude' | 'codex' | 'pi', AgentStatus>>; signIns: SignIn[]; secrets: RunnerSecret[] }
+export interface RunnerView {
+  id: string; name: string; lastSeenAt: string | null; agents: Partial<Record<'claude' | 'codex' | 'pi', AgentStatus>>; signIns: SignIn[]; secrets: RunnerSecret[];
+  /** Its desktop app (board 42); null on a runner that cannot open it. */
+  desktop: { open: boolean; atSignIn: boolean | null } | null;
+}
+export type DesktopAsk = { kind: 'open' } | { kind: 'atSignIn'; on: boolean };
 export interface Repo { id: string; name: string; profile: RepoProfile; profileRevision: number }
 /** The domains the agent's sandbox may reach: `shared` in all repos, `repos` each repo's own list from its profile. */
 export type LessonChange = { text?: string; repoId?: string | null; phases?: LessonPhase[] };
@@ -177,6 +183,20 @@ export async function uploadObjectUrl(jobId: string, uploadId: string, settings 
   return URL.createObjectURL(await res.blob());
 }
 
+/** A file the person uploaded, as an object URL: the files they sent in a session. */
+export async function ownUploadObjectUrl(uploadId: string, settings = loadSettings()): Promise<string> {
+  if (!settings) throw new ApiError(401, 'unauthorized', 'not signed in');
+  const res = await fetch(`${settings.url.replace(/\/$/, '')}/uploads/${uploadId}`, { headers: { authorization: `Bearer ${settings.token}` } });
+  if (!res.ok) throw new ApiError(res.status, 'upload_not_found', res.statusText);
+  return URL.createObjectURL(await res.blob());
+}
+
+/** Uploads a file for the next message of a session (plan 66). */
+export async function uploadSessionFile(sessionId: string, file: File, settings = loadSettings()): Promise<MessageAttachment> {
+  const r = await request<{ upload: MessageAttachment }>('POST', `/sessions/${encodeURIComponent(sessionId)}/uploads`, { name: file.name, type: file.type, dataBase64: await base64Of(file) }, settings);
+  return r.upload;
+}
+
 function base64Of(file: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const r = new FileReader();
@@ -195,7 +215,26 @@ export async function uploadFile(jobId: string | null, file: File, settings = lo
   return r.upload;
 }
 
+/** Plan 67: the person's work on this board over a period. */
+export interface Dashboard {
+  from: string; to: string;
+  tokens: { input: number; output: number; cached: number; usd: number };
+  models: string[];
+  daily: Array<{ day: string; output: Record<string, number>; usd: number; finished: number }>;
+  jobs: { started: number; planned: number; withPr: number; merged: number; done: number; cancelled: number; open: number; hoursToDone: number | null };
+  agent: { runs: number; minutes: number };
+  sessions: { count: number; turns: number; usd: number };
+  stages: Array<{ stage: string; usd: number; output: number }>;
+  repos: Array<{ id: string; name: string; started: number; done: number; usd: number }>;
+  /** Monday first; eight three-hour slots from midnight, in the page's time zone. */
+  heat: number[][];
+  quality: { firstPlans: number; plans: number; sendBacks: number; criteria: Record<string, number> };
+  top: Array<{ jobId: string; ticketKey: string; status: string; usd: number; output: number }>;
+}
+
 export const api = {
+  dashboard: (q: { days: number; repoId?: string; tz: number }) =>
+    request<Dashboard>('GET', `/dashboard?${new URLSearchParams({ days: String(q.days), tz: String(q.tz), ...(q.repoId ? { repoId: q.repoId } : {}) })}`),
   templates: () => request<{ templates: Template[] }>('GET', '/templates').then(r => r.templates),
   signInCode: () => request<{ code: string }>('POST', '/auth/codes').then(r => r.code),
   jira: () => request<JiraConnection>('GET', '/connections/jira'),
@@ -205,6 +244,8 @@ export const api = {
   testJira: () => request<{ ok: true; as: string }>('POST', '/connections/jira/test'),
   models: () => request<{ agents: AgentModels[] }>('GET', '/models').then(r => r.agents),
   runners: () => request<{ runners: RunnerView[] }>('GET', '/runners').then(r => r.runners),
+  desktopRequest: (runnerId: string, ask: DesktopAsk) => request<{ requestId: string }>('POST', `/runners/${encodeURIComponent(runnerId)}/desktop`, ask).then(r => r.requestId),
+  desktopRequestState: (id: string) => request<{ status: 'pending' } | { status: 'done' } | { status: 'failed'; code: string; error: string }>('GET', `/desktop-requests/${encodeURIComponent(id)}`),
   startSignIn: (runnerId: string, provider: 'claude' | 'codex') => request<{ signIn: SignIn }>('POST', `/runners/${runnerId}/sign-ins`, { provider }).then(r => r.signIn),
   signIn: (id: string) => request<{ signIn: SignIn }>('GET', `/sign-ins/${id}`).then(r => r.signIn),
   sendSignInCode: (id: string, code: string) => request<{ signIn: SignIn }>('POST', `/sign-ins/${id}/code`, { code }).then(r => r.signIn),

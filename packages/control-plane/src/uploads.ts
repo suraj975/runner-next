@@ -22,6 +22,8 @@ export const UploadInput = z.object({
 
 const notFound = (id: string): never => { throw new HttpError(404, `upload ${id} is not one of yours for this job, or was already sent`, 'upload_not_found'); };
 
+const sessionNotFound = (id: string): never => { throw new HttpError(404, `upload ${id} is not one of yours for this session, or was already sent`, 'upload_not_found'); };
+
 const pendingNotFound = (id: string): never => { throw new HttpError(404, `upload ${id} is not one of your pending uploads`, 'upload_not_found'); };
 
 /** How long an upload made before its job exists waits to be claimed. */
@@ -37,7 +39,7 @@ const attachment = (r: UploadRow): MessageAttachment => ({ id: r.id, name: r.nam
 export class UploadStore {
   constructor(private readonly db: Db) {}
 
-  put(jobId: JobId | null, input: z.infer<typeof UploadInput>, actor: Actor, id: string, now: string): MessageAttachment {
+  put(jobId: JobId | null, input: z.infer<typeof UploadInput>, actor: Actor, id: string, now: string, sessionId: string | null = null): MessageAttachment {
     const name = input.name.replace(/[\\/\0]/g, '_').trim();
     const bytes = Buffer.from(input.dataBase64, 'base64');
     const problem = messageAttachmentProblem({ name, type: input.type, size: bytes.length });
@@ -59,8 +61,8 @@ export class UploadStore {
       mimeType = messageTextType(name)!;
     }
     const sha256 = createHash('sha256').update(bytes).digest('hex');
-    this.db.prepare('INSERT INTO uploads (id, job_id, name, kind, mime_type, size, sha256, bytes, uploaded_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(id, jobId, name, kind, mimeType, bytes.length, sha256, bytes, actor.id, now);
+    this.db.prepare('INSERT INTO uploads (id, job_id, session_id, name, kind, mime_type, size, sha256, bytes, uploaded_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(id, jobId, sessionId, name, kind, mimeType, bytes.length, sha256, bytes, actor.id, now);
     return { id, name, kind, size: bytes.length, mimeType };
   }
 
@@ -80,7 +82,7 @@ export class UploadStore {
     if (ids.length > JOB_FILE_LIMIT) throw new HttpError(400, `at most ${JOB_FILE_LIMIT} files can go with a new job`, 'too_many_attachments');
     if (new Set(ids).size !== ids.length) return pendingNotFound(ids.find((id, i) => ids.indexOf(id) !== i)!);
     return ids.map(id => {
-      const r = this.db.prepare('SELECT id, name, kind, mime_type, size FROM uploads WHERE id = ? AND uploaded_by = ? AND job_id IS NULL').get(id, actor.id) as UploadRow | undefined;
+      const r = this.db.prepare('SELECT id, name, kind, mime_type, size FROM uploads WHERE id = ? AND uploaded_by = ? AND job_id IS NULL AND session_id IS NULL').get(id, actor.id) as UploadRow | undefined;
       return r ? attachment(r) : pendingNotFound(id);
     });
   }
@@ -100,7 +102,48 @@ export class UploadStore {
 
   /** Removes pending uploads made before `before`; returns how many. */
   removeStalePending(before: string): number {
-    return this.db.prepare('DELETE FROM uploads WHERE job_id IS NULL AND created_at < ?').run(before).changes;
+    return this.db.prepare('DELETE FROM uploads WHERE job_id IS NULL AND session_id IS NULL AND created_at < ?').run(before).changes;
+  }
+
+  /** The actor's unsent uploads of this session, in the order named; `markSent` once the message is recorded. */
+  forSession(sessionId: string, ids: string[], actor: Actor): MessageAttachment[] {
+    if (ids.length > MESSAGE_ATTACHMENT_LIMITS.perMessage) {
+      throw new HttpError(400, `at most ${MESSAGE_ATTACHMENT_LIMITS.perMessage} files can go with one message`, 'too_many_attachments');
+    }
+    if (new Set(ids).size !== ids.length) return sessionNotFound(ids.find((id, i) => ids.indexOf(id) !== i)!);
+    return ids.map(id => {
+      const r = this.db.prepare('SELECT id, name, kind, mime_type, size FROM uploads WHERE session_id = ? AND id = ? AND uploaded_by = ? AND used_at IS NULL').get(sessionId, id, actor.id) as UploadRow | undefined;
+      return r ? attachment(r) : sessionNotFound(id);
+    });
+  }
+
+  markSent(ids: string[], now: string): void {
+    for (const id of ids) this.db.prepare('UPDATE uploads SET used_at = ? WHERE id = ?').run(now, id);
+  }
+
+  /** A file a session message carried, for the runner. */
+  sentForSession(sessionId: string, id: string): (MessageAttachment & { bytes: Buffer }) | null {
+    const r = this.db.prepare('SELECT id, name, kind, mime_type, size, bytes FROM uploads WHERE session_id = ? AND id = ? AND used_at IS NOT NULL').get(sessionId, id) as (UploadRow & { bytes: Buffer }) | undefined;
+    return r ? { ...attachment(r), bytes: r.bytes } : null;
+  }
+
+  /**
+   * Files this session was sent, by name, copied to the job as the actor's uploads for its next command (board 43).
+   * A name sent twice means the latest.
+   */
+  copyFromSession(sessionId: string, names: string[], jobId: JobId, actor: Actor, newId: () => string, now: string): string[] {
+    if (names.length > MESSAGE_ATTACHMENT_LIMITS.perMessage) {
+      throw new HttpError(400, `at most ${MESSAGE_ATTACHMENT_LIMITS.perMessage} files can go with one message`, 'too_many_attachments');
+    }
+    return names.map(name => {
+      const r = this.db.prepare('SELECT name, kind, mime_type, size, sha256, bytes FROM uploads WHERE session_id = ? AND name = ? AND used_at IS NOT NULL ORDER BY created_at DESC, rowid DESC LIMIT 1')
+        .get(sessionId, name) as { name: string; kind: string; mime_type: string; size: number; sha256: string; bytes: Buffer } | undefined;
+      if (!r) throw new HttpError(404, `no file named ${name} was sent in this session`, 'session_file_not_found');
+      const id = newId();
+      this.db.prepare('INSERT INTO uploads (id, job_id, session_id, name, kind, mime_type, size, sha256, bytes, uploaded_by, created_at) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(id, jobId, r.name, r.kind, r.mime_type, r.size, r.sha256, r.bytes, actor.id, now);
+      return id;
+    });
   }
 
   claim(jobId: string, ids: string[], actor: Actor, now: string): MessageAttachment[] {

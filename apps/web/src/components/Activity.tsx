@@ -1,3 +1,4 @@
+import { sessionPath } from '../lib/router';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { FixComment, MessageAttachment } from '@runner-next/core';
 import { api, fileObjectUrl, uploadObjectUrl, type ActivityItem, type StoredEvent } from '../lib/api';
@@ -21,6 +22,8 @@ function short(v: unknown, max = 300): string {
 export interface OperatorMessage {
   id: string; at: string; body: string; by: string; delivered: boolean; sentBack: boolean; round?: number; prComments?: number; comments?: FixComment[];
   jobId?: string; attachments?: MessageAttachment[];
+  /** The session it was sent from with job_message (board 43). */
+  fromSession?: { id: string; title: string };
 }
 
 type LoadUpload = (jobId: string, uploadId: string) => Promise<string>;
@@ -37,6 +40,7 @@ export function operatorMessages(events: StoredEvent[]): OperatorMessage[] {
     const files = (list: MessageAttachment[] | undefined) => list?.length ? { jobId: e.event.jobId, attachments: list } : {};
     return e.event.type === 'message.queued'
     ? [{ id: e.event.messageId, at: e.event.at, body: e.event.body, by: e.event.actor.id, delivered: delivered.has(e.event.messageId), sentBack: before?.type === 'job.sent_back', ...comments,
+        ...(e.event.fromSession ? { fromSession: e.event.fromSession } : {}),
         ...files(e.event.attachments ?? (before?.type === 'job.sent_back' ? before.attachments : undefined)) }]
     : e.event.type === 'job.sent_back' && (e.event.comments || e.event.attachments?.length) && events[i + 1]?.event.type !== 'message.queued'
     ? [{ id: e.event.batchId ?? `sent-${e.seq}`, at: e.event.at, body: '', by: e.event.actor.id, delivered: true, sentBack: true, ...(e.event.comments ? { comments: e.event.comments } : {}), ...files(e.event.attachments) }]
@@ -171,7 +175,7 @@ function Thumbnail({ jobId, file, load }: { jobId: string; file: MessageAttachme
   return <ImageThumb name={file.name} title={`${file.name} · ${formatSize(file.size)}`} load={() => load(jobId, file.id)} />;
 }
 
-function MessageFiles({ jobId, files, load }: { jobId: string; files: MessageAttachment[]; load: LoadUpload }) {
+export function MessageFiles({ jobId, files, load }: { jobId: string; files: MessageAttachment[]; load: LoadUpload }) {
   const download = async (f: MessageAttachment) => {
     const url = await load(jobId, f.id);
     const a = document.createElement('a');
@@ -291,6 +295,7 @@ function BlockView({ block, offer, questions, loadUpload, loadArtifact, loadFile
             ))}
           </ul>}
           {m.round && <span className="mb-1 inline-block rounded-full bg-brand px-2 text-[11px] font-semibold leading-5 text-on-brand">Round {m.round} · {m.prComments ? `${m.prComments} review comment${m.prComments === 1 ? '' : 's'} from the pull request sent to Fix` : 'Changes sent to Fix'}</span>}
+          {m.fromSession && <p className="mb-1 text-xs text-ink-500">From session <a href={`#${sessionPath(m.fromSession.id)}`} className="font-medium text-blue-700 underline">{m.fromSession.title}</a></p>}
           {m.jobId && m.attachments && <MessageFiles jobId={m.jobId} files={m.attachments} load={loadUpload} />}
           {m.body && <p className="whitespace-pre-wrap break-words text-sm leading-[22px] text-ink-900"><LinkedText text={m.body} /></p>}
           <p className={`mt-1 text-xs ${m.delivered ? 'text-ink-500' : 'text-amber-700'}`}>

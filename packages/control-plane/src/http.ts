@@ -136,7 +136,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     if (err instanceof SessionError) return reply.status(err.code.endsWith('_not_found') ? 404 : 409).send({ code: err.code, message: err.message });
     if (err instanceof ZodError) return reply.status(400).send({ code: 'invalid_request', message: err.issues.map(i => `${i.path.join('.')}: ${i.message}`).join('; ') });
     const e = err as { statusCode?: number; message: string; code?: string };
-    if (e.code === 'FST_ERR_CTP_BODY_TOO_LARGE' && (req.routeOptions.url === '/jobs/:id/uploads' || req.routeOptions.url === '/uploads')) {
+    if (e.code === 'FST_ERR_CTP_BODY_TOO_LARGE' && ['/jobs/:id/uploads', '/uploads', '/sessions/:id/uploads'].includes(req.routeOptions.url ?? '')) {
       return reply.status(413).send({ code: 'attachment_too_large', message: 'the file is larger than 8 MB, the limit for an image' });
     }
     if (e.statusCode && e.statusCode < 500) return reply.status(e.statusCode).send({ code: e.code ?? 'invalid_request', message: e.message });
@@ -183,7 +183,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   registerLinkRuleRoutes(app, { rules: linkRules, clock: () => new Date().toISOString() });
   const lessons = new Lessons(deps.db, repos, newId);
   registerLessonRoutes(app, { lessons, clock: () => new Date().toISOString() });
-  registerSessionRoutes(app, { sessions: sessionStore, tokens, repos, requests: new RunnerRequests<SessionAsk>(() => new Date().toISOString(), id => new HttpError(404, `no session request ${id}`, 'session_request_not_found')), runners: () => store.claudeSetups(), newId, clock: () => new Date().toISOString(), jiraUrl: () => deps.jira.baseUrl(),
+  registerSessionRoutes(app, { sessions: sessionStore, tokens, repos, requests: new RunnerRequests<SessionAsk>(() => new Date().toISOString(), id => new HttpError(404, `no session request ${id}`, 'session_request_not_found')), runners: () => store.claudeSetups(), uploads, newId, clock: () => new Date().toISOString(), jiraUrl: () => deps.jira.baseUrl(),
     job: id => {
       const j = store.load(id as JobId);
       return j && { id: j.id, ticketKey: j.ticketKey, alsoCovers: j.alsoCovers, repoId: j.repoId, title: jobCard(store, j).title, status: j.status, phase: j.phase };

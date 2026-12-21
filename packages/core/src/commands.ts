@@ -2,7 +2,7 @@ import { z } from 'zod';
 import type { JobId } from './ids.js';
 import { JobConfigObject, JobConfigSchema, type JobConfig } from './schemas.js';
 import { FixCommentSchema, type FixComment } from './comments.js';
-import { MessageAttachmentsSchema, type MessageAttachment } from './attachments.js';
+import { MessageAttachmentsSchema, MessageFromSessionSchema, type MessageAttachment, type MessageFromSession } from './attachments.js';
 import { UI_CHECK_SESSION_BLOCKS } from './events.js';
 
 /** The ways a Chrome session says it could not look (plan 52), as the browser check's. */
@@ -11,7 +11,7 @@ const BROWSER_SESSION_BLOCKS = UI_CHECK_SESSION_BLOCKS;
 export type OperatorCommand =
   | { type: 'createJob'; jobId: JobId; ticketKey: string; repoId: string; templateId: string; config: JobConfig; baseBranch?: string; alsoCovers?: string[] }
   /** `attachments`: the operator's files, resolved by the control plane from the uploads the command names; a message with files may have no text. */
-  | { type: 'message'; messageId: string; body: string; attachments?: MessageAttachment[] }
+  | { type: 'message'; messageId: string; body: string; attachments?: MessageAttachment[]; fromSession?: MessageFromSession }
   | { type: 'pause' }
   | { type: 'resume' }
   | { type: 'configure'; config: Partial<JobConfig> }
@@ -50,7 +50,7 @@ const c = <T extends string, S extends z.ZodRawShape>(type: T, shape: S) => z.ob
 
 export const OperatorCommandSchema: z.ZodType<OperatorCommand> = z.discriminatedUnion('type', [
   c('createJob', { jobId: z.custom<JobId>(v => typeof v === 'string' && v.length > 0), ticketKey: z.string().min(1), repoId: z.string().min(1), templateId: z.string().min(1), config: JobConfigSchema, baseBranch: z.string().min(1).optional(), alsoCovers: z.array(z.string().min(1)).optional() }),
-  c('message', { messageId: z.string().min(1), body: z.string(), attachments: MessageAttachmentsSchema.optional() }),
+  c('message', { messageId: z.string().min(1), body: z.string(), attachments: MessageAttachmentsSchema.optional(), fromSession: MessageFromSessionSchema.optional() }),
   c('pause', {}),
   c('resume', {}),
   c('configure', { config: JobConfigObject.partial() }),

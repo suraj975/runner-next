@@ -1,3 +1,4 @@
+import type { DesktopAnswer, DesktopRequest, DesktopState } from './desktop.js';
 import type { Environment, JobId, JobState, KeptLesson, McpServer, MessageAttachment, ModelInfo, PhaseRunId, RepoProfile, Skill } from '@runner-next/core';
 import type { PendingSecret } from './secrets.js';
 import type { ConnectorAnswer, ConnectorRequest } from './connector-requests.js';
@@ -70,7 +71,7 @@ export class ControlPlaneClient {
     return { status: res.status, body: parsed as T };
   }
 
-  async hello(body: { name: string; repoIds: string[]; capabilities: string[]; toolchain: Record<string, string>; skills?: Skill[]; dataDir?: string; models?: Record<string, ModelInfo[]>; agents?: Record<string, { signedIn: boolean; detail: string; network?: { ok: boolean; detail: string } }>; envNames?: string[]; repoWeb?: Record<string, { provider: 'github' | 'azure-devops'; web: string }>; claudeSetup?: ClaudeSetup }): Promise<{ runnerId: string }> {
+  async hello(body: { name: string; repoIds: string[]; capabilities: string[]; toolchain: Record<string, string>; skills?: Skill[]; dataDir?: string; models?: Record<string, ModelInfo[]>; agents?: Record<string, { signedIn: boolean; detail: string; network?: { ok: boolean; detail: string } }>; envNames?: string[]; repoWeb?: Record<string, { provider: 'github' | 'azure-devops'; web: string }>; claudeSetup?: ClaudeSetup; desktop?: DesktopState | null }): Promise<{ runnerId: string }> {
     return (await this.call<{ runnerId: string }>('POST', '/runner/hello', body)).body;
   }
 
@@ -117,6 +118,15 @@ export class ControlPlaneClient {
 
   async answerSessionRequest(id: string, body: { answer: unknown } | { error: string }): Promise<void> {
     await this.call('POST', `/runner/session-requests/${encodeURIComponent(id)}`, body);
+  }
+
+  /** A file the person sent with a message of this session. */
+  async sessionUpload(id: string, uploadId: string): Promise<Buffer> {
+    const res = await this.fetchImpl(`${this.base}/runner/sessions/${encodeURIComponent(id)}/uploads/${encodeURIComponent(uploadId)}`, {
+      headers: { authorization: `Bearer ${this.cfg.token}` },
+    });
+    if (!res.ok) throw new ControlPlaneError('upload_failed', res.status, `upload ${uploadId}: ${res.status}`);
+    return Buffer.from(await res.arrayBuffer());
   }
 
   async sessionKey(id: string): Promise<string> {
@@ -166,6 +176,14 @@ export class ControlPlaneClient {
   }
 
   /** What the Connectors page asked of this runner since the last poll: a test, a scan or an import (plan 58). */
+  async desktopRequests(): Promise<DesktopRequest[]> {
+    return (await this.call<{ requests: DesktopRequest[] }>('GET', '/runner/desktop-requests')).body.requests;
+  }
+
+  async answerDesktopRequest(id: string, body: DesktopAnswer): Promise<void> {
+    await this.call('POST', `/runner/desktop-requests/${encodeURIComponent(id)}`, body);
+  }
+
   async connectorRequests(): Promise<ConnectorRequest[]> {
     return (await this.call<{ requests: ConnectorRequest[] }>('GET', '/runner/connector-requests')).body.requests;
   }

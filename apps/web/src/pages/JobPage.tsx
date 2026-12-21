@@ -1,3 +1,4 @@
+import { DesktopClosedNote } from '../components/DesktopApp';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { agentFor, awaitsOperatorCheck, templateFor, unsentPrComments, parseEntry, phaseEntry, resolveEnvironment, type ActionName, type Environment, type JobConfig, type JobState, type PhaseAgent, type PortHolder, type ProviderName } from '@runner-next/core';
 import { api, fileObjectUrl, uploadFile, uploadObjectUrl, type ActivityItem, type Command, type JobCard, type JobView, type OperatorComment, type StoredEvent } from '../lib/api';
@@ -275,7 +276,8 @@ export function JobPage({ id, file }: { id: string; file?: string }) {
         canStart={can('previewStart')} canStop={can('previewStop')} canCheck={can('attach')} check={checkWhenUp} jobs={jobs} send={send}
         onStopAndRetry={(holder, app) => void stopHolderAnd(holder, { type: 'previewStart', app })}
         {...(switchEnvironment ? { onSwitchEnvironment: switchEnvironment } : {})}
-        {...(operatorCheck ? { onRunAndCheck: () => { void send({ type: 'attach', purpose: 'ui_check' }); } } : {})} extra={skip} />
+        {...(operatorCheck ? { onRunAndCheck: () => { void send({ type: 'attach', purpose: 'ui_check' }); } } : {})} extra={skip}
+        note={<DesktopClosedNote runnerId={view.lease?.holderId ?? null} />} />
     : null;
   const apps = appsBar(false);
   const preview = operatorCheck ? null : apps;
@@ -475,7 +477,7 @@ export function JobPage({ id, file }: { id: string; file?: string }) {
               editor={editor} onEditor={v => { setEditor(v); saveEditor(v); }} allowed={barActions} phases={phases} send={send} focus={focus} onFocus={focusOn} />
             {view.fromSession && <FromSession session={view.fromSession} />}
           </div></div>
-          <StepRail job={job} />
+          <StepRail job={job} allowed={barActions} send={send} />
         </div>
         <div className="mx-auto box-content max-w-[800px] space-y-3 px-6 pt-3 empty:hidden">{attention}</div>
         <ActivityStream items={activity} messages={messages} checks={checks} questions={job.browserQuestions} phaseLabel={phaseLabel} stoppedBy={stoppedBy} work={work} fixOffer={fixOffer} className="min-h-0 flex-1 px-6" />

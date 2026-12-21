@@ -81,7 +81,7 @@ export function decide(state: JobState | null, command: OperatorCommand, ctx: De
     return [makeEvent(state.id, ctx, { type: 'pull_request.comments_requested' })];
   }
   if (command.type === 'message' && canAsk(state)) {
-    return [makeEvent(state.id, ctx, { type: 'message.queued', messageId: command.messageId, body: command.body, ...files })];
+    return [makeEvent(state.id, ctx, { type: 'message.queued', messageId: command.messageId, body: command.body, ...files, ...(command.fromSession ? { fromSession: command.fromSession } : {}) })];
   }
   if (TERMINAL.has(state.status)) throw new CommandError('job_terminal', `job is ${state.status}`);
   const ev = (body: JobEventBody) => makeEvent(state.id, ctx, body);
@@ -92,7 +92,7 @@ export function decide(state: JobState | null, command: OperatorCommand, ctx: De
 
   switch (command.type) {
     case 'message':
-      return [ev({ type: 'message.queued', messageId: command.messageId, body: command.body, ...files })];
+      return [ev({ type: 'message.queued', messageId: command.messageId, body: command.body, ...files, ...(command.fromSession ? { fromSession: command.fromSession } : {}) })];
     case 'pause':
       requireStatus(state, ['running', 'queued', 'preflight'], 'pause');
       return [ev({ type: 'job.paused' })];

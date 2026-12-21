@@ -10,6 +10,7 @@ import { openSse } from './sse.js';
 import { HttpError, type TokenStore } from './auth.js';
 import type { RunnerRequests } from './connectors.js';
 import type { ClaudeSetup } from './store.js';
+import { UPLOAD_BODY_LIMIT, UploadInput, sendUpload, type UploadStore } from './uploads.js';
 
 /** Sessions and their events (plan 66): every change is a command decided in core and stored as events. */
 export class SessionStore {
@@ -81,7 +82,7 @@ export class SessionStore {
   /** Takes a session out for good: its events, its files and its links to the jobs it made (the jobs stay). */
   delete(id: string): void {
     this.db.transaction(() => {
-      for (const table of ['session_files', 'session_jobs', 'session_events']) this.db.prepare(`DELETE FROM ${table} WHERE session_id = ?`).run(id);
+      for (const table of ['session_files', 'session_jobs', 'session_events', 'uploads']) this.db.prepare(`DELETE FROM ${table} WHERE session_id = ?`).run(id);
       this.db.prepare('DELETE FROM sessions WHERE id = ?').run(id);
     })();
   }
@@ -131,7 +132,7 @@ const UserCommand = z.discriminatedUnion('type', [
     skillsOff: SkillsOffSchema.optional(),
   }).strict(),
   z.object({ type: z.literal('rename'), title: z.string().max(200) }).strict(),
-  z.object({ type: z.literal('send'), text: Text }).strict(),
+  z.object({ type: z.literal('send'), text: Text, files: z.array(z.string().min(1)).optional() }).strict(),
   z.object({ type: z.literal('stop') }).strict(),
   z.object({ type: z.literal('archive') }).strict(),
 ]);
@@ -189,6 +190,7 @@ export function registerSessionRoutes(app: FastifyInstance, deps: {
   sessions: SessionStore; tokens: TokenStore; repos: RepoStore; newId: () => string; clock: () => string; jiraUrl: () => string | null;
   links: (repoId: string | null) => unknown; job: (jobId: string) => SessionJob | null;
   requests: RunnerRequests<SessionAsk>; runners: () => Array<{ id: string; name: string; lastSeenAt: string | null; setup: ClaudeSetup | null }>;
+  uploads: UploadStore;
 }): void {
   const { sessions } = deps;
   const knownRunner = (id: string) => {
@@ -250,9 +252,20 @@ export function registerSessionRoutes(app: FastifyInstance, deps: {
   app.post<{ Params: { id: string } }>('/sessions/:id/commands', async req => {
     own(req.params.id, req.actor.id);
     const command = UserCommand.parse(req.body);
-    const session = sessions.apply(req.params.id, command, req.actor, deps.clock());
+    if (command.type === 'send' && command.files?.length) {
+      const files = deps.uploads.forSession(req.params.id, command.files, req.actor);
+      const session = sessions.apply(req.params.id, { ...command, files }, req.actor, deps.clock());
+      deps.uploads.markSent(command.files, deps.clock());
+      return { session };
+    }
+    const session = sessions.apply(req.params.id, command.type === 'send' ? { type: 'send', text: command.text } : command, req.actor, deps.clock());
     if (session.archived) deps.tokens.revokeSession(session.id);
     return { session };
+  });
+
+  app.post<{ Params: { id: string } }>('/sessions/:id/uploads', { bodyLimit: UPLOAD_BODY_LIMIT }, async (req, reply) => {
+    const s = own(req.params.id, req.actor.id);
+    return reply.status(201).send({ upload: deps.uploads.put(null, UploadInput.parse(req.body), req.actor, deps.newId(), deps.clock(), s.id) });
   });
 
   app.delete<{ Params: { id: string } }>('/sessions/:id', async req => {
@@ -338,6 +351,10 @@ export function registerSessionRoutes(app: FastifyInstance, deps: {
     sessions.saveFile(req.params.id, { path: f.path, modifiedAt: f.modifiedAt, content });
     return { stored: true };
   });
+
+  app.get<{ Params: { id: string; uploadId: string } }>('/runner/sessions/:id/uploads/:uploadId', runner, async (req, reply) =>
+    sendUpload(reply, deps.uploads.sentForSession(req.params.id, req.params.uploadId)
+      ?? (() => { throw new HttpError(404, `upload ${req.params.uploadId} was not sent in session ${req.params.id}`, 'upload_not_found'); })()));
 
   app.post<{ Params: { id: string } }>('/runner/sessions/:id/commands', runner, async req => {
     const command = RunnerCommand.parse(req.body);

@@ -1,3 +1,4 @@
+import { defaultAtSignIn, desktopState, takeDesktopRequests, type DesktopHost, type DesktopState } from './desktop.js';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, sep } from 'node:path';
 import { homedir } from 'node:os';
@@ -61,6 +62,8 @@ export interface RunnerDeps {
   terminal?: (r: TerminalRequest) => TerminalSpec;
   /** The desktop app's browser when it is running (plan 53); absent or null, and a check or a question uses Claude in Chrome. */
   appBrowser?: () => AppBrowser | null;
+  /** The desktop app the board may open (board 42); none on a runner that cannot open it. */
+  desktop?: DesktopHost;
   /** How often a job waiting at the PR approval has its pull request's state read; 5 minutes by default. */
   prCheckEveryMs?: number;
   /** How long an app's start waits for a port another job's app holds; the preview manager's 10 seconds by default. */
@@ -906,11 +909,20 @@ export async function runLoop(deps: RunnerDeps, signal: AbortSignal): Promise<vo
   let models: Record<string, ModelInfo[]> | null = null;
   let envNames: string[] = [];
   const repoWebs: Record<string, { provider: 'github' | 'azure-devops'; web: string }> = {};
+  // The board shows whether the desktop app is open; the hello says so again when that changes.
+  let desktopNow: DesktopState | null = null;
+  const desktop = async () => {
+    if (!deps.desktop) return;
+    defaultAtSignIn(deps.desktop);
+    await takeDesktopRequests({ client, host: deps.desktop, log });
+    const now = desktopState(deps.desktop);
+    if (JSON.stringify(now) !== JSON.stringify(desktopNow)) { desktopNow = now; greeted = false; }
+  };
   const hello = async () => {
     if (greeted) return;
     models ??= await listModels(deps.adapters, log);
     const agents = await agentStatus(deps.adapters, state.network);
-    greeted = await client.hello({ name: cfg.name, repoIds: cfg.repoIds, capabilities: [], toolchain: {}, skills: [...deps.skills.values()], dataDir: cfg.dataDir, models, agents, envNames, repoWeb: repoWebs, claudeSetup: readClaudeSetup(claudeDir) })
+    greeted = await client.hello({ name: cfg.name, repoIds: cfg.repoIds, capabilities: [], toolchain: {}, skills: [...deps.skills.values()], dataDir: cfg.dataDir, models, agents, envNames, repoWeb: repoWebs, claudeSetup: readClaudeSetup(claudeDir), desktop: desktopNow })
       .then(() => true, e => { log(`hello failed: ${e instanceof Error ? e.message : String(e)}`); return false; });
   };
   const cleanup = everyInterval(async () => {
@@ -946,6 +958,7 @@ export async function runLoop(deps: RunnerDeps, signal: AbortSignal): Promise<vo
   while (!signal.aborted) {
     await secrets().catch(e => log(`secrets: ${e instanceof Error ? e.message : String(e)}`));
     await connectors().catch(e => log(`connectors: ${e instanceof Error ? e.message : String(e)}`));
+    await desktop().catch(e => log(`desktop app: ${e instanceof Error ? e.message : String(e)}`));
     await hello();
     await cleanup();
     await signIns.poll().catch(e => log(`sign-ins: ${e instanceof Error ? e.message : String(e)}`));

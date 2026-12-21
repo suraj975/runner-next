@@ -14,6 +14,7 @@ import { LessonsPage } from './pages/LessonsPage';
 import { McpServersPage } from './pages/McpServersPage';
 import { RunnersPage } from './pages/RunnersPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { DashboardPage } from './pages/DashboardPage';
 import { SessionsPage } from './pages/SessionsPage';
 import { Button, Chevron, ErrorText, inputClass } from './components/ui';
 import { NotificationBell } from './components/NotificationBell';
@@ -29,6 +30,7 @@ const PHONE_TABS = 4;
 const NAV: Array<{ href: string; label: string; page: Route['page']; icon: ReactNode }> = [
   { href: '#/', label: 'Board', page: 'board', icon: icon('M4 5h4v14H4zM10 5h4v9h-4zM16 5h4v6h-4z') },
   { href: '#/sessions', label: 'Sessions', page: 'sessions', icon: icon('M4 5h16v11H9l-5 4zM8 9h8M8 12h5') },
+  { href: '#/dashboard', label: 'Dashboard', page: 'dashboard', icon: icon('M4 20V10M10 20V4M16 20v-7M22 20H2') },
   { href: '#/new', label: 'New job', page: 'new', icon: icon('M12 5v14M5 12h14') },
   { href: '#/repos', label: 'Repos', page: 'repos', icon: icon('M6 3v12M18 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM18 9a9 9 0 0 1-9 9') },
   { href: '#/skills', label: 'Skills', page: 'skills', icon: icon('M12 3l2.5 5.5L20 9l-4 4 1 6-5-3-5 3 1-6-4-4 5.5-.5z') },
@@ -100,6 +102,7 @@ export function App() {
         {route.page === 'board' && <BoardPage query={route.q} />}
         {route.page === 'job' && <JobPage key={route.id} id={route.id} {...(route.file ? { file: route.file } : {})} />}
         {route.page === 'sessions' && <SessionsPage id={route.id} file={route.file} />}
+        {route.page === 'dashboard' && <DashboardPage />}
         {route.page === 'key' && <KeyPage key={route.key} ticketKey={route.key} />}
         {route.page === 'new' && <NewJobPage key={route.ticket} ticket={route.ticket} />}
         {route.page === 'repos' && <ReposPage />}

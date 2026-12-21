@@ -98,7 +98,7 @@ function waitFor(deps: McpDeps, jobId: JobId, until: JobStatus[], seconds: numbe
 const JOB_SCOPED_TOOLS = new Set(['job_get', 'job_artifact', 'job_submit_ui_check', 'job_ui_check_blocked', 'job_answer_browser_question', 'job_browser_question_blocked']);
 
 /** What a session's agent may do in Runner Next (board 38): make and follow jobs, never approve one or change settings. */
-const SESSION_TOOLS = new Set(['repo_list', 'job_create', 'job_add_ticket', 'job_list', 'job_get', 'job_activity', 'job_wait', 'job_pause', 'job_resume', 'job_cancel']);
+const SESSION_TOOLS = new Set(['repo_list', 'job_create', 'job_add_ticket', 'job_list', 'job_get', 'job_activity', 'job_wait', 'job_pause', 'job_resume', 'job_cancel', 'job_message']);
 
 export function buildMcpServer(deps: McpDeps, actor: Actor, jobScope: string | null = null, sessionScope: string | null = null): McpServer {
   const server = new McpServer({ name: 'runner-next', version: '0.1.0' });
@@ -196,6 +196,29 @@ export function buildMcpServer(deps: McpDeps, actor: Actor, jobScope: string | n
     ].join(' '),
     inputSchema: { jobId: z.string().min(1), command: z.record(z.string(), z.unknown()).describe('The command object, with a type field') },
   }, safe(a => runCommand(deps, a.jobId, a.command, actor)));
+
+  if (sessionScope !== null) {
+    server.registerTool('job_message', {
+      description: [
+        'Add to a job from this session (board 43): a note for its agent, with files the person sent earlier in this session, by name.',
+        'It is the job chat\'s message: at the plan approval the agent revises the plan and it waits for approval again; a running agent reads it at its next turn; at push approval it is a comment, which the person may send to fix; a done or cancelled job answers from its record and changes nothing.',
+        'The files are copied inside Runner Next, so give names only. Refused with session_file_not_found for a name not sent in this session. Approvals stay with the person, on the job page.',
+      ].join(' '),
+      inputSchema: {
+        jobId: z.string().describe('The job, from job_list or job_create'),
+        body: z.string().describe('The note, in the person\'s words; may be empty when files are sent'),
+        files: z.array(z.string().min(1)).optional().describe('Names of files sent earlier in this session'),
+      },
+    }, safe(a => {
+      const job = requireJob(deps.store, a.jobId);
+      const session = deps.sessions.load(sessionScope);
+      const now = new Date().toISOString();
+      const ids = a.files?.length ? deps.uploads.copyFromSession(sessionScope, a.files, job.id, actor, deps.newId, now) : [];
+      const result = runCommand(deps, job.id, { type: 'message', body: a.body, ...(ids.length ? { attachmentIds: ids } : {}) }, actor, { id: sessionScope, title: session?.title ?? 'Session' });
+      deps.sessions.recordJob(sessionScope, job.id, now);
+      return { sent: { jobId: job.id, ticketKey: job.ticketKey, status: result.job.status, gate: result.job.gate, files: ids.length } };
+    }));
+  }
 
   server.registerTool('job_upload', {
     description: 'Upload a file for an agent. With jobId: send it with the next job_command (message, answer, sendBackToFix or continueJob, in attachmentIds). Without jobId: a pending upload for job_create\'s attachmentIds, only yours, removed after 24 hours if no job takes it. Images: PNG, JPEG, GIF or WebP up to 8 MB, checked from the bytes. Text: .md, .markdown, .txt, .json, .yaml, .yml, .csv, .log up to 512 kB. Documents: .pdf and Word .docx up to 8 MB, checked from the bytes; the agent gets their text. Refused with attachment_type or attachment_too_large. Returns upload.id.',

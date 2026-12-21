@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { CommandError, MAX_ALSO_COVERS, OperatorCommandSchema, allowedActions, normalizeTicketKey, parseEntry, planAttachments, resolveEnvironment, type ListedAttachment, type Actor, type JobConfig, type JobId, type JobState, type RepoProfile } from '@runner-next/core';
+import { CommandError, MAX_ALSO_COVERS, OperatorCommandSchema, allowedActions, normalizeTicketKey, parseEntry, planAttachments, resolveEnvironment, type ListedAttachment, type Actor, type JobConfig, type JobId, type JobState, type RepoProfile, type MessageFromSession } from '@runner-next/core';
 import type { Dispatcher } from './dispatch.js';
 import type { EventStore } from './store.js';
 import type { ControlPlaneConfig } from './config.js';
@@ -169,9 +169,12 @@ export async function addTicket(deps: OperationDeps, jobId: string, input: unkno
 const WITH_FILES = new Set(['message', 'answer', 'sendBackToFix', 'continueJob']);
 const AttachmentIds = z.object({ attachmentIds: z.array(z.string().min(1)).optional() }).passthrough();
 
-export function runCommand(deps: OperationDeps, jobId: string, input: unknown, actor: Actor): { job: JobState; allowedActions: ReturnType<typeof allowedActions> } {
+/** `fromSession`: only job_message sets it (board 43); a caller's own is dropped. */
+export function runCommand(deps: OperationDeps, jobId: string, input: unknown, actor: Actor, fromSession?: MessageFromSession): { job: JobState; allowedActions: ReturnType<typeof allowedActions> } {
   const raw = { ...(input as Record<string, unknown>) };
   delete raw.actor;
+  delete raw.fromSession;
+  if (fromSession && raw.type === 'message') raw.fromSession = fromSession;
   if ((raw.type === 'message' || raw.type === 'sendBackToFix' || raw.type === 'updatePlan') && raw.messageId === undefined) raw.messageId = deps.newId();
   if ('attachments' in raw) throw new HttpError(400, 'name the uploads to send in attachmentIds; the control plane attaches them', 'invalid_request');
   if (WITH_FILES.has(String(raw.type)) && raw.attachmentIds !== undefined) return deps.store.transaction(() => withFiles(deps, jobId, raw, actor));

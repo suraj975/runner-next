@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { reduceSession, type SessionEvent, type SessionPlace, type SessionState } from '@runner-next/core';
-import { api, sessionFileUrl, type ClaudeSessionRow, type Repo, type SessionFileInfo, type SessionJob, type SessionSetup, type SessionUserCommand } from '../lib/api';
+import { MESSAGE_ATTACHMENT_LIMITS, reduceSession, type SessionEvent, type SessionPlace, type SessionState } from '@runner-next/core';
+import { api, ownUploadObjectUrl, sessionFileUrl, uploadSessionFile, type ClaudeSessionRow, type Repo, type SessionFileInfo, type SessionJob, type SessionSetup, type SessionUserCommand } from '../lib/api';
 import { SkillsPicker, skillItems, skillsSummary, type SkillItem } from '../components/SkillsPicker';
 import { go, replace, sessionPath } from '../lib/router';
 import { LinksContext, type Links } from '../lib/links';
@@ -8,6 +8,8 @@ import { streamSession } from '../lib/sse';
 import { useModels } from '../lib/models';
 import { foldSteps, sessionTranscript, stepFailed, stepLabel, stepsSummary, stepText, type StepLine, type SessionLine } from '../lib/session-transcript';
 import { Markdown } from '../components/Markdown';
+import { AttachButton, AttachmentChips, useAttachments } from '../components/Attachments';
+import { MessageFiles } from '../components/Activity';
 import { Button, ErrorText, inputClass } from '../components/ui';
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger,
@@ -161,6 +163,11 @@ function SessionChat({ id, file, repos, onChanged, setup, onDefaults, onDelete }
   const items = useMemo(() => foldSteps(lines), [lines]);
   const log = useRef<HTMLDivElement>(null);
   const [draft, setDraft] = useState('');
+  const [sending, setSending] = useState<string | null>(null);
+  const att = useAttachments({
+    limit: MESSAGE_ATTACHMENT_LIMITS.perMessage, tooMany: `at most ${MESSAGE_ATTACHMENT_LIMITS.perMessage} files can go with one message`,
+    upload: file => uploadSessionFile(id, file).then(u => u.id),
+  });
 
   useEffect(() => {
     let live = true;
@@ -214,12 +221,22 @@ function SessionChat({ id, file, repos, onChanged, setup, onDefaults, onDelete }
 
   if (!session) return <div className="flex-1 p-6 text-sm text-ink-500">{error ?? 'Loading…'}</div>;
   const busy = session.status === 'working' || session.status === 'stopping';
-  const send = () => {
+  const canSend = (draft.trim() !== '' || att.files.length > 0) && sending === null;
+  const send = async () => {
+    if (!canSend) return;
     const text = draft.trim();
-    if (!text) return;
-    setDraft('');
-    void run({ type: 'send', text });
+    att.setProblem(null);
+    try {
+      const ids = await att.uploadAll(setSending);
+      if (!ids) return;
+      setDraft('');
+      att.clear();
+      await run(ids.length ? { type: 'send', text, files: ids } : { type: 'send', text });
+    } finally {
+      setSending(null);
+    }
   };
+  const drop = att.dropTarget(true);
 
   return (
     <section aria-label="Chat" className="flex min-w-0 flex-1 flex-col">
@@ -237,14 +254,22 @@ function SessionChat({ id, file, repos, onChanged, setup, onDefaults, onDelete }
       </div>
       <div className="mx-auto w-full max-w-[800px] px-4 pb-4">
         <ErrorText error={error} />
-        <div className="overflow-hidden rounded-xl border border-ink-200 bg-white">
+        <div {...drop} className={`overflow-hidden rounded-xl border bg-white ${att.dragging ? 'border-brand' : 'border-ink-200'}`}>
           <StatusStrip session={session} onStop={() => void run({ type: 'stop' })} />
-          <textarea aria-label="Message" rows={2} value={draft} onChange={e => setDraft(e.target.value)} placeholder="Message Claude…"
-            onKeyDown={(e: KeyboardEvent<HTMLTextAreaElement>) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); } }}
+          {att.files.length > 0 && <div className="px-3 pt-2.5"><AttachmentChips files={att.files} disabled={sending !== null} onRemove={att.remove} /></div>}
+          <textarea aria-label="Message" rows={2} value={draft} onChange={e => setDraft(e.target.value)} placeholder="Message Claude…" onPaste={att.onPaste}
+            onKeyDown={(e: KeyboardEvent<HTMLTextAreaElement>) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); } }}
             className="block w-full resize-none bg-transparent px-3 py-2.5 text-[14px] outline-none" />
+          {(att.problem || sending) && (
+            <div className="px-3 pb-1 text-xs">
+              {sending && <p role="status" className="text-ink-500">{sending}</p>}
+              {att.problem && <p role="alert" className="text-rose-700">{att.problem}</p>}
+            </div>
+          )}
           <div className="flex items-center justify-end gap-2 px-2 pb-2">
-            <span className="mr-auto pl-1 text-[11.5px] text-ink-500">{busy ? 'A message sent now goes in the next turn.' : '⏎ send · ⇧⏎ new line'}</span>
-            <Button tone="primary" disabled={!draft.trim()} onClick={send}>Send</Button>
+            <AttachButton onPick={att.add} disabled={sending !== null} />
+            <span className="mr-auto pl-1 text-[11.5px] text-ink-500">{busy ? 'A message sent now goes in the next turn.' : '⏎ send · ⇧⏎ new line · paste or drop files'}</span>
+            <Button tone="primary" disabled={!canSend} onClick={() => void send()}>Send</Button>
           </div>
         </div>
       </div>
@@ -527,7 +552,14 @@ function Steps({ lines, live }: { lines: StepLine[]; live: boolean }) {
 function Line({ line }: { line: SessionLine }) {
   if (line.kind === 'history') return <Earlier line={line} />;
   if (line.kind === 'continued') return <div className="flex items-center gap-2 text-[11.5px] text-ink-500"><span className="h-px flex-1 bg-ink-200" />Continued in Runner Next · {when(line.at)}<span className="h-px flex-1 bg-ink-200" /></div>;
-  if (line.kind === 'you') return <div className="ml-auto w-fit max-w-[85%] rounded-xl bg-ink-100 px-3 py-2 text-[14px] whitespace-pre-wrap">{line.text}</div>;
+  if (line.kind === 'you') {
+    return (
+      <div className="ml-auto flex w-fit max-w-[85%] flex-col items-end">
+        {line.files && <MessageFiles jobId="" files={line.files} load={(_, uploadId) => ownUploadObjectUrl(uploadId)} />}
+        {line.text && <div className="rounded-xl bg-ink-100 px-3 py-2 text-[14px] whitespace-pre-wrap">{line.text}</div>}
+      </div>
+    );
+  }
   if (line.kind === 'agent') return <div className="text-[14px]"><Markdown text={line.text} /></div>;
   if (line.kind === 'tool') {
     return (

@@ -165,3 +165,7 @@ export function attachmentListing(files: Array<{ attachment: MessageAttachment; 
     : `- ${f.attachment.name} (${f.attachment.kind}) could not be downloaded: ${f.error ?? 'unknown error'}`);
   return `Attached files:\n${lines.join('\n')}\n\nRead the images and text files before you answer.`;
 }
+
+/** The session a message was sent from with job_message (board 43); set only by the control plane. */
+export interface MessageFromSession { id: string; title: string }
+export const MessageFromSessionSchema = z.object({ id: z.string().min(1), title: z.string() }).strict();

@@ -52,7 +52,7 @@ export function registerSignInRoutes(app: FastifyInstance, deps: { db: Db; store
   };
 
   app.get('/runners', async () => ({
-    runners: store.listRunners().map(r => ({ id: r.id, name: r.name, lastSeenAt: r.lastSeenAt, agents: r.agents, signIns: openFor(r.id).map(view), secrets: deps.secrets.list(r) })),
+    runners: store.listRunners().map(r => ({ id: r.id, name: r.name, lastSeenAt: r.lastSeenAt, agents: r.agents, desktop: r.desktop, signIns: openFor(r.id).map(view), secrets: deps.secrets.list(r) })),
   }));
 
   app.post<{ Params: { id: string } }>('/runners/:id/sign-ins', async (req, reply) => {

@@ -12,6 +12,7 @@ export type Route =
   | { page: 'mcp' }
   | { page: 'runners' }
   | { page: 'settings' }
+  | { page: 'dashboard' }
   | { page: 'signIn'; code: string };
 
 export function parseRoute(hash: string): Route {
@@ -30,6 +31,7 @@ export function parseRoute(hash: string): Route {
   if (path === '/mcp-servers') return { page: 'mcp' };
   if (path === '/runners') return { page: 'runners' };
   if (path === '/settings') return { page: 'settings' };
+  if (path === '/dashboard') return { page: 'dashboard' };
   if (path === '/sign-in') return { page: 'signIn', code: param('code') };
   return { page: 'board', q: param('q') };
 }

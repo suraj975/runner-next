@@ -43,6 +43,18 @@ describe('a message sent back to fix', () => {
   });
 });
 
+describe('a message sent from a session (board 43)', () => {
+  it('says which session it came from, with a link to it', () => {
+    const events = [ev(1, '2026-12-21T11:16:00Z', { type: 'message.queued', messageId: 'm1', body: 'Add a Branch column', fromSession: { id: 's1', title: 'Credit balance report' } })];
+    const messages = operatorMessages(events);
+    expect(messages[0]!.fromSession).toEqual({ id: 's1', title: 'Credit balance report' });
+    render(<ActivityStream items={[]} messages={messages} />);
+    const link = screen.getByRole('link', { name: 'Credit balance report' });
+    expect(link.getAttribute('href')).toBe('#/sessions/s1');
+    expect(screen.getByText(/From session/)).toBeTruthy();
+  });
+});
+
 describe('comments sent back to fix', () => {
   const comments = [
     { id: 'c1', file: 'src/Log.tsx', startLine: 12, endLine: 13, commit: 'abc', quote: '<div>', body: 'Drop the wrapper div' },

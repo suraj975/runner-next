@@ -1,7 +1,7 @@
-import type { SessionEvent, SessionHistoryMessage } from '@runner-next/core';
+import type { MessageAttachment, SessionEvent, SessionHistoryMessage } from '@runner-next/core';
 
 export type SessionLine =
-  | { kind: 'you'; key: string; text: string; at: string }
+  | { kind: 'you'; key: string; text: string; files?: MessageAttachment[]; at: string }
   | { kind: 'agent'; key: string; text: string }
   | { kind: 'tool'; key: string; tool: string; label: string; summary: string; ok: boolean | null }
   | { kind: 'task'; key: string; what: 'agent' | 'command'; description: string; state: 'running' | 'completed' | 'failed' | 'stopped'; summary?: string }
@@ -36,7 +36,7 @@ export function sessionTranscript(events: SessionEvent[]): SessionLine[] {
       if (e.upToSeq === null) lines.push({ kind: 'own', key: `o${e.seq}` });
     }
     else if (e.type === 'turn.ended') inTurn = false;
-    if (e.type === 'message.sent') lines.push({ kind: 'you', key: `m${e.seq}`, text: e.text, at: e.at });
+    if (e.type === 'message.sent') lines.push({ kind: 'you', key: `m${e.seq}`, text: e.text, ...(e.files?.length ? { files: e.files } : {}), at: e.at });
     else if (e.type === 'turn.activity') {
       e.items.forEach((item, i) => {
         const key = `a${e.seq}.${i}`;

@@ -35,6 +35,10 @@
   --color-emerald-500: #30a46c; --color-emerald-600: #207c54; --color-emerald-700: #207c54; --color-emerald-800: #193b2d;
 
   --color-blue-50: #e6f4fe; --color-blue-500: #0090ff; --color-blue-700: #0d6dc3;
+
+  /* The dashboard's charts (plan 67): series in a fixed order, and one blue from light to dark for counts. */
+  --color-chart-1: #257de0; --color-chart-2: #f47230; --color-chart-3: #00b894; --color-chart-4: #f2a600;
+  --color-heat-1: #dcebfb; --color-heat-2: #b3d3f6; --color-heat-3: #78afee; --color-heat-4: #3f89e2; --color-heat-5: #1c63c0;
 }
 
 /*
@@ -124,4 +128,7 @@ html { touch-action: manipulation; }
   --color-sky-50: #112840; --color-sky-100: #113555; --color-sky-700: #75c7f0; --color-sky-800: #c2f3ff;
   --color-violet-50: #291f43; --color-violet-700: #baa7ff;
   --color-indigo-50: #182449; --color-indigo-100: #1d2e62; --color-indigo-700: #9eb1ff; --color-indigo-800: #d6e1ff;
+
+  --color-chart-1: #338ced; --color-chart-2: #e76624; --color-chart-3: #00a888; --color-chart-4: #d28e05;
+  --color-heat-1: #15273d; --color-heat-2: #183c66; --color-heat-3: #1f5a9e; --color-heat-4: #2f7bd4; --color-heat-5: #6aabf2;
 }

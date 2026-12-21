@@ -384,6 +384,13 @@ describe('AppsBar', () => {
     expect(button('Check in Chrome').parentElement).toBe(button('Stop').parentElement);
   });
 
+  it('the chips keep their own width, so the buttons go to the next line rather than squeeze the chips', () => {
+    bar();
+    const area = screen.getByRole('list', { name: 'Apps of this job' }).parentElement!.className.split(' ');
+    expect(area).toContain('flex-auto');
+    expect(area).not.toContain('flex-1');
+  });
+
   it('an app the environment no longer lists still shows while it runs, and stops with the rest', async () => {
     const { sent } = bar({ environment: one, changedFiles: [], previews: { old: ready(5999) } });
     expect(chips()).toEqual(['admin', 'old']);

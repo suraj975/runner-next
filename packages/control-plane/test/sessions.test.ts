@@ -153,3 +153,48 @@ describe('sessions', () => {
     expect((await api('GET', '/sessions?archived=1')).json().sessions).toHaveLength(1);
   });
 });
+
+describe('files in a session message', () => {
+  const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(64, 7)]);
+  const upload = async (id: string, headers = s.user) => s.app.inject({
+    method: 'POST', url: `/sessions/${id}/uploads`, headers, payload: { name: 'login error.png', type: 'image/png', dataBase64: PNG.toString('base64') },
+  });
+
+  it('a pasted image goes with the message and reaches the runner, which fetches its bytes', async () => {
+    s = testServer();
+    const { id } = await created();
+    const up = await upload(id);
+    expect(up.statusCode).toBe(201);
+    const file = up.json().upload;
+    expect(file).toMatchObject({ name: 'login error.png', kind: 'image', mimeType: 'image/png', size: PNG.length });
+    const sent = (await command(id, { type: 'send', text: '', files: [file.id] })).json().session;
+    expect(sent.pending[0].files).toEqual([file]);
+    const work = (await asRunner('GET', '/runner/sessions/work')).json().sessions;
+    expect(work[0].messages[0].files).toEqual([file]);
+    const bytes = await asRunner('GET', `/runner/sessions/${id}/uploads/${file.id}`);
+    expect(bytes.statusCode).toBe(200);
+    expect(bytes.rawPayload.equals(PNG)).toBe(true);
+  });
+
+  it('refuses a file that was already sent, is not this session\'s, or not the person\'s own', async () => {
+    s = testServer();
+    const a = await created();
+    const b = await created();
+    const file = (await upload(a.id)).json().upload;
+    expect((await command(b.id, { type: 'send', text: 'hi', files: [file.id] })).json().code).toBe('upload_not_found');
+    expect((await command(a.id, { type: 'send', text: 'hi', files: [file.id] })).statusCode).toBe(200);
+    expect((await command(a.id, { type: 'send', text: 'again', files: [file.id] })).json().code).toBe('upload_not_found');
+    const bob = s.auth(s.tokens.create('user', 'bob', 'test'));
+    expect((await upload(a.id, bob)).json().code).toBe('session_not_found');
+    const unsent = (await upload(a.id)).json().upload;
+    expect((await asRunner('GET', `/runner/sessions/${a.id}/uploads/${unsent.id}`)).json().code).toBe('upload_not_found');
+  });
+
+  it('deleting a session deletes its files', async () => {
+    s = testServer();
+    const { id } = await created();
+    await upload(id);
+    await s.app.inject({ method: 'DELETE', url: `/sessions/${id}`, headers: s.user });
+    expect((s.db.prepare('SELECT count(*) n FROM uploads').get() as { n: number }).n).toBe(0);
+  });
+});

@@ -86,7 +86,7 @@ const menuItem = 'block w-full rounded-md px-2 py-1.5 text-left text-[13px] text
  * check in the operator's Chrome, and Stop. What cannot be done now is absent, never disabled; `canStart`, `canStop`
  * and `canCheck` come from the server's allowedActions.
  */
-export function AppsBar({ environment, environments = [], previews, changedFiles, canStart, canStop, canCheck, check, jobs = [], send, onStopAndRetry, onSwitchEnvironment, onRunAndCheck, extra, bare = false }: {
+export function AppsBar({ environment, environments = [], previews, changedFiles, canStart, canStop, canCheck, check, jobs = [], send, onStopAndRetry, onSwitchEnvironment, onRunAndCheck, extra, note, bare = false }: {
   environment: Environment;
   /** Every environment of the repo by name; with `onSwitchEnvironment`, the menu offers the others. */
   environments?: string[];
@@ -102,6 +102,8 @@ export function AppsBar({ environment, environments = [], previews, changedFiles
   onRunAndCheck?: () => void;
   /** One more control beside the bar's buttons, such as Continue without a browser check. */
   extra?: ReactNode;
+  /** Under the bar while a check can be started: why it would run in Chrome (board 42). */
+  note?: ReactNode;
   /** Inside another box, such as the message box: no border of its own. */
   bare?: boolean;
 }) {
@@ -204,7 +206,7 @@ export function AppsBar({ environment, environments = [], previews, changedFiles
     <section aria-label="Apps" className="min-w-0 basis-full space-y-1.5">
       <div className={`flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-2 ${bare ? '' : 'rounded-lg border border-ink-200 bg-white px-3 py-2'}`}>
         <span className="shrink-0 text-[13px] font-medium text-ink-700">{readyNow.length > 0 ? 'Running on' : 'Try it on'} {environment.name}</span>
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 max-sm:basis-full">
+        <div className="flex min-w-0 flex-auto flex-wrap items-center gap-1.5 max-sm:basis-full">
           <ul aria-label="Apps of this job" className="flex min-w-0 flex-wrap items-center gap-1.5">{shown.map(chip)}</ul>
           {canStart && others.map(name => (
             <button key={name} type="button" className="inline-flex h-7 items-center rounded-full border border-dashed border-ink-300 px-2 text-xs text-ink-600 hover:bg-ink-100 hover:text-ink-900" onClick={() => addOrStart(name)}>+ {name}</button>
@@ -240,6 +242,7 @@ export function AppsBar({ environment, environments = [], previews, changedFiles
           )}
         </div>
       </div>
+      {canCheck && note}
       {failedNow.map(failure)}
       {outputOf && previews[outputOf]?.status === 'failed' && (
         <pre aria-label={`Output of ${outputOf}`} className="max-h-48 overflow-x-hidden overflow-y-auto whitespace-pre-wrap break-words rounded bg-ink-900 p-2 text-[11px] text-ink-100">{previews[outputOf]!.detail}</pre>

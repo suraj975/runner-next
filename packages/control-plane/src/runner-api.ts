@@ -1,3 +1,5 @@
+import { registerDashboardRoutes } from './dashboard.js';
+import { registerDesktopRoutes } from './desktop.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { CommandError, DEFAULT_SKILL_TEMPLATE, ENV_NAME, ModelInfoSchema, PROVIDERS, RUNNER_REPORT_EVENTS, templateFor, type Actor, type JobId, type PhaseRunId, type RunnerReport } from '@runner-next/core';
@@ -63,6 +65,8 @@ const Hello = z.object({
   envNames: z.array(z.string().regex(ENV_NAME)).max(1000).optional(),
   /** Each repo's page on its code host, for links on the job page (plan 46). */
   repoWeb: z.record(z.string(), z.object({ provider: z.enum(['github', 'azure-devops']), web: z.string().max(500).regex(/^https:\/\/[^\s"'<>]+$/) }).strict()).optional(),
+  /** Its desktop app (board 42): open now, and whether it opens at sign-in; null on a runner that cannot open it. */
+  desktop: z.object({ open: z.boolean(), atSignIn: z.boolean().nullable() }).strict().nullable().optional(),
   /** What this runner's Claude Code has, for the Skills list of a session (board 39). */
   claudeSetup: z.object({
     skills: z.array(z.string().max(200)).max(500),
@@ -117,6 +121,8 @@ export function registerRunnerRoutes(app: FastifyInstance, deps: RunnerRouteDeps
   });
 
   registerSignInRoutes(app, { db: deps.db, store, clock, secrets: deps.secrets });
+  registerDesktopRoutes(app, { store, clock });
+  registerDashboardRoutes(app, { db: deps.db, clock });
   registerSecretRoutes(app, { secrets: deps.secrets, store });
 
   const dueForCleanup = (runnerId: string) => store.cleanupCandidates(runnerId, new Date(Date.parse(clock()) - CLEANUP_AFTER_MS).toISOString());

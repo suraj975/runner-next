@@ -1,5 +1,5 @@
-import { useState, type ReactNode } from 'react';
-import type { ActionName, JobState } from '@runner-next/core';
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { previousAgentPhase, templateFor, type ActionName, type JobState } from '@runner-next/core';
 import type { Command } from '../lib/api';
 import type { ProofItem } from '../lib/proof';
 import { TITLES } from '../lib/board';
@@ -21,19 +21,103 @@ const SEGMENT: Record<PhaseState, string> = { done: 'bg-emerald-600', current: '
 const outline = 'inline-flex h-7 items-center gap-1 rounded-md border border-ink-300 bg-white px-2.5 text-xs font-medium text-ink-900 outline-none hover:bg-ink-50 focus-visible:ring-2 focus-visible:ring-brand data-[state=open]:bg-ink-100';
 const menuItem = 'w-full rounded-md px-2 py-1.5 text-left text-[13px] hover:bg-ink-50';
 
-/** Every step as a segment of a thin line: where the job is, at a glance, in 3 px; each names itself on hover. */
-export function StepRail({ job }: { job: JobState }) {
+const PILL = {
+  waiting: 'border-amber-200 bg-amber-50 text-amber-800',
+  working: 'border-blue-200 bg-blue-50 text-blue-800',
+  stopped: 'border-rose-200 bg-rose-50 text-rose-800',
+} as const;
+
+/**
+ * The stages as one line above the thin rail (board 41): finished ones ticked, the current one a pill saying what it
+ * needs, those to come in grey. A finished stage runs the job again from it (board 40). Where the line does not fit,
+ * the finished stages fold to "✓ 4 done".
+ */
+export function StepRail({ job, allowed = [], send }: { job: JobState; allowed?: ActionName[]; send?: (c: Command) => Promise<void> }) {
   const { tone, steps } = phaseStates(job);
+  const template = templateFor(job);
+  const canRewind = !!send && allowed.includes('rewind');
+  const needs = job.status === 'paused' ? 'paused' : tone === 'waiting' ? 'waiting for you' : tone === 'stopped' ? 'stopped' : 'working';
+  const done = steps.filter(s => s.state === 'done').length;
+  const line = useRef<HTMLOListElement>(null);
+  const full = useRef(0);
+  const [folded, setFolded] = useState(false);
+  const shape = `${steps.map(s => s.state).join()} ${needs}`;
+  useLayoutEffect(() => setFolded(false), [shape]);
+  useLayoutEffect(() => {
+    const el = line.current!;
+    const fit = () => {
+      if (!folded) full.current = el.scrollWidth;
+      setFolded(full.current > el.clientWidth);
+    };
+    fit();
+    const watch = new ResizeObserver(fit);
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, [folded, shape]);
+  const chevron = <span aria-hidden className="px-0.5 text-[10px] text-ink-300">›</span>;
   return (
-    <ol aria-label="Phases" className="flex gap-0.5">
-      {steps.map(s => {
-        const name = TITLES[s.id] ?? s.id;
-        return (
-          <li key={s.id} title={`${name}: ${STATE_WORD[s.state]}`} aria-label={`${name}: ${STATE_WORD[s.state]}`} aria-current={s.state === 'current' ? 'step' : undefined}
-            className={`h-[3px] flex-1 ${s.state === 'current' ? CURRENT_TONE[tone] : SEGMENT[s.state]}`} />
-        );
-      })}
-    </ol>
+    <div>
+      <div className="px-6"><div className="mx-auto max-w-[800px]">
+        <ol ref={line} aria-label="Phases" className="flex items-center overflow-hidden whitespace-nowrap py-1.5 text-[11.5px]">
+          {folded && done > 0 && (
+            <li aria-hidden className="flex items-center px-1.5 text-ink-500">
+              <span className="mr-1 text-emerald-600">✓</span>{done === steps.length ? `All ${done} stages done` : <>{done} done{chevron}</>}
+            </li>
+          )}
+          {steps.map((s, i) => {
+            if (folded && s.state === 'done') return null;
+            const name = TITLES[s.id] ?? s.id;
+            const target = template.phases.find(p => p.id === s.id)?.kind === 'gate' ? previousAgentPhase(template, s.id) : s.id;
+            const last = i === steps.length - 1;
+            return (
+              <li key={s.id} title={`${name}: ${STATE_WORD[s.state]}`} aria-label={`${name}: ${STATE_WORD[s.state]}`} aria-current={s.state === 'current' ? 'step' : undefined} className="flex shrink-0 items-center">
+                {s.state === 'current'
+                  ? <span className={`rounded-full border px-2.5 py-0.5 font-semibold ${PILL[tone]}`}>● {name} · {needs}</span>
+                  : s.state === 'done'
+                    ? (canRewind && target
+                      ? <RunAgain name={name} target={target} send={send}><span className="mr-1 text-emerald-600">✓</span>{name}</RunAgain>
+                      : <span className="px-1.5 py-0.5 text-ink-600"><span className="mr-1 text-emerald-600">✓</span>{name}</span>)
+                    : <span className={`px-1.5 py-0.5 ${s.state === 'failed' ? 'text-rose-600' : 'text-ink-400'}`}>{name}</span>}
+                {!last && chevron}
+              </li>
+            );
+          })}
+        </ol>
+      </div></div>
+      <div aria-hidden className="flex gap-0.5">
+        {steps.map(s => <span key={s.id} className={`h-[3px] flex-1 ${s.state === 'current' ? CURRENT_TONE[tone] : SEGMENT[s.state]}`} />)}
+      </div>
+    </div>
+  );
+}
+
+function RunAgain({ name, target, send, children }: { name: string; target: string; send: (c: Command) => Promise<void>; children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const [worktree, setWorktree] = useState<'keep' | 'reset'>('keep');
+  const group = useId();
+  const to = TITLES[target] ?? target;
+  return (
+    <Popover open={open} onOpenChange={o => { setOpen(o); if (!o) setWorktree('keep'); }}>
+      <PopoverTrigger aria-label={name} title={`${name}: done. Run the job again from here`} className="rounded-md px-1.5 py-0.5 text-ink-600 outline-none hover:bg-ink-100 hover:text-ink-900 focus-visible:ring-2 focus-visible:ring-brand data-[state=open]:bg-ink-100">{children}</PopoverTrigger>
+      <PopoverContent aria-label="Run again" align="start" className="w-80 space-y-3 p-3 text-[13px]">
+        <div>
+          <p className="font-semibold text-ink-900">{name} · done</p>
+          <p className="mt-1 text-ink-500">Run the job again from {to}. Every step after it runs again{target !== 'analysis' ? '' : ', and the plan comes back to you'}.</p>
+        </div>
+        <fieldset className="space-y-1.5">
+          <legend className="sr-only">Working copy</legend>
+          {([['keep', 'Keep the changes made so far'], ['reset', 'Start from the base commit']] as const).map(([v, text]) => (
+            <label key={v} className="flex items-center gap-2 text-ink-900">
+              <input type="radio" name={group} value={v} checked={worktree === v} onChange={() => setWorktree(v)} />{text}
+            </label>
+          ))}
+        </fieldset>
+        <div className="flex gap-2">
+          <Button tone="primary" onClick={() => { setOpen(false); void send({ type: 'rewind', toPhase: target, worktree }); }}>Run again from {to}</Button>
+          <Button onClick={() => setOpen(false)}>Cancel</Button>
+        </div>
+      </PopoverContent>
+    </Popover>
   );
 }
 
@@ -93,43 +177,46 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
 }
 
 /** The rare actions: each stays where the server allows it, out of the way of the chat. */
-function MoreActions({ allowed, phases, send }: { allowed: ActionName[]; phases: string[]; send: (c: Command) => Promise<void> }) {
+function MoreActions({ allowed, send }: { allowed: ActionName[]; send: (c: Command) => Promise<void> }) {
   const [open, setOpen] = useState(false);
-  const [rewinding, setRewinding] = useState(false);
-  const [toPhase, setToPhase] = useState(phases[0] ?? '');
-  const [worktree, setWorktree] = useState<'keep' | 'reset'>('keep');
   const can = (a: ActionName) => allowed.includes(a);
-  if (!can('attach') && !can('rewind') && !can('cancel')) return null;
-  const run = (c: Command) => { setOpen(false); setRewinding(false); void send(c); };
+  if (!can('attach') && !can('cancel')) return null;
+  const run = (c: Command) => { setOpen(false); void send(c); };
   return (
-    <Popover open={open} onOpenChange={o => { setOpen(o); if (!o) setRewinding(false); }}>
+    <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger aria-label="More actions" className={`${outline} w-8 justify-center px-0`}>⋯</PopoverTrigger>
       <PopoverContent align="end" className="w-64 p-1.5">
-        {!rewinding ? (
-          <>
-            {can('attach') && <button type="button" className={menuItem} onClick={() => run({ type: 'attach' })}>Attach terminal</button>}
-            {can('rewind') && <button type="button" className={menuItem} onClick={() => setRewinding(true)}>Rewind</button>}
-            {can('cancel') && (
-              <button type="button" className={`${menuItem} text-rose-700 hover:bg-rose-50`} onClick={() => { if (window.confirm('Cancel this job?')) run({ type: 'cancel' }); }}>Cancel job</button>
-            )}
-          </>
-        ) : (
-          <div className="space-y-3 p-1.5">
-            <p className="text-[13px] text-ink-500">Run the job again from an earlier phase.</p>
-            <Field label="Rewind to">
-              <Select className="w-full" value={toPhase} onChange={e => setToPhase(e.target.value)}>
-                {phases.map(p => <option key={p} value={p}>{p}</option>)}
-              </Select>
-            </Field>
-            <Field label="Worktree">
-              <Select className="w-full" value={worktree} onChange={e => setWorktree(e.target.value as 'keep' | 'reset')}>
-                <option value="keep">Keep the changes</option>
-                <option value="reset">Reset to the base commit</option>
-              </Select>
-            </Field>
-            <Button tone="primary" className="w-full" onClick={() => run({ type: 'rewind', toPhase, worktree })}>Rewind job</Button>
-          </div>
+        {can('attach') && <button type="button" className={menuItem} onClick={() => run({ type: 'attach' })}>Attach terminal</button>}
+        {can('cancel') && (
+          <button type="button" className={`${menuItem} text-rose-700 hover:bg-rose-50`} onClick={() => { if (window.confirm('Cancel this job?')) run({ type: 'cancel' }); }}>Cancel job</button>
         )}
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+/** Runs the job again from a step picked from a list; the rail does the same from a click on a finished step (board 40). */
+function RewindButton({ phases, send }: { phases: string[]; send: (c: Command) => Promise<void> }) {
+  const [open, setOpen] = useState(false);
+  const [toPhase, setToPhase] = useState(phases[0] ?? '');
+  const [worktree, setWorktree] = useState<'keep' | 'reset'>('keep');
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger aria-label="Rewind" className={outline}>Rewind<Chevron className="size-3.5 text-ink-500" /></PopoverTrigger>
+      <PopoverContent aria-label="Rewind" align="end" className="w-64 space-y-3 p-3">
+        <p className="text-[13px] text-ink-500">Run the job again from an earlier phase.</p>
+        <Field label="Rewind to">
+          <Select className="w-full" value={toPhase} onChange={e => setToPhase(e.target.value)}>
+            {phases.map(p => <option key={p} value={p}>{TITLES[p] ?? p}</option>)}
+          </Select>
+        </Field>
+        <Field label="Worktree">
+          <Select className="w-full" value={worktree} onChange={e => setWorktree(e.target.value as 'keep' | 'reset')}>
+            <option value="keep">Keep the changes</option>
+            <option value="reset">Reset to the base commit</option>
+          </Select>
+        </Field>
+        <Button tone="primary" className="w-full" onClick={() => { setOpen(false); void send({ type: 'rewind', toPhase, worktree }); }}>Rewind job</Button>
       </PopoverContent>
     </Popover>
   );
@@ -177,7 +264,8 @@ export function JobTitleLine({ job, title, links, connected, diff, worktree, wor
             {worktree && <div className="pt-2"><EditorButton worktree={worktree} editor={editor} onEditor={onEditor} /></div>}
           </PopoverContent>
         </Popover>
-        <MoreActions allowed={allowed} phases={phases} send={send} />
+        {allowed.includes('rewind') && <RewindButton phases={phases} send={send} />}
+        <MoreActions allowed={allowed} send={send} />
         <button type="button" aria-label={focus ? 'Show the job list and panel' : 'Focus on the chat'} aria-pressed={focus}
           title={focus ? 'Show the job list and the Plan, Changes and Evidence panel' : 'Fold the job list and the side panel, so the chat has the room'}
           className={`${outline} ${focus ? 'border-brand text-brand-text' : ''}`} onClick={() => onFocus(!focus)}>

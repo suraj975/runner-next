@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { mkdtempSync, existsSync } from 'node:fs';
+import { mkdtempSync, existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { FakeAdapter, type FakeScript } from '@runner-next/providers';
@@ -23,6 +23,7 @@ function harness(script: FakeScript, opts: { servers?: McpServer[]; saved?: Reco
     sessionKey: async id => { if (opts.noKey) throw new Error('session_archived'); return `key-for-${id}`; },
     sessionRequests: async () => { const r = requests; requests = []; return r; },
     answerSessionRequest: async (id, body) => { answers.push({ id, body }); },
+    sessionUpload: async (_id, uploadId) => Buffer.from(`bytes of ${uploadId}`),
   };
   const fake = new FakeAdapter(script);
   const worker = new SessionWorker({
@@ -56,6 +57,19 @@ describe('SessionWorker (plan 66)', () => {
     expect(existsSync(plain.cwd)).toBe(true);
     expect(plain).toMatchObject({ model: 'opus', chrome: true, resumeSessionId: null });
     expect(h.fake.sessions[0]!.received).toEqual(['hi']);
+  });
+
+  it('fetches the files a message carries outside the session\'s folder and gives Claude their paths', async () => {
+    const h = harness(() => [{ say: 'ok' }]);
+    const shot = { id: 'up1', name: 'login error.png', kind: 'image' as const, size: 12, mimeType: 'image/png' };
+    h.work({ id: 's1', messages: [{ seq: 2, text: 'What is wrong here?', files: [shot], at: '' }] });
+    await h.worker.poll();
+    await h.until(() => h.types().includes('endTurn'));
+    const said = h.fake.sessions[0]!.received[0]!;
+    expect(said).toMatch(/^What is wrong here\?\n\n/);
+    const path = /(\/\S*login[^\n]*\.png)/.exec(said)?.[1];
+    expect(path).toContain(join(h.dataDir, 'session-uploads', 's1'));
+    expect(readFileSync(path!, 'utf8')).toBe('bytes of up1');
   });
 
   it('gives the session the code-host tokens but not the API key', async () => {

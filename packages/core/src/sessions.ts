@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { Actor } from './events.js';
+import type { MessageAttachment } from './attachments.js';
 
 /** Where a session works (plan 66): a folder of its own, a repo's checkout on the runner, or any folder there. */
 export type SessionPlace = { kind: 'none' } | { kind: 'repo'; repoId: string } | { kind: 'folder'; path: string };
@@ -53,7 +54,7 @@ type Body =
   | { type: 'session.continued'; claudeSessionId: string; path: string; runnerId: string; title: string }
   | { type: 'history.imported'; messages: SessionHistoryMessage[]; total: number; error?: string }
   | { type: 'session.renamed'; title: string }
-  | { type: 'message.sent'; text: string }
+  | { type: 'message.sent'; text: string; files?: MessageAttachment[] }
   /**
    * `upToSeq`: the last message this turn takes; later ones wait for the next turn. `null`: Claude carried on by
    * itself, as when an agent it started reported back. `resumed`: the conversation's process was started again,
@@ -74,7 +75,7 @@ export type SessionCommand =
   | { type: 'continue'; claudeSessionId: string; path: string; runnerId: string; title: string }
   | { type: 'importHistory'; messages: SessionHistoryMessage[]; total: number; error?: string }
   | { type: 'rename'; title: string }
-  | { type: 'send'; text: string }
+  | { type: 'send'; text: string; files?: MessageAttachment[] }
   | { type: 'startTurn'; upToSeq: number | null; resumed?: boolean }
   | { type: 'record'; items: SessionActivity[] }
   | { type: 'endTurn'; reason: SessionTurnEnd; usd: number | null; providerSessionId: string | null; error?: string }
@@ -97,7 +98,7 @@ export interface SessionState {
   started: boolean;
   providerSessionId: string | null;
   /** Messages no turn has taken yet. */
-  pending: Array<{ seq: number; text: string; at: string }>;
+  pending: Array<{ seq: number; text: string; files?: MessageAttachment[]; at: string }>;
   usd: number;
   turns: number;
   /** Agents and background commands still running, in or between turns. */
@@ -172,9 +173,9 @@ export function reduceSession(events: SessionEvent[]): SessionState {
         titled = true;
         break;
       case 'message.sent':
-        s.pending.push({ seq: e.seq, text: e.text, at: e.at });
+        s.pending.push({ seq: e.seq, text: e.text, ...(e.files?.length ? { files: e.files } : {}), at: e.at });
         s.started = true;
-        if (!titled) { s.title = titleFrom(e.text); titled = true; }
+        if (!titled) { s.title = titleFrom(e.text.trim() ? e.text : e.files![0]!.name); titled = true; }
         break;
       case 'turn.started':
         s.turnRunner = e.actor.id;
@@ -260,8 +261,8 @@ export function decideSession(state: SessionState | null, c: SessionCommand, ctx
     }
     case 'send':
       if (state.archived) throw new SessionError('session_archived', 'the session is archived');
-      if (!c.text.trim()) throw new SessionError('session_empty_message', 'write a message first');
-      return ev({ type: 'message.sent', text: c.text });
+      if (!c.text.trim() && !c.files?.length) throw new SessionError('session_empty_message', 'write a message or add a file first');
+      return ev({ type: 'message.sent', text: c.text, ...(c.files?.length ? { files: c.files } : {}) });
     case 'startTurn':
       if (state.turnRunner) throw new SessionError('session_busy', 'another turn is running');
       if (c.upToSeq !== null && !state.pending.some(m => m.seq <= c.upToSeq!)) throw new SessionError('session_nothing_waiting', 'no message waits for this turn');

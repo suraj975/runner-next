@@ -29,6 +29,17 @@ describe('reduceSession', () => {
     expect(s.pending.map(m => m.text)).toEqual(['Fix DEMO-1\nwith care']);
   });
 
+  it('a message may carry files, or be files alone, named in the title when there is no text', () => {
+    const shot = { id: 'up1', name: 'login error.png', kind: 'image' as const, size: 2048, mimeType: 'image/png' };
+    const s = reduceSession(run(create, [{ type: 'send', text: '', files: [shot] }, user]));
+    expect(s.pending).toEqual([{ seq: 2, text: '', files: [shot], at }]);
+    expect(s.title).toBe('login error.png');
+    const both = reduceSession(run(create, [{ type: 'send', text: 'What is wrong here?', files: [shot] }, user]));
+    expect(both.pending[0]!.files).toEqual([shot]);
+    expect(both.title).toBe('What is wrong here?');
+    expect(() => run(create, [{ type: 'send', text: ' ', files: [] }, user])).toThrow(SessionError);
+  });
+
   it('works through a turn and ends idle with spend and the provider session', () => {
     const events = run(create, [{ type: 'send', text: 'hi' }, user]);
     const upTo = events.at(-1)!.seq;

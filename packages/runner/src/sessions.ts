@@ -1,7 +1,8 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { isAbsolute, join, relative } from 'node:path';
-import type { McpServer, SessionActivity, SessionPlace } from '@runner-next/core';
+import type { McpServer, MessageAttachment, SessionActivity, SessionPlace } from '@runner-next/core';
 import type { AgentEvent, AgentSession, ClaudeHistoryMessage, ClaudeSessionRow, McpServerSpec, ProviderAdapter } from '@runner-next/providers';
+import { fetchFiles, withFiles } from './attachments.js';
 import { offSettings } from './claude-setup.js';
 import { resolveServers } from './mcp-servers.js';
 import { checkEnv, type SecretStore } from './secrets.js';
@@ -13,7 +14,7 @@ export interface SessionWork {
   repoPath: string | null;
   model: string;
   providerSessionId: string | null;
-  messages: Array<{ seq: number; text: string; at: string }>;
+  messages: Array<{ seq: number; text: string; files?: MessageAttachment[]; at: string }>;
   stop: boolean;
   jiraUrl: string | null;
   /** What the session turned off of the person's Claude setup (board 39). */
@@ -37,6 +38,7 @@ export interface SessionClient {
   mcpServers(): Promise<McpServer[]>;
   sessionRequests(): Promise<SessionRequest[]>;
   answerSessionRequest(id: string, body: { answer: unknown } | { error: string }): Promise<void>;
+  sessionUpload(id: string, uploadId: string): Promise<Buffer>;
 }
 
 export interface SessionWorkerDeps {
@@ -184,6 +186,13 @@ export class SessionWorker {
     return this.d.client.sessionCommand(id, body);
   }
 
+  /** The waiting messages as Claude reads them, each ended by the paths of its files, kept outside the session's folder. */
+  private async said(w: SessionWork): Promise<string> {
+    const dir = join(this.d.dataDir, 'session-uploads', w.id);
+    const parts = await Promise.all(w.messages.map(async m => withFiles(m.text, await fetchFiles(id => this.d.client.sessionUpload(w.id, id), `session ${w.id}`, dir, m.files, this.d.log))));
+    return parts.join('\n\n');
+  }
+
   /** A turn for the person's waiting messages. */
   private async message(w: SessionWork): Promise<void> {
     const upToSeq = w.messages.at(-1)!.seq;
@@ -199,7 +208,7 @@ export class SessionWorker {
       const opened = await this.openTurn(held, upToSeq);
       if (!opened) return;
       if (w.model && w.model !== held.model) { await held.session.setModel(w.model); held.model = w.model; }
-      await held.session.send(w.messages.map(m => m.text).join('\n\n'));
+      await held.session.send(await this.said(w));
       await opened.ended;
       return;
     }
@@ -227,7 +236,7 @@ export class SessionWorker {
     }
     live.turn = turn;
     void this.pump(live);
-    await live.session.send(w.messages.map(m => m.text).join('\n\n'));
+    await live.session.send(await this.said(w));
     await turn.ended;
   }
 

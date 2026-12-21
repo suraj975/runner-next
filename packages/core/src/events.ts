@@ -2,7 +2,7 @@ import { z } from 'zod';
 import type { JobId, PhaseRunId } from './ids.js';
 import { StoredJobConfigSchema, PROVIDERS, type JobConfig, type ProviderName } from './schemas.js';
 import { CommentAnswerSchema, FixCommentSchema, PrCommentSchema, PrReplyResultSchema, PR_COMMENTS_MAX, type CommentAnswer, type FixComment, type PrComment, type PrReplyResult } from './comments.js';
-import { MessageAttachmentsSchema, type MessageAttachment } from './attachments.js';
+import { MessageAttachmentsSchema, MessageFromSessionSchema, type MessageAttachment, type MessageFromSession } from './attachments.js';
 import { DomainSchema } from './domains.js';
 
 export type Actor = { kind: 'user'; id: string } | { kind: 'runner'; id: string } | { kind: 'system'; id: string };
@@ -43,7 +43,7 @@ export type JobEventBody =
   | { type: 'turn.ended' }
   | { type: 'gate.decided'; gate: string; decision: 'approve' | 'reject'; subject: string; note: string }
   | { type: 'plan.revised'; artifactId: string; revision: number }
-  | { type: 'message.queued'; messageId: string; body: string; attachments?: MessageAttachment[] }
+  | { type: 'message.queued'; messageId: string; body: string; attachments?: MessageAttachment[]; fromSession?: MessageFromSession }
   | { type: 'message.delivered'; messageId: string }
   /** `domain`: the agent asks for a site its commands cannot reach (plan 44). */
   | { type: 'question.asked'; questionId: string; question: string; options: string[]; domain?: { host: string } }
@@ -149,7 +149,7 @@ export const JobEventSchema: z.ZodType<JobEvent> = z.discriminatedUnion('type', 
   e('turn.ended', {}),
   e('gate.decided', { gate: str, decision: z.enum(['approve', 'reject']), subject: str, note: str }),
   e('plan.revised', { artifactId: str, revision: z.number().int().positive() }),
-  e('message.queued', { messageId: str, body: str, attachments: MessageAttachmentsSchema.optional() }),
+  e('message.queued', { messageId: str, body: str, attachments: MessageAttachmentsSchema.optional(), fromSession: MessageFromSessionSchema.optional() }),
   e('message.delivered', { messageId: str }),
   e('question.asked', { questionId: str, question: str, options: z.array(str), domain: z.object({ host: DomainSchema }).strict().optional() }),
   e('question.answered', { questionId: str, answer: str }),

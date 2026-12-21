@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { realDesktopHost } from './desktop.js';
 import { realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -45,6 +46,7 @@ async function cli(argv: string[]): Promise<void> {
     cfg, client: new ControlPlaneClient(cfg), adapters: createAdapters(cfg), run, newId: randomUUID,
     host: async profile => createCodeHost(profile, await withSavedSecrets(process.env, secrets)), env: process.env, secrets, skills, log,
     appBrowser: () => readAppBrowser(desktopFile(process.env, homedir())),
+    desktop: realDesktopHost(process.env),
   }, ctrl.signal);
   log('runner stopped');
 }

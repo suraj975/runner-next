@@ -17,8 +17,10 @@ const ev = (id: string, body: Record<string, unknown>, actor: typeof user | type
 };
 const state = (id: string) => reduceSession(events[id]!);
 
+const uploaded: Array<{ id: string; name: string; kind: 'image'; size: number; mimeType: string }> = [];
+const uploadSessionFile = vi.fn(async (_id: string, file: File) => { const u = { id: `up${uploaded.length + 1}`, name: file.name, kind: 'image' as const, size: file.size, mimeType: file.type }; uploaded.push(u); return u; });
 const sessionCommand = vi.fn(async (id: string, c: { type: string; [k: string]: unknown }) => {
-  if (c.type === 'send') ev(id, { type: 'message.sent', text: c.text });
+  if (c.type === 'send') ev(id, { type: 'message.sent', text: c.text, ...(c.files ? { files: (c.files as string[]).map(f => uploaded.find(u => u.id === f)) } : {}) });
   if (c.type === 'configure') ev(id, { ...c, type: 'session.configured' });
   if (c.type === 'stop') ev(id, { type: 'stop.requested' });
   if (c.type === 'archive') ev(id, { type: 'session.archived' });
@@ -40,6 +42,8 @@ const claudeRows = [
 const deleteSession = vi.fn(async (id: string) => { delete events[id]; return { deleted: id }; });
 vi.mock('../lib/api', () => ({
   sessionFileUrl: (...a: unknown[]) => sessionFileUrl(...(a as [])),
+  uploadSessionFile: (id: string, f: File) => uploadSessionFile(id, f),
+  ownUploadObjectUrl: vi.fn(async () => 'blob:shot'),
   api: {
     sessions: vi.fn(async () => Object.keys(events).map(state).filter(s => !s.archived)),
     session: vi.fn(async (id: string) => ({ session: state(id), events: structuredClone(events[id]!), jobs: jobs[id] ?? [], links: { jira: 'https://demo.atlassian.net', projects: ['DEMO'], code: null, rules: [], jobProjects: [] } })),
@@ -84,6 +88,19 @@ describe('SessionsPage (plan 66)', () => {
     expect(within(line).getByRole('button', { name: /Where: No folder/ })).toBeTruthy();
     expect(within(line).getByRole('button', { name: /Agent: Claude · Opus 5.5/ })).toBeTruthy();
     expect(within(line).getByRole('button', { name: /Access: Full access/ })).toBeTruthy();
+  });
+
+  it('a pasted screenshot goes with the message, alone or with text, and shows under it', async () => {
+    render(<SessionsPage id="s1" />);
+    const box = await screen.findByRole('textbox', { name: 'Message' });
+    fireEvent.paste(box, { clipboardData: { files: [new File([new Uint8Array(4)], 'login error.png', { type: 'image/png' })], getData: () => '' } });
+    expect(await screen.findByText('login error.png')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(sessionCommand).toHaveBeenCalledWith('s1', { type: 'send', text: '', files: ['up1'] }));
+    expect(uploadSessionFile).toHaveBeenCalledWith('s1', expect.any(File));
+    const chat = screen.getByRole('region', { name: 'Chat' });
+    await waitFor(() => expect(within(chat).getByRole('img', { name: 'login error.png' })).toBeTruthy());
+    expect(screen.getByRole('button', { name: 'Attach files' })).toBeTruthy();
   });
 
   it('sends a message with Enter and fixes where it works', async () => {

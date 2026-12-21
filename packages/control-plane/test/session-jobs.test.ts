@@ -39,7 +39,7 @@ describe('sessions make jobs (plan 66, board 38)', () => {
     s = testServer();
     const { token } = await sessionWithKey();
     const { tools } = await (await connect(token)).listTools();
-    expect(tools.map(t => t.name).sort()).toEqual(['job_activity', 'job_add_ticket', 'job_cancel', 'job_create', 'job_get', 'job_list', 'job_pause', 'job_resume', 'job_wait', 'repo_list']);
+    expect(tools.map(t => t.name).sort()).toEqual(['job_activity', 'job_add_ticket', 'job_cancel', 'job_create', 'job_get', 'job_list', 'job_message', 'job_pause', 'job_resume', 'job_wait', 'repo_list']);
   });
 
   it('makes a job as the session\'s owner, and remembers the session that made it', async () => {
@@ -79,5 +79,49 @@ describe('sessions make jobs (plan 66, board 38)', () => {
     await api('POST', `/sessions/${id}/commands`, { type: 'archive' });
     await expect(connect(second)).rejects.toThrow();
     expect((await api('POST', `/runner/sessions/${id}/key`, undefined, s.runner)).json().code).toBe('session_archived');
+  });
+});
+
+describe('a session adds to a job (board 43)', () => {
+  const png = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360000002000154a24f5d0000000049454e44ae426082', 'hex').toString('base64');
+
+  async function jobAndSession() {
+    const { id, token } = await sessionWithKey();
+    const c = await connect(token);
+    const job = (await call(c, 'job_create', { ticketKey: 'DEMO-2', repoId: 'repo-1', ticketText: 'A report', alsoCovers: [] })).json.job.id as string;
+    return { id, c, job };
+  }
+
+  it('sends a note with a file the session was given, copied to the job and marked as from the session', async () => {
+    s = testServer();
+    const { id, c, job } = await jobAndSession();
+    const up = (await api('POST', `/sessions/${id}/uploads`, { name: 'mock.png', type: 'image/png', dataBase64: png })).json().upload;
+    expect((await api('POST', `/sessions/${id}/commands`, { type: 'send', text: 'look', files: [up.id] })).statusCode).toBe(200);
+
+    const sent = await call(c, 'job_message', { jobId: job, body: 'Add a Branch column, like the picture', files: ['mock.png'] });
+    expect(sent.isError).toBe(false);
+    const queued = s.store.eventsAfter(job as never, 0, 100).map(e => e.event).find(e => e.type === 'message.queued') as Record<string, unknown>;
+    expect(queued).toMatchObject({ body: 'Add a Branch column, like the picture', fromSession: { id, title: expect.any(String) }, actor: { kind: 'user', id: 'alice' } });
+    const [file] = queued.attachments as Array<{ id: string; name: string; kind: string }>;
+    expect(file).toMatchObject({ name: 'mock.png', kind: 'image' });
+    expect(file!.id).not.toBe(up.id);
+    expect((await api('GET', `/jobs/${job}/uploads/${file!.id}`)).statusCode).toBe(200);
+  });
+
+  it('refuses a file name the session was never given, and is in the session\'s tools', async () => {
+    s = testServer();
+    const { c, job } = await jobAndSession();
+    const r = await call(c, 'job_message', { jobId: job, body: 'x', files: ['nope.png'] });
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain('session_file_not_found');
+    expect((await c.listTools()).tools.map(t => t.name)).toContain('job_message');
+  });
+
+  it('a command over HTTP cannot claim to come from a session', async () => {
+    s = testServer();
+    const { job } = await jobAndSession();
+    await api('POST', `/jobs/${job}/commands`, { type: 'message', body: 'hi', fromSession: { id: 'x', title: 'fake' } });
+    const queued = s.store.eventsAfter(job as never, 0, 100).map(e => e.event).filter(e => e.type === 'message.queued') as Array<Record<string, unknown>>;
+    expect(queued.every(e => e.fromSession === undefined)).toBe(true);
   });
 });

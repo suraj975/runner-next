@@ -92,6 +92,9 @@ in step with the codes in the control plane and core, so a new code needs a line
 | `connector_not_available` | That service takes only a browser sign-in, which Runner Next cannot do yet, or "from Settings" was asked of a service Settings holds no sign-in for. |
 | `settings_sign_in_missing` | The connector was to use the sign-in from Settings, but Settings does not have it for this runner. Save it in Settings, or type the token in the dialog. |
 | `connector_request_not_found` | The test, scan or import is more than ten minutes old, or the control plane restarted. Start it again. |
+| `desktop_not_on_runner` | That runner cannot open the desktop app: it runs on Linux, or the app is not built in its checkout (`npm install`, then `npm run build`). |
+| `desktop_request_not_found` | The request to open the desktop app is more than ten minutes old, or the control plane restarted. Click the button again. |
+| `session_file_not_found` | No file of that name was sent in this session. Send the file in the session first, then ask again. |
 | `session_request_not_found` | The list of Claude sessions was asked for more than ten minutes ago, or the control plane restarted. Open the list again. A list the runner could not read says `session_request_failed`, with the runner's reason. |
 | `connector_answer_mismatch` | The runner answered another kind of request than was asked. Update the runner to the control plane's version. |
 | `jira_in_config` | The Jira site is in the control plane config file; change it there. |

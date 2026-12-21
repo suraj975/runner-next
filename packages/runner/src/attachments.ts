@@ -79,14 +79,20 @@ export function attachmentsDir(jobDir: string): string {
 export async function fetchMessageFiles(
   client: Pick<ControlPlaneClient, 'upload'>, jobId: JobId, jobDir: string, files: MessageAttachment[] | undefined, log: (line: string) => void,
 ): Promise<string | null> {
+  return fetchFiles(id => client.upload(jobId, id), `job ${jobId}`, join(attachmentsDir(jobDir), 'messages'), files, log);
+}
+
+/** Downloads a message's files into `dir` with `get`, and returns the text that ends the message; null when there are none. */
+export async function fetchFiles(
+  get: (uploadId: string) => Promise<Buffer>, owner: string, dir: string, files: MessageAttachment[] | undefined, log: (line: string) => void,
+): Promise<string | null> {
   if (!files?.length) return null;
-  const dir = join(attachmentsDir(jobDir), 'messages');
   mkdirSync(dir, { recursive: true });
   const listed: Array<{ attachment: MessageAttachment; path?: string; textPath?: string | null; error?: string }> = [];
   for (const f of files) {
     const path = join(dir, `${attachmentFileName(f.id)}-${attachmentFileName(f.name)}`);
     try {
-      if (!existsSync(path)) writeFileSync(path, await client.upload(jobId, f.id));
+      if (!existsSync(path)) writeFileSync(path, await get(f.id));
       if (f.kind !== 'document') {
         listed.push({ attachment: f, path });
         continue;
@@ -95,7 +101,7 @@ export async function fetchMessageFiles(
       listed.push({ attachment: f, path, textPath });
     } catch (e) {
       const reason = e instanceof Error ? e.message : String(e);
-      log(`job ${jobId}: the operator's file ${f.name} (${f.id}) could not be downloaded: ${reason}`);
+      log(`${owner}: the operator's file ${f.name} (${f.id}) could not be downloaded: ${reason}`);
       listed.push({ attachment: f, error: reason });
     }
   }
