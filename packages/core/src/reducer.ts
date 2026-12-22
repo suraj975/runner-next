@@ -4,7 +4,7 @@ import { StoredJobConfigSchema, type JobState } from './schemas.js';
 import { getPhase, nextStep, phaseIndex, previousAgentPhase, templateFor, type Template } from './templates.js';
 
 /** Bump when the shape or meaning of JobState changes; stored projections are then rebuilt from the events. */
-export const REDUCER_VERSION = 17;
+export const REDUCER_VERSION = 18;
 
 /**
  * Failures another attempt cannot change: the job stops for the operator on the first one, whatever attempts are left.
@@ -59,7 +59,7 @@ export function reduce(state: JobState | null, event: JobEvent): JobState {
       spentUsd: 0, currentPhaseRunId: null,
       attempts: {}, lastFailureFingerprint: {},
       planRevision: 0, approvedPlanRevision: null, planReadiness: null,
-      pendingQuestionId: null, pausedFrom: null, worktreeResetPending: false, fixRequest: null, fixComments: null, planUpdate: null, checkRequest: null, replying: false, chatLooks: 0, uiCheckFailed: 0, uiCheckSkippedBy: null, uiCheckAutoStart: null, uiCheckBlocked: null, uiCheckSubmitted: null, browserFixRounds: 0, followUps: [], followUpOpen: false, prCheckPending: false, prClosed: null, prGate, prState: null, prComments: [], prCommentsReadAt: null, prCommentsReadPending: false, prCommentRounds: [], trustedInputsChanged: [], terminal: null, browserQuestions: [], previews: {},
+      pendingQuestionId: null, pausedFrom: null, worktreeResetPending: false, fixRequest: null, fixComments: null, planUpdate: null, checkRequest: null, replying: false, chatLooks: 0, uiCheckFailed: 0, uiCheckSkippedBy: null, uiCheckAutoStart: null, uiCheckBlocked: null, uiCheckSubmitted: null, uiCheckCommit: null, browserFixRounds: 0, followUps: [], followUpOpen: false, prCheckPending: false, prClosed: null, prGate, prState: null, prComments: [], prCommentsReadAt: null, prCommentsReadPending: false, prCommentRounds: [], trustedInputsChanged: [], terminal: null, browserQuestions: [], previews: {},
       eventSeq: 1,
     };
   }
@@ -338,7 +338,7 @@ export function reduce(state: JobState | null, event: JobEvent): JobState {
     case 'browser_question.asked':
       s.browserQuestions = [...s.browserQuestions, {
         questionId: event.questionId, phaseRunId: event.phaseRunId, url: event.url, question: event.question,
-        status: 'asked', answer: null, reason: null, detail: null, screenshots: [], artifactId: null,
+        status: 'asked', answer: null, reason: null, detail: null, screenshots: [], artifactId: null, settled: [], inEvidence: false,
       }];
       if (event.phaseRunId === null) s.chatLooks += 1;
       break;
@@ -348,7 +348,7 @@ export function reduce(state: JobState | null, event: JobEvent): JobState {
     case 'browser_question.files':
       s.browserQuestions = s.browserQuestions.map(q => q.questionId !== event.questionId ? q
         : event.type === 'browser_question.started' ? { ...q, status: 'started' }
-        : event.type === 'browser_question.answered' ? { ...q, status: 'answered', answer: event.answer, screenshots: event.screenshots }
+        : event.type === 'browser_question.answered' ? { ...q, status: 'answered', answer: event.answer, screenshots: event.screenshots, settled: event.settled ?? [] }
         : event.type === 'browser_question.blocked' ? { ...q, status: 'blocked', reason: event.reason, detail: event.detail }
         : { ...q, artifactId: event.artifactId });
       if (event.type === 'browser_question.blocked' && s.terminal?.purpose === 'browser_question') s.terminal = null;
@@ -365,6 +365,8 @@ export function reduce(state: JobState | null, event: JobEvent): JobState {
       break;
     case 'ui_check.recorded':
       s.uiCheckSubmitted = null;
+      s.uiCheckCommit = event.commit;
+      if (event.fromLook) s.browserQuestions = s.browserQuestions.map(q => q.questionId === event.fromLook ? { ...q, inEvidence: true } : q);
       if (awaitsOperatorCheck(s) && event.commit === s.headCommit) {
         s.uiCheckFailed = event.failed;
         s.reason = null;

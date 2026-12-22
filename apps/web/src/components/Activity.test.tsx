@@ -385,6 +385,13 @@ describe('Send to fix under the reply that offers it (plan 46)', () => {
     await waitFor(() => expect(o.fix).toHaveBeenCalledWith(change));
   });
 
+  it('after the push, the chip says Send changes to Fix, like the button that starts a new round', async () => {
+    const o = offer({ fixLabel: 'Send changes to Fix' });
+    render(<ActivityStream items={items} messages={operatorMessages(asked)} fixOffer={o} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Send changes to Fix' }));
+    await waitFor(() => expect(o.fix).toHaveBeenCalledWith(change));
+  });
+
   it('Edit turns the line into a box right there; Edit is disabled while editing, Cancel puts the line back, an empty box cannot be sent', async () => {
     const o = offer();
     render(<ActivityStream items={items} messages={operatorMessages(asked)} fixOffer={o} />);
@@ -502,7 +509,7 @@ describe('a look in Chrome in the chat (plan 52)', () => {
   ];
   const question = (over: Record<string, unknown>) => ({
     questionId: 'q1', phaseRunId: 'p1', url, question: 'Same icon for Settings and System Config?', status: 'asked' as const,
-    answer: null, reason: null, detail: null, screenshots: [], artifactId: null, ...over,
+    answer: null, reason: null, detail: null, screenshots: [], artifactId: null, settled: [], inEvidence: false, ...over,
   });
 
   it('shows the page and the question, then the answer and its screenshots', async () => {
@@ -540,5 +547,48 @@ describe('a look in Chrome in the chat (plan 52)', () => {
     const card = screen.getByRole('region', { name: 'Look in Chrome' });
     expect(card.textContent).toContain('This look was not made; the agent\'s reply says why.');
     expect(card.textContent).not.toContain('Waiting for Chrome');
+  });
+});
+
+describe('a look in Chrome added to the browser evidence (plan 68)', () => {
+  const url = 'https://uat-admin.example.com/roles';
+  const chat: ActivityItem[] = [
+    { seq: 1, phaseRunId: null, kind: 'tool_use', payload: { id: 't1', name: 'mcp__runner__ask_browser', input: { url, question: 'Which permissions?' } }, at: '2026-12-22T08:05:00Z' },
+  ];
+  const settled = [
+    { criterion: '[DEMO-2] Admins see the Requests page.', status: 'passed' as const, observed: 'The page opened.', screenshots: ['/tmp/s/a.png'] },
+    { criterion: '[DEMO-2] Admins can approve.', status: 'failed' as const, observed: 'Approve is not listed.', screenshots: [] },
+  ];
+  const look = (over: Record<string, unknown> = {}) => ({
+    questionId: 'q1', phaseRunId: null, url, question: 'Which permissions?', status: 'answered' as const,
+    answer: 'View is ticked; Approve is not listed.', reason: null, detail: null, screenshots: [], artifactId: null, settled, inEvidence: false, ...over,
+  });
+  const card = () => screen.getByRole('region', { name: 'Look in Chrome' });
+
+  it('lists the criteria the look settled, and Add to evidence sends it', async () => {
+    const add = vi.fn(async () => {});
+    render(<ActivityStream items={chat} questions={[look()]} lookEvidence={{ headCommit: 'abc1234def', checkCommit: 'abc1234def', add }} />);
+    expect(card().textContent).toContain('This look settled 2 of the job\'s criteria');
+    expect(card().textContent).toContain('passed[DEMO-2] Admins see the Requests page.');
+    expect(card().textContent).toContain('Approve is not listed.');
+    expect(card().textContent).toContain('Code unchanged since the browser check (abc1234)');
+    fireEvent.click(within(card()).getByRole('button', { name: 'Add to evidence' }));
+    await waitFor(() => expect(add).toHaveBeenCalledWith('q1'));
+  });
+
+  it('has no list and no button for a look that settled nothing', () => {
+    render(<ActivityStream items={chat} questions={[look({ settled: [] })]} lookEvidence={{ headCommit: 'abc', checkCommit: 'abc', add: vi.fn() }} />);
+    expect(card().textContent).not.toContain('settled');
+    expect(within(card()).queryByRole('button')).toBeNull();
+  });
+
+  it('greys the button when the code changed after the check, and says when the look is in the evidence', () => {
+    render(<ActivityStream items={chat} questions={[look()]} lookEvidence={{ headCommit: 'def', checkCommit: 'abc', add: vi.fn() }} />);
+    expect((within(card()).getByRole('button', { name: 'Add to evidence' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(card().textContent).toContain('The code changed after the browser check. Rewind to the browser check, or send it to Fix.');
+    cleanup();
+    render(<ActivityStream items={chat} questions={[look({ inEvidence: true })]} lookEvidence={{ headCommit: 'abc', checkCommit: 'abc', add: vi.fn() }} />);
+    expect(within(card()).queryByRole('button')).toBeNull();
+    expect(card().textContent).toContain('In the browser evidence');
   });
 });

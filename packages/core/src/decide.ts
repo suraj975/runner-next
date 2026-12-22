@@ -13,7 +13,7 @@ export type ErrorCode =
   | 'stale_subject' | 'wrong_gate' | 'unknown_phase' | 'unknown_question' | 'agent_replying'
   | 'invalid_config' | 'stale_lease' | 'stale_phase_run' | 'not_startable' | 'invalid_event'
   | 'terminal_busy' | 'terminal_attached' | 'browser_questions_used_up' | 'pr_closed' | 'pr_gate_reject' | 'message_required' | 'comment_unanswered'
-  | 'pr_comment_not_found' | 'pr_comment_resolved';
+  | 'pr_comment_not_found' | 'pr_comment_resolved' | 'look_settled_nothing' | 'look_in_evidence' | 'browser_check_stale';
 
 export class CommandError extends Error {
   constructor(public code: ErrorCode, message: string) {
@@ -190,7 +190,11 @@ export function decide(state: JobState | null, command: OperatorCommand, ctx: De
       // A UI check is evidence about the verified commit, so it is taken only while no phase can change it.
       requireStatus(state, PREVIEWABLE, 'recordUiCheck');
       if (!state.headCommit) throw new CommandError('not_allowed_in_status', 'there is no verified commit to check');
-      const recorded = ev({ type: 'ui_check.recorded', artifactId: command.artifactId, commit: state.headCommit, passed: command.passed, failed: command.failed, notChecked: command.notChecked });
+      if (command.fromLook) lookForEvidence(state, command.fromLook);
+      const recorded = ev({
+        type: 'ui_check.recorded', artifactId: command.artifactId, commit: state.headCommit, passed: command.passed, failed: command.failed, notChecked: command.notChecked,
+        ...(command.fromLook ? { fromLook: command.fromLook } : {}),
+      });
       // A check made from a later stage: its own session lets go of the job, and anyone else's stays.
       if (!awaitsOperatorCheck(state)) return [recorded, ...(state.terminal?.purpose === 'ui_check' ? [ev({ type: 'terminal.detached', reason: 'exited' })] : [])];
       // The check the job waited for: the phase is complete, so the session that made it lets go of the job.
@@ -218,7 +222,11 @@ export function decide(state: JobState | null, command: OperatorCommand, ctx: De
         throw new CommandError('not_allowed_in_status', `question ${command.questionId} is not open in an attached Chrome session`);
       }
       const done = command.type === 'answerBrowserQuestion'
-        ? ev({ type: 'browser_question.answered', questionId: q.questionId, answer: command.answer, screenshots: command.screenshots })
+        ? ev({
+          type: 'browser_question.answered', questionId: q.questionId, answer: command.answer,
+          screenshots: [...new Set([...command.screenshots, ...(command.settled ?? []).flatMap(c => c.screenshots)])].slice(0, 10),
+          ...(command.settled?.length ? { settled: command.settled } : {}),
+        })
         : ev({ type: 'browser_question.blocked', questionId: q.questionId, reason: command.reason, detail: command.detail });
       return [done, ev({ type: 'terminal.detached', reason: 'exited' })];
     }
@@ -226,6 +234,15 @@ export function decide(state: JobState | null, command: OperatorCommand, ctx: De
       if (!state.previews[command.app]) throw new CommandError('not_allowed_in_status', `no ${command.app} preview is running`);
       return [ev({ type: 'preview.stopped', app: command.app, reason: 'operator', detail: '' })];
   }
+}
+
+/** A look in Chrome goes into the browser check only once, with what it settled, onto a check of the commit it looked at. */
+export function lookForEvidence(state: JobState, questionId: string): void {
+  const q = state.browserQuestions.find(x => x.questionId === questionId);
+  if (!q) throw new CommandError('unknown_question', `no look in Chrome ${questionId} on this job`);
+  if (q.status !== 'answered' || q.settled.length === 0) throw new CommandError('look_settled_nothing', 'the look settled none of the browser check\'s criteria');
+  if (q.inEvidence) throw new CommandError('look_in_evidence', 'the look is already in the browser evidence');
+  if (state.uiCheckCommit !== state.headCommit) throw new CommandError('browser_check_stale', 'there is no browser check of the current commit; the code changed after it, so rewind to the browser check or send it to Fix');
 }
 
 /** More changes after the push, on the same branch and pull request, while the job waits at the PR approval and that pull request is open. */

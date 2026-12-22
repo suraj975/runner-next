@@ -99,6 +99,26 @@ describe('JobPage', () => {
     expect(await screen.findByRole('checkbox', { name: 'Send Sam\'s comment to Fix' })).toBeTruthy();
   });
 
+  it('at the PR approval, the chat\'s offer is Send changes to Fix and starts a new round with its line', async () => {
+    job = then(atUiCheck(), ev({ type: 'phase.succeeded', phaseId: 'ui_check' }, 'pr4'), ...run('review', 5),
+      { ...ev({ type: 'gate.decided', gate: 'push_gate', decision: 'approve', subject: 'commit@abc', note: '' }), actor: { kind: 'user', id: 'alex' } } as JobEvent,
+      ...run('push', 6, { prUrl: 'https://github.com/acme/admin/pull/7' }));
+    expect(allowedActions(job)).toContain('continueJob');
+    const change = 'Use the small green tick beside the title.';
+    answers.activity = async () => [
+      { seq: 1, phaseRunId: null, kind: 'text', payload: { text: 'Agreed.' }, at },
+      { seq: 2, phaseRunId: null, kind: 'fix_offer', payload: { change, kind: 'fix' }, at },
+    ];
+    try {
+      render(<JobPage id="job-3811" />);
+      const chip = (await screen.findByText(`Sends: “${change}”`)).parentElement!;
+      fireEvent.click(within(chip).getByRole('button', { name: 'Send changes to Fix' }));
+      await waitFor(() => expect(commands).toEqual([['job-3811', { type: 'continueJob', body: change }]]));
+    } finally {
+      delete answers.activity;
+    }
+  });
+
   it('a browser check stopped by another job\'s app: Stop it and retry stops the app there, then retries here', async () => {
     job = then(atUiCheck(), ev({
       type: 'phase.failed', phaseId: 'ui_check', reason: 'preview_port_in_use', holder: { jobId: 'job-4031', app: 'admin' },

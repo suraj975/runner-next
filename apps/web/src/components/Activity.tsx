@@ -4,7 +4,7 @@ import type { FixComment, MessageAttachment } from '@runner-next/core';
 import { api, fileObjectUrl, uploadObjectUrl, type ActivityItem, type StoredEvent } from '../lib/api';
 import { ImageThumb } from './ImageThumb';
 import { BrowserCheckCard, type LoadArtifact, type LoadFile } from './BrowserCheckCard';
-import { BrowserQuestionCard } from './BrowserQuestionCard';
+import { BrowserQuestionCard, type LookEvidence } from './BrowserQuestionCard';
 import type { BrowserQuestion } from '@runner-next/core';
 import { formatSize } from './Attachments';
 import { buildTranscript, category, describeCall, stepLabel, summarize, type Block, type BrowserCheckRef, type Category, type Stop, type ToolCall, type ToolGroup } from '../lib/transcript';
@@ -207,6 +207,8 @@ export function MessageFiles({ jobId, files, load }: { jobId: string; files: Mes
 export interface FixOffer {
   fix: ((change: string) => Promise<void>) | null;
   plan: ((change: string, then: 'approve' | 'fix') => Promise<void>) | null;
+  /** After the push, a fix is a new round on the same pull request: Send changes to Fix. */
+  fixLabel?: string;
 }
 
 const chip = 'inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-[13px] font-semibold text-ink-900 disabled:opacity-50';
@@ -248,7 +250,7 @@ function FixOfferChip({ change, kind, offer }: { change: string; kind: 'fix' | '
           </button>
         </>) : (
           <button type="button" disabled={off} onClick={() => void run(() => fix!(text))} className={`${chip} border-amber-300 bg-amber-50 hover:bg-amber-100`}>
-            <Icon d={FIX_ICON} className="size-3.5 text-amber-700" />{busy ? 'Sending…' : 'Send to fix'}
+            <Icon d={FIX_ICON} className="size-3.5 text-amber-700" />{busy ? 'Sending…' : offer.fixLabel ?? 'Send to fix'}
           </button>
         )}
         <button type="button" disabled={draft !== null} onClick={() => setDraft(change)} className="h-8 rounded-full px-2.5 text-[13px] text-ink-600 hover:bg-ink-100 disabled:cursor-not-allowed disabled:opacity-45">
@@ -261,11 +263,11 @@ function FixOfferChip({ change, kind, offer }: { change: string; kind: 'fix' | '
   );
 }
 
-function BlockView({ block, offer, questions, loadUpload, loadArtifact, loadFile }: { block: Block; offer: FixOffer | null; questions: BrowserQuestion[]; loadUpload: LoadUpload; loadArtifact: LoadArtifact; loadFile: LoadFile }) {
+function BlockView({ block, offer, questions, lookEvidence, loadUpload, loadArtifact, loadFile }: { block: Block; offer: FixOffer | null; questions: BrowserQuestion[]; lookEvidence: LookEvidence | undefined; loadUpload: LoadUpload; loadArtifact: LoadArtifact; loadFile: LoadFile }) {
   switch (block.kind) {
     case 'browser_question': {
       const found = questions.filter(q => q.phaseRunId === block.phaseRunId && q.url === block.url && q.question === block.question)[block.nth] ?? null;
-      return <BrowserQuestionCard url={block.url} question={block.question} found={found} over={block.over} loadArtifact={loadArtifact} loadFile={loadFile} />;
+      return <BrowserQuestionCard url={block.url} question={block.question} found={found} over={block.over} evidence={lookEvidence} loadArtifact={loadArtifact} loadFile={loadFile} />;
     }
     case 'fix_offer':
       return offer ? <FixOfferChip change={block.change} kind={block.offer} offer={offer} /> : null;
@@ -343,13 +345,15 @@ function BlockView({ block, offer, questions, loadUpload, loadArtifact, loadFile
  * The live transcript, read like the Claude Code and Codex apps: the agent's prose, the operator's messages as cards, and
  * each run of tool calls folded into one quiet line. It scrolls on its own and follows new output unless the reader scrolled up.
  */
-export function ActivityStream({ items, messages = [], checks = NO_CHECKS, questions = NO_QUESTIONS, phaseLabel, stoppedBy, work = null, fixOffer = null, className = 'max-h-[32rem]', loadUpload = uploadObjectUrl,
+export function ActivityStream({ items, messages = [], checks = NO_CHECKS, questions = NO_QUESTIONS, lookEvidence, phaseLabel, stoppedBy, work = null, fixOffer = null, className = 'max-h-[32rem]', loadUpload = uploadObjectUrl,
   loadArtifact = loadArtifactContent, loadFile = fileObjectUrl }: {
   items: ActivityItem[]; messages?: OperatorMessage[]; phaseLabel?: (phaseRunId: string) => string;
   /** Browser checks, each shown as a card where it happened (see browserChecks). */
   checks?: BrowserCheckRef[];
   /** The job's questions to the operator's Chrome, matched to the agent's `ask_browser` calls (plan 52). */
   questions?: BrowserQuestion[];
+  /** Adds a look's settled criteria to the browser evidence (plan 68); absent where looks cannot be added. */
+  lookEvidence?: LookEvidence;
   /** Fetches an operator's file with the token, as an object URL. */
   loadUpload?: LoadUpload;
   /** Fetch a browser check's content and its screenshots, with the token. */
@@ -402,7 +406,7 @@ export function ActivityStream({ items, messages = [], checks = NO_CHECKS, quest
       <div className="mx-auto max-w-[800px]">
         {blocks.length === 0
           ? <p className="py-10 text-center text-sm text-ink-500">No agent activity yet.</p>
-          : <div className="space-y-3.5 py-3">{blocks.map(b => <BlockView key={b.key} block={b} offer={b.key === live ? fixOffer : null} questions={questions} loadUpload={loadUpload} loadArtifact={loadArtifact} loadFile={loadFile} />)}</div>}
+          : <div className="space-y-3.5 py-3">{blocks.map(b => <BlockView key={b.key} block={b} offer={b.key === live ? fixOffer : null} questions={questions} lookEvidence={lookEvidence} loadUpload={loadUpload} loadArtifact={loadArtifact} loadFile={loadFile} />)}</div>}
         {work && <WorkLine work={work} />}
       </div>
     </div>

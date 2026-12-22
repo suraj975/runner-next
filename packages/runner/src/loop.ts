@@ -224,6 +224,67 @@ export async function driveJob(deps: RunnerDeps, claim: Claim, signal?: AbortSig
     return new Map([...deps.skills, ...library.map(s => [s.name, s] as const), ...repo]);
   };
 
+  const previewReport = (events: Array<Record<string, unknown> & { type: string }>) =>
+    report(null, events).catch(e => log(`job ${jobId}: preview report: ${e instanceof Error ? e.message : String(e)}`));
+  /** Each app is reconciled by itself: started when the job lists it as starting, stopped when the job no longer lists it. */
+  const reconcilePreviews = async (job: JobState, inbox: Inbox): Promise<void> => {
+    const environment = inbox.preview ?? resolveEnvironment(profile, job.config.environment);
+    for (const app of state.previews.apps(jobId)) {
+      const listed = job.previews[app];
+      if (!listed || listed.status === 'failed') await state.previews.stop(jobId, app);
+    }
+    for (const [app, listed] of Object.entries(job.previews)) {
+      if (listed.status !== 'starting') continue;
+      const setting = environment?.apps.find(a => a.name === app);
+      if (!setting) {
+        // The job switched to an environment without this app, or the profile dropped it.
+        await state.previews.stop(jobId, app);
+        await previewReport([{ type: 'preview.failed', app, reason: 'app_unknown', detail: `${environment ? `environment ${environment.name}` : 'the repo profile'} has no app ${app}` }]);
+        continue;
+      }
+      const runningNow = state.previews.current(jobId, app);
+      // The job switched environment: the app still running the old one is stopped here and started again below.
+      if (runningNow) {
+        const same = runningNow.command === setting.command && runningNow.port === setting.port && runningNow.path === setting.path;
+        if (!same) await state.previews.stop(jobId, app);
+        else if (runningNow.ready) await previewReport([{ type: 'preview.ready', app, url: `http://localhost:${runningNow.port}${runningNow.path}` }]);
+      }
+      if (!state.previews.running(jobId, app) && existsSync(join(worktree, '.git'))) {
+        void state.previews.start(jobId, worktree, setting, deps.env, {
+          ready: url => { void previewReport([{ type: 'preview.ready', app, url }]); },
+          failed: (reason, detail, holder) => { void previewReport([{ type: 'preview.failed', app, reason, detail, ...(holder ? { holder } : {}) }]); },
+          exited: detail => { void previewReport([{ type: 'preview.stopped', app, reason: 'exited', detail }]); },
+        });
+      }
+    }
+  };
+
+  /**
+   * While the chat agent replies, apps asked for meanwhile start and stop as between turns (plan 69): otherwise one asked
+   * for mid-reply waits for the reply, and the agent finds nothing at its address.
+   */
+  const previewsDuring = async <T>(turn: Promise<T>): Promise<T> => {
+    let over = false;
+    const watch = (async () => {
+      while (!over) {
+        await sleep(cfg.pollSeconds * 1000, signal);
+        if (over || signal?.aborted) return;
+        try {
+          const inbox = await client.inbox(jobId, generation);
+          if (!over) await reconcilePreviews(inbox.job, inbox);
+        } catch (e) {
+          if (!(e instanceof StaleLeaseError)) log(`job ${jobId}: previews during the reply: ${e instanceof Error ? e.message : String(e)}`);
+        }
+      }
+    })();
+    try {
+      return await turn;
+    } finally {
+      over = true;
+      await watch;
+    }
+  };
+
   let lock: { release(): Promise<void> };
   try {
     lock = await acquireLock(jobDir);
@@ -292,38 +353,7 @@ export async function driveJob(deps: RunnerDeps, claim: Claim, signal?: AbortSig
         }
       }
 
-      // Each app is reconciled by itself: started when the job lists it as starting, stopped when the job no longer lists it.
-      const environment = inbox.preview ?? resolveEnvironment(profile, job.config.environment);
-      const previewReport = (events: Array<Record<string, unknown> & { type: string }>) =>
-        report(null, events).catch(e => log(`job ${jobId}: preview report: ${e instanceof Error ? e.message : String(e)}`));
-      for (const app of state.previews.apps(jobId)) {
-        const listed = job.previews[app];
-        if (!listed || listed.status === 'failed') await state.previews.stop(jobId, app);
-      }
-      for (const [app, listed] of Object.entries(job.previews)) {
-        if (listed.status !== 'starting') continue;
-        const setting = environment?.apps.find(a => a.name === app);
-        if (!setting) {
-          // The job switched to an environment without this app, or the profile dropped it.
-          await state.previews.stop(jobId, app);
-          await previewReport([{ type: 'preview.failed', app, reason: 'app_unknown', detail: `${environment ? `environment ${environment.name}` : 'the repo profile'} has no app ${app}` }]);
-          continue;
-        }
-        const runningNow = state.previews.current(jobId, app);
-        // The job switched environment: the app still running the old one is stopped here and started again below.
-        if (runningNow) {
-          const same = runningNow.command === setting.command && runningNow.port === setting.port && runningNow.path === setting.path;
-          if (!same) await state.previews.stop(jobId, app);
-          else if (runningNow.ready) await previewReport([{ type: 'preview.ready', app, url: `http://localhost:${runningNow.port}${runningNow.path}` }]);
-        }
-        if (!state.previews.running(jobId, app) && existsSync(join(worktree, '.git'))) {
-          void state.previews.start(jobId, worktree, setting, deps.env, {
-            ready: url => { void previewReport([{ type: 'preview.ready', app, url }]); },
-            failed: (reason, detail, holder) => { void previewReport([{ type: 'preview.failed', app, reason, detail, ...(holder ? { holder } : {}) }]); },
-            exited: detail => { void previewReport([{ type: 'preview.stopped', app, reason: 'exited', detail }]); },
-          });
-        }
-      }
+      await reconcilePreviews(job, inbox);
 
       if ((job.status === 'done' || job.status === 'cancelled') && inbox.messages.length > 0) {
         // A question after the job ended is answered from its record; the working copy is going or gone, and nothing moves.
@@ -547,8 +577,8 @@ export async function driveJob(deps: RunnerDeps, claim: Claim, signal?: AbortSig
         const owner = state.sessions.get(jobId)?.provider ?? inbox.builderProvider ?? agentFor(job, getPhase(templateFor(job), 'analysis')).provider;
         const adapter = deps.adapters[owner] ?? null;
         if (adapter) {
-          await runDiscussionTurn(await phaseDeps(adapter, await skillsForJob({ runner: deps.skills, client, job, worktree, profile, template: inbox.skillTemplate })), { job, generation, phaseRunId: null, profile, allowedDomains: await domainsFor(owner, inbox), worktree, messages: inbox.messages, builderSessionId: inbox.builderSessionId,
-            askBrowser: (url, question) => askBrowser(job, null, url, question) });
+          await previewsDuring(runDiscussionTurn(await phaseDeps(adapter, await skillsForJob({ runner: deps.skills, client, job, worktree, profile, template: inbox.skillTemplate })), { job, generation, phaseRunId: null, profile, allowedDomains: await domainsFor(owner, inbox), worktree, messages: inbox.messages, builderSessionId: inbox.builderSessionId,
+            askBrowser: (url, question) => askBrowser(job, null, url, question), environment: inbox.preview ?? null }));
           continue;
         }
       }

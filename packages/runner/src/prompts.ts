@@ -1,4 +1,4 @@
-import { BROWSER_CHECK_ACTOR, lessonsForPhase, openPrCommentRound, type CommentAnswer, type EnvironmentSite, type FixComment, type JobState, type KeptLesson, type PhaseDef, type PrComment } from '@runner-next/core';
+import { BROWSER_CHECK_ACTOR, lessonsForPhase, openPrCommentRound, type CommentAnswer, type Environment, type EnvironmentSite, type FixComment, type JobState, type KeptLesson, type PhaseDef, type PrComment } from '@runner-next/core';
 import { attachmentLines, type LocalAttachment } from './attachments.js';
 import { DESIGN_CRITERION, designGuide } from './design-check.js';
 import { OUTPUT_TOOLS } from './phase-tools.js';
@@ -75,6 +75,23 @@ const GATE_NAMES: Record<string, string> = { push_gate: 'the push approval', pla
  * Where a waiting job stands, for a chat turn outside the plan gate. The builder session never saw the review, so
  * without this "fix it" was read as whatever it last worked on.
  */
+/**
+ * The job's apps as the operator's machine runs them now (plan 69), so the chat does not guess at a port or repeat an
+ * earlier "not running". Empty for a repo with no apps.
+ */
+export function previewsContext(environment: Pick<Environment, 'apps'> | null, previews: JobState['previews']): string {
+  const names = [...new Set([...(environment?.apps ?? []).map(x => x.name), ...Object.keys(previews)])];
+  if (names.length === 0) return '';
+  const line = (name: string) => {
+    const p = previews[name];
+    if (!p) return `- ${name}: not started; the operator starts it with Run apps on the job page`;
+    if (p.status === 'ready') return `- ${name}: running at ${p.url}`;
+    if (p.status === 'starting') return `- ${name}: starting, not reachable yet; it is usually up within a minute, so say that rather than that it is not running`;
+    return `- ${name}: failed to start${p.detail ? `: ${p.detail}` : ''}`;
+  };
+  return ['This job\'s apps on the operator\'s machine, running this job\'s code:', ...names.map(line)].join('\n');
+}
+
 export function gateContext(a: { gate: string | null; status: string; headCommit: string | null; review: string | null; uiCheck: string | null; verification: string | null }): string {
   const where = a.gate ? `waiting at ${GATE_NAMES[a.gate] ?? a.gate}` : a.status === 'needs_input' ? 'stopped, needing the operator' : a.status;
   const lines = [`Where the job stands: ${where}${a.headCommit ? ` on commit ${a.headCommit.slice(0, 7)}` : ''}.`];
@@ -197,7 +214,9 @@ export function buildSystemPrompt(ctx: PhaseContext): string {
     'When the operator asks for the flow, or steps across screens, services or API calls are clearer as a picture, add a diagram in a ```mermaid block '
     + '(at most about 15 boxes, labels in plain words); the page draws it. Never for a short answer.',
     'In the chat after review, when the operator asks for a change and you agree what to change, call `offer_fix` with one line saying it: '
-    + 'only when the operator asks for a change, never for a question. The operator then sends it to Fix with one click. '
+    + 'when the operator asks for a change, never for a question alone. Also when your own reply recommends sending a change to Fix, '
+    + 'even in answer to a question: call `offer_fix` for it, so there is a button to press instead of advice to retype. '
+    + 'The operator then sends it to Fix with one click, or ignores it. '
     + 'Use kind `plan` when the plan or the analysis missed something the work needs (a case the ticket asks for, a screen, a rule): the plan is updated first. '
     + 'Use kind `fix` when what was built is wrong. For work beyond the ticket, offer nothing and say in your reply that it is a new job.',
     ...(ctx.job.config.autoApprovePlan ? [

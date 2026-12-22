@@ -202,7 +202,7 @@ export function buildPhaseTools(phase: PhaseDef, sink: PhaseToolSink): { tools: 
   if (offerFix) {
     tools.push({
       name: 'offer_fix',
-      description: 'In the chat after review: offer the operator a Send to fix button under your reply, with one line saying what to change. Only when the operator asked for a change, never for a question.',
+      description: 'In the chat after review: offer the operator a Send to fix button under your reply, with one line saying what to change. When the operator asked for a change, or when your reply recommends sending a change to Fix; never for a question alone.',
       schema: OfferFixSchema,
       async handler(input) {
         const parsed = OfferFixSchema.safeParse(input);

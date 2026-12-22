@@ -23,6 +23,7 @@ function toPushGate(id: JobId) {
   r('p3', [{ type: 'phase.succeeded', phaseId: 'verification', headCommit: 'abc123' }]);
   start('review', 'p4');
   r('p4', [{ type: 'phase.succeeded', phaseId: 'review' }]);
+  return g;
 }
 
 const check = {
@@ -126,5 +127,59 @@ describe('the UI check session token', () => {
     const after = await fetch(`${url}/mcp`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) });
     expect(after.status).toBe(401);
     await s.app.inject({ method: 'POST', url: `/runner/jobs/${id}/ui-check-token/revoke`, headers: s.runner, payload: { generation: lease.generation, tokenId } });
+  });
+});
+
+describe('a look in Chrome added to the browser evidence (plan 68)', () => {
+  const three = {
+    ...check,
+    criteria: [...check.criteria, { criterion: 'Export lists every request', status: 'not_checked', observed: 'No export permission for the test user', screenshots: [] }],
+  };
+
+  it('a chat look answers with the criteria it settled; Add to evidence changes only those, with the look\'s screenshots, once', async () => {
+    const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+    const { StreamableHTTPClientTransport } = await import('@modelcontextprotocol/sdk/client/streamableHttp.js');
+    s = testServer();
+    const url = await s.app.listen({ port: 0, host: '127.0.0.1' });
+    const { id } = await createJob(s);
+    const g = toPushGate(id);
+    const first = await s.app.inject({ method: 'POST', url: `/jobs/${id}/ui-checks`, headers: s.user, payload: three });
+    expect(first.statusCode).toBe(200);
+    const r = (events: unknown[]) => s.dispatcher.runner(id, { type: 'report', generation: g, phaseRunId: null as never, events: events as never }, runner);
+    r([{ type: 'turn.started', phaseId: 'review', purpose: 'discussion' }]);
+    const look = async (questionId: string, settled: unknown[]) => {
+      r([{ type: 'browser_question.asked', questionId, url: 'https://uat-admin.example.com/', question: 'Does export work for the admin?' }]);
+      r([{ type: 'browser_question.started', questionId }]);
+      const { token } = (await s.app.inject({ method: 'POST', url: `/runner/jobs/${id}/ui-check-token`, headers: s.runner, payload: { generation: g } })).json();
+      const client = new Client({ name: 'look', version: '1' });
+      await client.connect(new StreamableHTTPClientTransport(new URL(`${url}/mcp`), { requestInit: { headers: { authorization: `Bearer ${token}` } } }));
+      const res = await client.callTool({ name: 'job_answer_browser_question', arguments: { jobId: id, questionId, answer: 'Export gives all 12 rows.', screenshots: ['/tmp/shots/export.png'], settled } }) as { isError?: boolean; content: Array<{ text: string }> };
+      await client.close();
+      expect(res.isError, res.content[0]?.text).toBeFalsy();
+      expect((await s.app.inject({ method: 'POST', url: `/runner/jobs/${id}/browser-question-files`, headers: s.runner,
+        payload: { generation: g, questionId, files: [{ name: '/tmp/shots/export.png', mimeType: 'image/png', base64: PNG }] } })).statusCode).toBe(200);
+    };
+    await look('q1', [{ criterion: 'Export lists every request', status: 'passed', observed: 'All 12 rows were exported', screenshots: ['/tmp/shots/export.png'] }]);
+    expect(s.store.load(id)!.browserQuestions[0]).toMatchObject({ settled: [{ criterion: 'Export lists every request', status: 'passed' }], inEvidence: false });
+
+    const add = (q: string) => s.app.inject({ method: 'POST', url: `/jobs/${id}/browser-questions/${q}/evidence`, headers: s.user });
+    const added = await add('q1');
+    expect(added.statusCode, added.body).toBe(200);
+    expect(added.json().job).toMatchObject({ status: 'waiting', gate: 'push_gate' });
+    expect(added.json().job.browserQuestions[0].inEvidence).toBe(true);
+    const stored = JSON.parse(s.store.getArtifact(added.json().artifactId)!.content);
+    expect(stored).toMatchObject({ commit: 'abc123', checkedAt: JSON.parse(s.store.getArtifact(first.json().artifactId)!.content).checkedAt });
+    expect(stored.criteria.map((c: { status: string }) => c.status)).toEqual(['passed', 'failed', 'passed']);
+    expect(stored.criteria[2]).toMatchObject({ observed: 'All 12 rows were exported', fromLook: { questionId: 'q1' }, screenshots: [{ name: 'export.png' }] });
+    expect(stored.criteria[0].fromLook).toBeUndefined();
+    expect(stored.updatedFrom).toEqual([{ questionId: 'q1', at: expect.any(String) }]);
+    for (const c of [stored.criteria[0], stored.criteria[2]]) {
+      expect((await s.app.inject({ method: 'GET', url: `/artifacts/${added.json().artifactId}/files/${c.screenshots[0].fileId}`, headers: s.user })).statusCode).toBe(200);
+    }
+    expect((await add('q1')).json().code).toBe('look_in_evidence');
+
+    await look('q2', [{ criterion: 'A criterion the check does not have', status: 'passed', observed: 'x', screenshots: [] }]);
+    expect((await add('q2')).json().code).toBe('look_settled_nothing');
+    expect((await add('q9')).json().code).toBe('unknown_question');
   });
 });

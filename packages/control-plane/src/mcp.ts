@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { ZodError, z } from 'zod';
-import { CommandError, JOB_STATUSES, SKILL_AUTHORING_GUIDE, UI_CHECK_SESSION_BLOCKS, skillConflicts, type Actor, type JobId, type JobState, type JobStatus } from '@runner-next/core';
+import { CommandError, JOB_STATUSES, MAX_SETTLED, SKILL_AUTHORING_GUIDE, SettledCriterionSchema, UI_CHECK_SESSION_BLOCKS, skillConflicts, type Actor, type JobId, type JobState, type JobStatus } from '@runner-next/core';
 import type { EventBus } from './sse.js';
 import type { LeaseStore } from './leases.js';
 import type { RepoStore } from './repos.js';
@@ -291,10 +291,14 @@ export function buildMcpServer(deps: McpDeps, actor: Actor, jobScope: string | n
     description: [
       'For the Chrome session a phase opened to look at a page (plan 52): answer the question it was given, from what you saw in the browser.',
       'screenshots: the paths Claude in Chrome saved (save_to_disk), at most 10; the runner sends the files. The session is detached and the phase goes on with the answer.',
+      'settled: only when the brief lists the browser check\'s criteria, the ones you saw settled, each by its exact text, passed or failed, what you saw and its screenshots (plan 68).',
       'not_allowed_in_status when no question is open in an attached Chrome session.',
     ].join(' '),
-    inputSchema: { jobId: z.string().min(1), questionId: z.string().min(1), answer: z.string().min(1).max(4000), screenshots: z.array(z.string().min(1).max(1024)).max(10).optional() },
-  }, safe(a => runCommand(deps, a.jobId, { type: 'answerBrowserQuestion', questionId: a.questionId, answer: a.answer, screenshots: a.screenshots ?? [] }, actor)));
+    inputSchema: {
+      jobId: z.string().min(1), questionId: z.string().min(1), answer: z.string().min(1).max(4000), screenshots: z.array(z.string().min(1).max(1024)).max(10).optional(),
+      settled: z.array(SettledCriterionSchema).max(MAX_SETTLED).optional(),
+    },
+  }, safe(a => runCommand(deps, a.jobId, { type: 'answerBrowserQuestion', questionId: a.questionId, answer: a.answer, screenshots: a.screenshots ?? [], ...(a.settled?.length ? { settled: a.settled } : {}) }, actor)));
 
   server.registerTool('job_browser_question_blocked', {
     description: [

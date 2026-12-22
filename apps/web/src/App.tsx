@@ -3,7 +3,7 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '
 import { api, defaultControlPlaneUrl, loadSettings, request, saveSettings, type Settings } from './lib/api';
 import { replace, useRoute, type Route } from './lib/router';
 import { signInWithCode } from './lib/sign-in';
-import { useTheme, type ThemePref } from './lib/theme';
+import { ThemeMenu, ThemePicker } from './components/ThemePicker';
 import { BoardPage } from './pages/BoardPage';
 import { JobPage } from './pages/JobPage';
 import { KeyPage } from './pages/KeyPage';
@@ -19,7 +19,7 @@ import { SessionsPage } from './pages/SessionsPage';
 import { Button, Chevron, ErrorText, inputClass } from './components/ui';
 import { NotificationBell } from './components/NotificationBell';
 import {
-  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger,
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger,
 } from './components/shadcn/dropdown-menu';
 
 const icon = (d: string) => <svg viewBox="0 0 24 24" className="size-5" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d={d} /></svg>;
@@ -43,7 +43,6 @@ const NAV: Array<{ href: string; label: string; page: Route['page']; icon: React
 export function App() {
   const [settings, setSettings] = useState<Settings | null>(loadSettings);
   const route = useRoute();
-  const [theme, setTheme] = useTheme();
   const [more, setMore] = useState(false);
   const [notifications, setNotifications] = useState(false);
 
@@ -94,7 +93,7 @@ export function App() {
           </nav>
           <div className="ml-auto flex items-center gap-2">
             <NotificationBell settingsOpen={notifications} onSettingsOpen={setNotifications} />
-            <AccountMenu url={settings.url} theme={theme} onTheme={setTheme} onNotifications={() => setNotifications(true)} onSignOut={signOut} />
+            <AccountMenu url={settings.url} onNotifications={() => setNotifications(true)} onSignOut={signOut} />
           </div>
         </div>
       </header>
@@ -143,15 +142,7 @@ export function App() {
                 </a>
               ))}
             </div>
-            <section aria-label="Theme" className="space-y-2">
-              <h3 className="text-[11px] font-semibold tracking-[0.06em] text-ink-500 uppercase">Theme</h3>
-              <div role="radiogroup" aria-label="Theme" className="grid grid-cols-3 gap-1 rounded-lg bg-ink-100 p-1">
-                {THEMES.map(t => (
-                  <button key={t.id} role="radio" aria-checked={theme === t.id} onClick={() => setTheme(t.id)}
-                    className={`h-9 rounded-md text-[13px] font-medium ${theme === t.id ? 'bg-white text-ink-900 shadow-sm' : 'text-ink-600'}`}>{t.label}</button>
-                ))}
-              </div>
-            </section>
+            <ThemePicker />
           </div>
         </SheetContent>
       </Sheet>
@@ -159,14 +150,8 @@ export function App() {
   );
 }
 
-const THEMES: Array<{ id: ThemePref; label: string; icon: string }> = [
-  { id: 'system', label: 'System', icon: 'M4 5h16v11H4zM8 20h8M12 16v4' },
-  { id: 'light', label: 'Light', icon: 'M12 4V2M12 22v-2M4 12H2M22 12h-2M5.6 5.6 4.2 4.2M19.8 19.8l-1.4-1.4M5.6 18.4l-1.4 1.4M19.8 4.2l-1.4 1.4M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z' },
-  { id: 'dark', label: 'Dark', icon: 'M20 14.5A8 8 0 1 1 9.5 4 6.5 6.5 0 0 0 20 14.5z' },
-];
-
 /** Who is signed in where, the theme, and signing out, behind one button instead of loose text in the bar. */
-function AccountMenu({ url, theme, onTheme, onNotifications, onSignOut }: { url: string; theme: ThemePref; onTheme: (t: ThemePref) => void; onNotifications: () => void; onSignOut: () => void }) {
+function AccountMenu({ url, onNotifications, onSignOut }: { url: string; onNotifications: () => void; onSignOut: () => void }) {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger aria-label="Account"
@@ -182,15 +167,7 @@ function AccountMenu({ url, theme, onTheme, onNotifications, onSignOut }: { url:
           <span className="block truncate font-mono text-xs text-ink-900">{url}</span>
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
-        <DropdownMenuLabel className="text-[11px] font-semibold tracking-[0.06em] text-ink-500 uppercase">Theme</DropdownMenuLabel>
-        <DropdownMenuRadioGroup value={theme} onValueChange={v => onTheme(v as ThemePref)}>
-          {THEMES.map(t => (
-            <DropdownMenuRadioItem key={t.id} value={t.id}>
-              <svg viewBox="0 0 24 24" className="size-4 text-ink-500" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d={t.icon} /></svg>
-              {t.label}
-            </DropdownMenuRadioItem>
-          ))}
-        </DropdownMenuRadioGroup>
+        <ThemeMenu />
         <DropdownMenuSeparator />
         <DropdownMenuItem onSelect={onNotifications}>Notification settings</DropdownMenuItem>
         <DropdownMenuItem onSelect={onSignOut}>Sign out</DropdownMenuItem>

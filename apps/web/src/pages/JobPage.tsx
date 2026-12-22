@@ -45,7 +45,7 @@ import type { AgentModels } from '../lib/api';
 import { useScrollFade } from '../lib/scroll-fade';
 import { phaseStates, type PhaseState } from '../lib/phase-states';
 import { workState } from '../lib/work-state';
-import { useTheme } from '../lib/theme';
+import { ThemePicker } from '../components/ThemePicker';
 
 const NO_PREVIEWS: JobState['previews'] = {};
 
@@ -80,7 +80,6 @@ export function JobPage({ id, file }: { id: string; file?: string }) {
   const xl = useMedia('(min-width: 1280px)');
   const [tab, setTab] = useState<Tab | null>(null);
   const [sheet, setSheet] = useState<'approve' | 'more' | 'steps' | null>(null);
-  const [theme, setTheme] = useTheme();
   const { jobs, cards } = useJobs(5000);
 
   // A changed file's link in the chat (plan 51); the address is put back so the same link works again.
@@ -170,6 +169,13 @@ export function JobPage({ id, file }: { id: string; file?: string }) {
       setError(e instanceof Error ? `${(e as { code?: string }).code ?? 'error'}: ${e.message}` : String(e));
     }
   }, [id, refresh]);
+
+  const headCommit = view?.job.headCommit ?? null;
+  const checkCommit = view?.job.uiCheckCommit ?? null;
+  const lookEvidence = useMemo(() => ({
+    headCommit, checkCommit,
+    add: async (questionId: string) => { await api.addLookToEvidence(id, questionId); await refresh(); },
+  }), [id, headCommit, checkCommit, refresh]);
 
   /** Adds a ticket at the plan approval; a refusal is thrown to the menu, which shows it beside the key. */
   const addTicket = useCallback(async (key: string) => {
@@ -372,8 +378,10 @@ export function JobPage({ id, file }: { id: string; file?: string }) {
     onSend: (commentIds, note) => commentAction(async () => { await api.command(id, { type: 'sendBackToFix', body: note, commentIds }); await refresh(); })(),
   };
   const fixOffer: FixOffer = {
-    fix: can('sendBackToFix') ? change => commandOrThrow({ type: 'sendBackToFix', body: change }) : null,
+    fix: can('sendBackToFix') ? change => commandOrThrow({ type: 'sendBackToFix', body: change })
+      : can('continueJob') ? change => commandOrThrow({ type: 'continueJob', body: change }) : null,
     plan: can('updatePlan') ? (change, then) => commandOrThrow({ type: 'updatePlan', body: change, then }) : null,
+    ...(can('continueJob') ? { fixLabel: 'Send changes to Fix' } : {}),
   };
   const composer = (fixed: boolean, strip?: ReactNode) => (
     <Composer canSend={can('message')} onSend={(body, attachmentIds) => commandOrThrow({ type: 'message', body, ...(attachmentIds ? { attachmentIds } : {}) })}
@@ -480,7 +488,7 @@ export function JobPage({ id, file }: { id: string; file?: string }) {
           <StepRail job={job} allowed={barActions} send={send} />
         </div>
         <div className="mx-auto box-content max-w-[800px] space-y-3 px-6 pt-3 empty:hidden">{attention}</div>
-        <ActivityStream items={activity} messages={messages} checks={checks} questions={job.browserQuestions} phaseLabel={phaseLabel} stoppedBy={stoppedBy} work={work} fixOffer={fixOffer} className="min-h-0 flex-1 px-6" />
+        <ActivityStream items={activity} messages={messages} checks={checks} questions={job.browserQuestions} lookEvidence={lookEvidence} phaseLabel={phaseLabel} stoppedBy={stoppedBy} work={work} fixOffer={fixOffer} className="min-h-0 flex-1 px-6" />
         {composer(false, strip)}
       </main>
     );
@@ -546,7 +554,7 @@ export function JobPage({ id, file }: { id: string; file?: string }) {
       </div>
       <div className="px-4">
         <div hidden={current !== 'activity'}>
-          <ActivityStream items={activity} messages={messages} checks={checks} questions={job.browserQuestions} phaseLabel={phaseLabel} stoppedBy={stoppedBy} work={work} fixOffer={fixOffer} className="" />
+          <ActivityStream items={activity} messages={messages} checks={checks} questions={job.browserQuestions} lookEvidence={lookEvidence} phaseLabel={phaseLabel} stoppedBy={stoppedBy} work={work} fixOffer={fixOffer} className="" />
           {current === 'activity' && composer(true)}
         </div>
         {panelArea}
@@ -592,15 +600,7 @@ export function JobPage({ id, file }: { id: string; file?: string }) {
               ))}
               {view.worktree && <a href={editorLink(editor, view.worktree.path)} className="flex min-h-12 items-center border-t border-ink-200 px-4 text-[15px] text-brand-text">Open in {EDITORS[editor].label} (on {view.worktree.runner})</a>}
             </section>
-            <section aria-label="Theme" className="space-y-2">
-              <h3 className="text-[11px] font-semibold tracking-[0.06em] text-ink-500 uppercase">Theme</h3>
-              <div role="radiogroup" aria-label="Theme" className="grid grid-cols-3 gap-1 rounded-lg bg-ink-100 p-1">
-                {(['system', 'light', 'dark'] as const).map(t => (
-                  <button key={t} role="radio" aria-checked={theme === t} onClick={() => setTheme(t)}
-                    className={`h-9 rounded-md text-[13px] font-medium capitalize ${theme === t ? 'bg-white text-ink-900 shadow-sm' : 'text-ink-600'}`}>{t}</button>
-                ))}
-              </div>
-            </section>
+            <ThemePicker />
           </div>
         </Sheet>
       )}

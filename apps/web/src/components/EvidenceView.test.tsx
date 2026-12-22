@@ -236,6 +236,14 @@ describe('browser screenshots on Evidence', () => {
     expect(within(criterionRow(0)).getByRole('group', { name: 'Browser' }).textContent).toMatch(/stays enabled/);
   });
 
+  it('says which criteria a look in Chrome from the chat settled (plan 68)', () => {
+    const content = JSON.stringify({ source: 'operator', url: 'http://localhost:5055', commit: 'c', summary: '', checkedAt: '2026-11-24T10:00:00Z',
+      criteria: [{ criterion: 'Search needs both dates', status: 'failed', observed: 'Approve is not listed', fromLook: { questionId: 'q1', at: '2026-11-24T10:30:00Z' } }],
+      updatedFrom: [{ questionId: 'q1', at: '2026-11-24T10:30:00Z' }] });
+    render(<EvidenceView plan={plan} report={report} review={review} verification={verification} verifyCommands={['lint']} headCommit="c" uiCheck={{ artifactId: 'ui1', content }} loadFile={vi.fn()} />);
+    expect(within(criterionRow(0)).getByRole('group', { name: 'Browser' }).textContent).toMatch(/From a look in Chrome in the chat: Approve is not listed/);
+  });
+
   it('says who skipped the browser check', () => {
     render(<EvidenceView plan={plan} report={report} review={review} verification={verification} verifyCommands={['lint']} headCommit="new" skippedBy="alice" />);
     expect(screen.getByRole('note', { name: 'Browser check' }).textContent).toBe('Browser check skipped by alice');

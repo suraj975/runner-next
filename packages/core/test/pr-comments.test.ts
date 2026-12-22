@@ -107,6 +107,6 @@ describe('the board and the bell', () => {
   });
 });
 
-it('the reducer version is 17, so stored jobs gain the tickets they also cover (plan 64)', () => {
-  expect(REDUCER_VERSION).toBe(17);
+it('the reducer version is at least 17, so stored jobs gain the tickets they also cover (plan 64)', () => {
+  expect(REDUCER_VERSION).toBeGreaterThanOrEqual(17);
 });

@@ -102,6 +102,34 @@ function harness(answer: Partial<BrowserQuestion> | null, opts: { refuse?: strin
 
 const ask = (deps: AskInChromeDeps) => askInChrome(deps, { job, generation: 1, phaseRunId: 'p1', url: 'https://uat-admin.example.com/', question: 'Same icon?' });
 
+describe('a look from the chat names the browser check\'s criteria it settled (plan 68)', () => {
+  const CHECK = JSON.stringify({ commit: 'abc', criteria: [{ criterion: '[DEMO-2] Admins see the Requests page.', status: 'not_checked' }, { criterion: '[DEMO-2] Admins can approve.', status: 'passed' }] });
+
+  it('the brief lists the criteria and how to name the settled ones; without criteria it says nothing of them', () => {
+    const b = browserQuestionBrief({ ticketKey: 'ABC-1', jobId: 'j1', questionId: 'q1', url: 'https://x.example.com', question: 'q', testLogin: false, criteria: ['[DEMO-2] Admins see the Requests page.', '[DEMO-2] Admins can approve.'] });
+    expect(b).toMatch(/1\. \[DEMO-2\] Admins see the Requests page\.\n2\. \[DEMO-2\] Admins can approve\./);
+    expect(b).toMatch(/give them in settled: the criterion's text exactly as written above, passed or failed/);
+    expect(b).toMatch(/Leave settled out when the question was about something else/);
+    expect(browserQuestionBrief({ ticketKey: 'ABC-1', jobId: 'j1', questionId: 'q1', url: 'https://x.example.com', question: 'q', testLogin: false })).not.toMatch(/settled/);
+  });
+
+  it('a chat look on the commit the browser check is of gets its criteria; a phase\'s look, or one on later code, does not', async () => {
+    const briefs: string[] = [];
+    const run = async (phaseRunId: string | null, uiCheckCommit: string | null) => {
+      const h = harness({ status: 'answered', answer: 'ok', screenshots: [] });
+      const latestArtifact = vi.fn(async () => ({ artifactId: 'ui-1', kind: 'ui_check', revision: 1, content: CHECK }));
+      const deps: AskInChromeDeps = { ...h.deps, client: { ...h.deps.client, latestArtifact } as AskInChromeDeps['client'], runSession: async r => { briefs.push(r.brief); return h.deps.runSession(r); } };
+      await askInChrome(deps, { job: { ...job, headCommit: 'abc', uiCheckCommit } as JobState, generation: 1, phaseRunId, url: 'https://x.example.com', question: 'q' });
+      return latestArtifact;
+    };
+    expect(await run(null, 'abc')).toHaveBeenCalledWith('j1', 'ui_check');
+    expect(briefs[0]).toMatch(/2\. \[DEMO-2\] Admins can approve\./);
+    expect(await run('p1', 'abc')).not.toHaveBeenCalled();
+    expect(await run(null, 'old')).not.toHaveBeenCalled();
+    expect(briefs.slice(1).some(b => /settled/.test(b))).toBe(false);
+  });
+});
+
 describe('ask_browser in the desktop app\'s browser (plan 53)', () => {
   it('with the app running: a tab of its own, the browser server attached to it, the login kept in a file for the browser, and the tab marked done', async () => {
     const h = harness({ status: 'answered', answer: 'Yes, both the gear.', screenshots: [] });

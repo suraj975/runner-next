@@ -11,6 +11,7 @@
       try {
         var t = localStorage.getItem('runner-next.theme');
         document.documentElement.dataset.theme = t === 'light' || t === 'dark' ? t : matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+        document.documentElement.dataset.color = localStorage.getItem('runner-next.color') || 'slate';
       } catch (e) {}
     </script>
     <link rel="icon" href="/icon.svg" type="image/svg+xml" />

@@ -145,6 +145,12 @@ export class EventStore {
     return r ? { name: r.name, mimeType: r.mime_type, bytes: r.bytes } : null;
   }
 
+  /** Every file of an artifact, bytes included, for a new revision that keeps them (plan 68). */
+  artifactFiles(artifactId: string): Array<{ id: string; name: string; mimeType: string; bytes: Buffer }> {
+    return (this.db.prepare('SELECT id, name, mime_type, bytes FROM artifact_files WHERE artifact_id = ? ORDER BY rowid').all(artifactId) as
+      Array<{ id: string; name: string; mime_type: string; bytes: Buffer }>).map(r => ({ id: r.id, name: r.name, mimeType: r.mime_type, bytes: r.bytes }));
+  }
+
   getArtifact(artifactId: string): { kind: string; revision: number; content: string; sha256: string; seq: number; createdAt: string } | null {
     return (this.db.prepare('SELECT kind, revision, content, sha256, rowid AS seq, created_at AS createdAt FROM artifacts WHERE id = ?').get(artifactId) as
       { kind: string; revision: number; content: string; sha256: string; seq: number; createdAt: string } | undefined) ?? null;

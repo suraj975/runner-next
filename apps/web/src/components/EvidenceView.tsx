@@ -31,9 +31,11 @@ interface Verification { status: 'pass' | 'fail'; failure: string | null; checks
 interface UiCheck {
   source: string; url: string; commit: string; summary: string; checkedAt: string; environment?: string;
   /** Screenshots are absent from checks stored before they were tied to criteria. */
-  criteria: Array<{ criterion: string; app?: string; status: string; observed: string; carried?: boolean; screenshots?: Array<{ fileId: string; name: string }> }>;
+  /** `fromLook`: a look in Chrome from the chat settled it, added by the operator (plan 68). */
+  criteria: Array<{ criterion: string; app?: string; status: string; observed: string; carried?: boolean; fromLook?: { questionId: string; at: string }; screenshots?: Array<{ fileId: string; name: string }> }>;
   /** Screenshots no criterion names. */
   screenshots?: Array<{ fileId: string; name: string }>;
+  updatedFrom?: Array<{ questionId: string; at: string }>;
 }
 export type LoadFile = (artifactId: string, fileId: string) => Promise<string>;
 
@@ -151,6 +153,7 @@ function Banner({ ui, artifactId, loadFile, headCommit, environments, currentEnv
       {details && (
         <div className="space-y-1 text-xs text-ink-500 [overflow-wrap:anywhere]">
           <p>Checked with {ui.source} at <a className="underline" href={ui.url} target="_blank" rel="noreferrer">{ui.url}</a>, {new Date(ui.checkedAt).toLocaleString()}.</p>
+          {ui.updatedFrom?.length ? <p>Updated from {ui.updatedFrom.length === 1 ? 'a look' : `${ui.updatedFrom.length} looks`} in Chrome in the chat, last at {new Date(ui.updatedFrom.at(-1)!.at).toLocaleString()}.</p> : null}
           {stale && <p>It checked commit {ui.commit.slice(0, 7)}; the job's code has changed since. Run the browser check again to see how it stands now.</p>}
           <p>A failed check does not block the push. Send failures to Fix sends them to the builder; a repo can send them by itself (browserCheck.onFail).</p>
         </div>
@@ -246,7 +249,7 @@ export function EvidenceView({ plan: planText, report: reportText, review: revie
                       <SourceBlock who="Implementer" status={impl?.status ?? 'none'} note={impl?.evidence ?? (report ? '' : 'not implemented yet')} />
                       <SourceBlock who="Reviewer" status={rev?.status ?? 'none'} note={rev?.note ?? (review ? '' : 'not reviewed yet')} />
                       {ui && (
-                        <SourceBlock who="Browser" app={b?.app} status={browserStatus(b)} note={b?.status === 'code_level' ? 'see the reviewer' : b?.observed}>
+                        <SourceBlock who="Browser" app={b?.app} status={browserStatus(b)} note={b?.status === 'code_level' ? 'see the reviewer' : b?.fromLook ? `From a look in Chrome in the chat: ${b.observed}` : b?.observed}>
                           {b?.screenshots?.length && loadFile && uiCheckArtifact ? <Shots artifactId={uiCheckArtifact.artifactId} shots={b.screenshots} load={loadFile} /> : null}
                         </SourceBlock>
                       )}

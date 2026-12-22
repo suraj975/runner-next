@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { JobId } from './ids.js';
-import { JobConfigObject, JobConfigSchema, type JobConfig } from './schemas.js';
+import { JobConfigObject, JobConfigSchema, SettledCriterionSchema, MAX_SETTLED, type JobConfig, type SettledCriterion } from './schemas.js';
 import { FixCommentSchema, type FixComment } from './comments.js';
 import { MessageAttachmentsSchema, MessageFromSessionSchema, type MessageAttachment, type MessageFromSession } from './attachments.js';
 import { UI_CHECK_SESSION_BLOCKS } from './events.js';
@@ -35,7 +35,7 @@ export type OperatorCommand =
   /** `app`: an app of the job's environment by name. */
   | { type: 'previewStart'; app: string }
   | { type: 'previewStop'; app: string }
-  | { type: 'recordUiCheck'; artifactId: string; passed: number; failed: number; notChecked: number }
+  | { type: 'recordUiCheck'; artifactId: string; passed: number; failed: number; notChecked: number; fromLook?: string }
   /** Go on without a browser check, where the environment leaves the check to the operator. */
   | { type: 'skipUiCheck' }
   /** The attached check session's check, stored as `artifactId`, waits for the screenshots it names. */
@@ -43,7 +43,7 @@ export type OperatorCommand =
   /** The attached check session says it cannot check, and why. */
   | { type: 'blockUiCheck'; reason: typeof UI_CHECK_SESSION_BLOCKS[number]; detail: string }
   /** The attached Chrome session's answer to a phase's question, and the screenshots it saved (plan 52). */
-  | { type: 'answerBrowserQuestion'; questionId: string; answer: string; screenshots: string[] }
+  | { type: 'answerBrowserQuestion'; questionId: string; answer: string; screenshots: string[]; settled?: SettledCriterion[] }
   | { type: 'blockBrowserQuestion'; questionId: string; reason: typeof UI_CHECK_SESSION_BLOCKS[number]; detail: string };
 
 const c = <T extends string, S extends z.ZodRawShape>(type: T, shape: S) => z.object({ type: z.literal(type), ...shape }).strict();
@@ -69,11 +69,11 @@ export const OperatorCommandSchema: z.ZodType<OperatorCommand> = z.discriminated
   c('detach', {}),
   c('previewStart', { app: z.string().min(1) }),
   c('previewStop', { app: z.string().min(1) }),
-  c('recordUiCheck', { artifactId: z.string().min(1), passed: z.number().int().nonnegative(), failed: z.number().int().nonnegative(), notChecked: z.number().int().nonnegative() }),
+  c('recordUiCheck', { artifactId: z.string().min(1), passed: z.number().int().nonnegative(), failed: z.number().int().nonnegative(), notChecked: z.number().int().nonnegative(), fromLook: z.string().min(1).optional() }),
   c('skipUiCheck', {}),
   c('holdUiCheck', { artifactId: z.string().min(1) }),
   c('blockUiCheck', { reason: z.enum(UI_CHECK_SESSION_BLOCKS), detail: z.string().min(1).max(2000) }),
-  c('answerBrowserQuestion', { questionId: z.string().min(1), answer: z.string().trim().min(1).max(4000), screenshots: z.array(z.string().min(1).max(1024)).max(10).default([]) }),
+  c('answerBrowserQuestion', { questionId: z.string().min(1), answer: z.string().trim().min(1).max(4000), screenshots: z.array(z.string().min(1).max(1024)).max(10).default([]), settled: z.array(SettledCriterionSchema).max(MAX_SETTLED).optional() }),
   c('blockBrowserQuestion', { questionId: z.string().min(1), reason: z.enum(BROWSER_SESSION_BLOCKS), detail: z.string().min(1).max(2000) }),
 ]) as unknown as z.ZodType<OperatorCommand>;
 

@@ -124,11 +124,87 @@ html { touch-action: manipulation; }
   --color-emerald-50: #132d21; --color-emerald-100: #113b29; --color-emerald-200: #20573e; --color-emerald-300: #28684a;
   --color-emerald-600: #3dd68c; --color-emerald-700: #3dd68c; --color-emerald-800: #b1f1cb;
 
-  --color-blue-50: #0d2847; --color-blue-700: #70b8ff;
+  --color-blue-50: #0d2847; --color-blue-200: #104d87; --color-blue-700: #70b8ff; --color-blue-800: #c2e6ff;
   --color-sky-50: #112840; --color-sky-100: #113555; --color-sky-700: #75c7f0; --color-sky-800: #c2f3ff;
   --color-violet-50: #291f43; --color-violet-700: #baa7ff;
   --color-indigo-50: #182449; --color-indigo-100: #1d2e62; --color-indigo-700: #9eb1ff; --color-indigo-800: #d6e1ff;
 
   --color-chart-1: #338ced; --color-chart-2: #e76624; --color-chart-3: #00a888; --color-chart-4: #d28e05;
   --color-heat-1: #15273d; --color-heat-2: #183c66; --color-heat-3: #1f5a9e; --color-heat-4: #2f7bd4; --color-heat-5: #6aabf2;
+}
+
+/*
+ * The other colours (plan 70): each gives the same tokens in light and in dark, over the two above. `blue` is the
+ * running state and links, so it follows the action colour; Graphite keeps a blue running dot. Emerald, rose and amber
+ * mean passed, failed and needs you, so no colour changes them.
+ */
+:root[data-color="graphite"][data-theme="light"] {
+  --color-white: #ffffff;
+  --color-ink-50: #fafafa; --color-ink-100: #efefef; --color-ink-200: #e2e2e2; --color-ink-300: #d0d0d0; --color-ink-400: #848484;
+  --color-ink-500: #5f5f5f; --color-ink-600: #4d4d4d; --color-ink-700: #3b3b3b; --color-ink-800: #272727; --color-ink-900: #171717;
+  --color-brand: #171717; --color-brand-hover: #373737; --color-brand-soft: #ebebeb; --color-brand-text: #171717; --color-on-brand: #ffffff;
+  --color-blue-50: #ebebeb; --color-blue-200: #b6b6b6; --color-blue-500: #0090ff; --color-blue-700: #171717; --color-blue-800: #171717;
+}
+:root[data-color="graphite"][data-theme="dark"] {
+  --color-white: #171717;
+  --color-ink-50: #0e0e0e; --color-ink-100: #232323; --color-ink-200: #333333; --color-ink-300: #444444; --color-ink-400: #8d8d8d;
+  --color-ink-500: #b0b0b0; --color-ink-600: #c0c0c0; --color-ink-700: #d1d1d1; --color-ink-800: #e3e3e3; --color-ink-900: #f2f2f2;
+  --color-brand: #f2f2f2; --color-brand-hover: #d0d0d0; --color-brand-soft: #2c2c2c; --color-brand-text: #f2f2f2; --color-on-brand: #141414;
+  --color-blue-50: #2c2c2c; --color-blue-200: #5e5e5e; --color-blue-500: #0090ff; --color-blue-700: #f2f2f2; --color-blue-800: #f2f2f2;
+}
+:root[data-color="midnight"][data-theme="light"] {
+  --color-white: #ffffff;
+  --color-ink-50: #f5f7fc; --color-ink-100: #e9edf7; --color-ink-200: #dbe1ef; --color-ink-300: #c8cfdf; --color-ink-400: #7b849f;
+  --color-ink-500: #556080; --color-ink-600: #46506e; --color-ink-700: #36405c; --color-ink-800: #252e48; --color-ink-900: #182038;
+  --color-brand: #4353c9; --color-brand-hover: #3a47ad; --color-brand-soft: #e5e8fc; --color-brand-text: #3c4bbd; --color-on-brand: #ffffff;
+  --color-blue-50: #e5e8fc; --color-blue-200: #bbc1ec; --color-blue-500: #6572d3; --color-blue-700: #3c4bbd; --color-blue-800: #2c3881;
+}
+:root[data-color="midnight"][data-theme="dark"] {
+  --color-white: #121930;
+  --color-ink-50: #0b1020; --color-ink-100: #1c2542; --color-ink-200: #2b3659; --color-ink-300: #3d486a; --color-ink-400: #8691b1;
+  --color-ink-500: #a9b4d3; --color-ink-600: #b9c2dc; --color-ink-700: #c8d0e6; --color-ink-800: #dae0f0; --color-ink-900: #e8ecf8;
+  --color-brand: #5a6ae0; --color-brand-hover: #4d5bc1; --color-brand-soft: #212b5c; --color-brand-text: #a5b2ff; --color-on-brand: #ffffff;
+  --color-blue-50: #212b5c; --color-blue-200: #424d85; --color-blue-500: #a5b2ff; --color-blue-700: #a5b2ff; --color-blue-800: #c3ccfc;
+}
+:root[data-color="lagoon"][data-theme="light"] {
+  --color-white: #ffffff;
+  --color-ink-50: #f3f8f9; --color-ink-100: #e4eff1; --color-ink-200: #d2e2e5; --color-ink-300: #bfd0d4; --color-ink-400: #72878c;
+  --color-ink-500: #4d6469; --color-ink-600: #3e555a; --color-ink-700: #2e464b; --color-ink-800: #1d353a; --color-ink-900: #10282d;
+  --color-brand: #0b7285; --color-brand-hover: #096272; --color-brand-soft: #daf1f5; --color-brand-text: #0a6778; --color-on-brand: #ffffff;
+  --color-blue-50: #daf1f5; --color-blue-200: #a6ced6; --color-blue-500: #378b9b; --color-blue-700: #0a6778; --color-blue-800: #0d4b56;
+}
+:root[data-color="lagoon"][data-theme="dark"] {
+  --color-white: #101e22;
+  --color-ink-50: #0a1417; --color-ink-100: #192c31; --color-ink-200: #274148; --color-ink-300: #385259; --color-ink-400: #809aa0;
+  --color-ink-500: #a3bcc2; --color-ink-600: #b3c9ce; --color-ink-700: #c4d6da; --color-ink-800: #d6e5e7; --color-ink-900: #e4f0f2;
+  --color-brand: #0e7c90; --color-brand-hover: #0c6b7c; --color-brand-soft: #0d3540; --color-brand-text: #66cfe2; --color-on-brand: #ffffff;
+  --color-blue-50: #0d3540; --color-blue-200: #235c68; --color-blue-500: #66cfe2; --color-blue-700: #66cfe2; --color-blue-800: #9fdee9;
+}
+:root[data-color="plum"][data-theme="light"] {
+  --color-white: #ffffff;
+  --color-ink-50: #faf7fb; --color-ink-100: #f2ebf4; --color-ink-200: #e6dbe9; --color-ink-300: #d5c9d8; --color-ink-400: #8d7f92;
+  --color-ink-500: #6a5b70; --color-ink-600: #5a4b60; --color-ink-700: #4a3b50; --color-ink-800: #38293e; --color-ink-900: #2a1b30;
+  --color-brand: #8e3a9d; --color-brand-hover: #7a3287; --color-brand-soft: #f7e6fa; --color-brand-text: #85338f; --color-on-brand: #ffffff;
+  --color-blue-50: #f7e6fa; --color-blue-200: #dab9df; --color-blue-500: #a25daf; --color-blue-700: #85338f; --color-blue-800: #5c2864;
+}
+:root[data-color="plum"][data-theme="dark"] {
+  --color-white: #1e1622;
+  --color-ink-50: #150f18; --color-ink-100: #2b2030; --color-ink-200: #403147; --color-ink-300: #524359; --color-ink-400: #9c8ca2;
+  --color-ink-500: #c0b0c6; --color-ink-600: #cdbed2; --color-ink-700: #dacdde; --color-ink-800: #e8ddeb; --color-ink-900: #f3eaf5;
+  --color-brand: #9c46ac; --color-brand-hover: #863c94; --color-brand-soft: #3c1f44; --color-brand-text: #e3a2f0; --color-on-brand: #ffffff;
+  --color-blue-50: #3c1f44; --color-blue-200: #66406f; --color-blue-500: #e3a2f0; --color-blue-700: #e3a2f0; --color-blue-800: #eac2f2;
+}
+:root[data-color="sand"][data-theme="light"] {
+  --color-white: #fffefb;
+  --color-ink-50: #f8f6f1; --color-ink-100: #eeeae0; --color-ink-200: #e0dacc; --color-ink-300: #cfc9ba; --color-ink-400: #888272;
+  --color-ink-500: #66604f; --color-ink-600: #565042; --color-ink-700: #464134; --color-ink-800: #333026; --color-ink-900: #25221a;
+  --color-brand: #23466f; --color-brand-hover: #1e3c5f; --color-brand-soft: #e3eaf2; --color-brand-text: #23466f; --color-on-brand: #ffffff;
+  --color-blue-50: #e3eaf2; --color-blue-200: #b3c1d1; --color-blue-500: #4b6789; --color-blue-700: #23466f; --color-blue-800: #243649;
+}
+:root[data-color="sand"][data-theme="dark"] {
+  --color-white: #1d1b16;
+  --color-ink-50: #14130f; --color-ink-100: #29261f; --color-ink-200: #3d392f; --color-ink-300: #4f4a3f; --color-ink-400: #989283;
+  --color-ink-500: #bcb5a4; --color-ink-600: #c9c3b4; --color-ink-700: #d6d1c3; --color-ink-800: #e5e1d4; --color-ink-900: #f1ede2;
+  --color-brand: #a9c8ea; --color-brand-hover: #91acc9; --color-brand-soft: #24313f; --color-brand-text: #a9c8ea; --color-on-brand: #14202e;
+  --color-blue-50: #24313f; --color-blue-200: #45576a; --color-blue-500: #a9c8ea; --color-blue-700: #a9c8ea; --color-blue-800: #c9d9e6;
 }

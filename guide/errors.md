@@ -28,6 +28,7 @@ in step with the codes in the control plane and core, so a new code needs a line
 | `invalid_request` | Fix the field the message names. |
 | `unknown_repo` | Register the repository first, on the Repos page. |
 | `ticket_already_in_job` | That ticket is already the job's own or among the tickets it also covers. |
+| `look_settled_nothing` | That look in Chrome checked none of the browser check's criteria, so there is nothing to add to the evidence. |
 | `ticket_not_found` | Check the key: Jira has the project but not that issue. For a task that is not in Jira, use a key whose project Jira does not have, and add a description. |
 | `session_file_too_large` | Nothing to do on the page: a session keeps files up to 2 MB. A bigger one stays in the session's folder on the runner, and the chat says where. |
 | `unknown_environment` | Use one of the environments the message lists, or add it to the repo's profile. |

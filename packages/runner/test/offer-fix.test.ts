@@ -31,6 +31,15 @@ describe('Send to fix offered from the chat (plan 46)', () => {
     expect(c.texts[0]).toMatch(/Send to fix/);
   });
 
+  it('at the PR approval with the pull request open, an offer is recorded too, for Send changes to Fix', async () => {
+    const job = jobs.prGate();
+    expect(job.prState).toBe('open');
+    const c = chat(job, [offer]);
+    await c.run();
+    expect(c.offers()).toEqual([{ change: 'Right-align totals on phones; rename the column to Refund amount.', kind: 'fix' }]);
+    expect(c.texts[0]).toMatch(/Send changes to Fix/);
+  });
+
   it('a reply that offers nothing records nothing', async () => {
     const c = chat(jobs.pushGate(), [{ text: 'On phones the cells are stacked.' }]);
     await c.run();
@@ -67,7 +76,13 @@ describe('Send to fix offered from the chat (plan 46)', () => {
 
   it('the system prompt says when to offer it', () => {
     const ctx: PhaseContext = { job: jobs.pushGate(), phase: getPhase(std, 'review'), attemptNo: 1, repoName: 'app', ticket: 't', plan: null, verification: null, review: null, feedbackKind: null, diff: null, changedFiles: [] };
-    expect(buildSystemPrompt(ctx)).toMatch(/offer_fix.*only when the operator asks for a change.*never for a question/s);
+    expect(buildSystemPrompt(ctx)).toMatch(/offer_fix.*when the operator asks for a change.*never for a question/s);
+  });
+
+  // Seen in a real job: the replies said "Press Send back to fix" to a question, and there was no button to press.
+  it('also offers it when the agent\'s own reply, even to a question, recommends sending a change to Fix', () => {
+    const ctx: PhaseContext = { job: jobs.pushGate(), phase: getPhase(std, 'review'), attemptNo: 1, repoName: 'app', ticket: 't', plan: null, verification: null, review: null, feedbackKind: null, diff: null, changedFiles: [] };
+    expect(buildSystemPrompt(ctx)).toMatch(/when your own reply recommends sending a change to Fix.*call `offer_fix` for it/s);
   });
 });
 

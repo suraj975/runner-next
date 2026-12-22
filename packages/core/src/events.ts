@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { JobId, PhaseRunId } from './ids.js';
-import { StoredJobConfigSchema, PROVIDERS, type JobConfig, type ProviderName } from './schemas.js';
+import { StoredJobConfigSchema, PROVIDERS, SettledCriterionSchema, MAX_SETTLED, type JobConfig, type ProviderName, type SettledCriterion } from './schemas.js';
 import { CommentAnswerSchema, FixCommentSchema, PrCommentSchema, PrReplyResultSchema, PR_COMMENTS_MAX, type CommentAnswer, type FixComment, type PrComment, type PrReplyResult } from './comments.js';
 import { MessageAttachmentsSchema, MessageFromSessionSchema, type MessageAttachment, type MessageFromSession } from './attachments.js';
 import { DomainSchema } from './domains.js';
@@ -68,7 +68,8 @@ export type JobEventBody =
   | { type: 'cost.recorded'; provider: string; model: string; usd: number; source: 'reported' | 'estimated'; inputTokens: number; outputTokens: number; cachedTokens: number }
   | { type: 'lease.released'; reason: 'released' | 'expired' | 'handover' }
   | { type: 'job.cancelled' }
-  | { type: 'ui_check.recorded'; artifactId: string; commit: string; passed: number; failed: number; notChecked: number }
+  /** `fromLook`: the look in Chrome whose settled criteria made this revision of the check (plan 68). */
+  | { type: 'ui_check.recorded'; artifactId: string; commit: string; passed: number; failed: number; notChecked: number; fromLook?: string }
   /** The operator went on without a browser check where the environment leaves the check to them. */
   | { type: 'ui_check.skipped' }
   /** The check session, or the runner for it, could not make the operator's check; the session and the job's apps are let go. */
@@ -86,7 +87,7 @@ export type JobEventBody =
   /** A phase asks for a look in the operator's Chrome (plan 52); `started` when its turn comes and the session opens. */
   | { type: 'browser_question.asked'; questionId: string; url: string; question: string }
   | { type: 'browser_question.started'; questionId: string }
-  | { type: 'browser_question.answered'; questionId: string; answer: string; screenshots: string[] }
+  | { type: 'browser_question.answered'; questionId: string; answer: string; screenshots: string[]; settled?: SettledCriterion[] }
   | { type: 'browser_question.blocked'; questionId: string; reason: BrowserQuestionBlockedReason; detail: string }
   /** The screenshots of the answer, stored as an artifact of kind `browser_question`. */
   | { type: 'browser_question.files'; questionId: string; artifactId: string }
@@ -169,7 +170,7 @@ export const JobEventSchema: z.ZodType<JobEvent> = z.discriminatedUnion('type', 
   e('cost.recorded', { provider: str, model: str, usd: nonneg, source: z.enum(['reported', 'estimated']), inputTokens: nonneg, outputTokens: nonneg, cachedTokens: nonneg }),
   e('lease.released', { reason: z.enum(['released', 'expired', 'handover']) }),
   e('job.cancelled', {}),
-  e('ui_check.recorded', { artifactId: str.min(1), commit: str.min(1), passed: z.number().int().nonnegative(), failed: z.number().int().nonnegative(), notChecked: z.number().int().nonnegative() }),
+  e('ui_check.recorded', { artifactId: str.min(1), commit: str.min(1), passed: z.number().int().nonnegative(), failed: z.number().int().nonnegative(), notChecked: z.number().int().nonnegative(), fromLook: str.min(1).optional() }),
   e('ui_check.skipped', {}),
   e('ui_check.blocked', { reason: z.enum(UI_CHECK_BLOCKS), detail: str.max(2000) }),
   e('ui_check.requested', {}),
@@ -181,7 +182,7 @@ export const JobEventSchema: z.ZodType<JobEvent> = z.discriminatedUnion('type', 
   e('terminal.attached', { by: str.min(1), purpose: z.enum(['session', 'ui_check', 'browser_question']).optional() }),
   e('browser_question.asked', { questionId: str.min(1), url: str.min(1).max(2000), question: str.min(1).max(1000) }),
   e('browser_question.started', { questionId: str.min(1) }),
-  e('browser_question.answered', { questionId: str.min(1), answer: str.min(1).max(4000), screenshots: z.array(str.min(1).max(1024)).max(10) }),
+  e('browser_question.answered', { questionId: str.min(1), answer: str.min(1).max(4000), screenshots: z.array(str.min(1).max(1024)).max(10), settled: z.array(SettledCriterionSchema).max(MAX_SETTLED).optional() }),
   e('browser_question.blocked', { questionId: str.min(1), reason: z.enum(BROWSER_QUESTION_BLOCKS), detail: str.max(2000) }),
   e('browser_question.files', { questionId: str.min(1), artifactId: str.min(1) }),
   e('terminal.detached', { reason: z.enum(['operator', 'exited']) }),

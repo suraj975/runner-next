@@ -5,8 +5,8 @@ import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  agentFor, allowedActions, DOMAIN_CHOICES, getPhase, lessonsForPhase, templateFor, modelFor, previousAgentPhase, skillChoices,
-  type JobId, type JobState, type McpServer, type MessageAttachment, type PhaseDef, type PhaseRunId, type RepoProfile,
+  agentFor, allowedActions, DOMAIN_CHOICES, resolveEnvironment, getPhase, lessonsForPhase, templateFor, modelFor, previousAgentPhase, skillChoices,
+  type Environment, type JobId, type JobState, type McpServer, type MessageAttachment, type PhaseDef, type PhaseRunId, type RepoProfile,
 } from '@runner-next/core';
 import type { AgentEvent, AgentSession, PhaseTool, ProviderAdapter, SessionOptions, ToolDecision } from '@runner-next/providers';
 import { ControlPlaneError, StaleLeaseError, type ActivityItem, type ControlPlaneClient } from './client.js';
@@ -14,7 +14,7 @@ import { createPolicy } from './policy.js';
 import { win } from './windows/load.js';
 import { codexHome } from './config.js';
 import { buildPhaseTools, OUTPUT_TOOLS, SubmitRejected, type FindingValidation, type PhaseToolSink } from './phase-tools.js';
-import { ticketsPhrase, buildPhasePrompt, buildSystemPrompt, gateContext, reminderFor, type PhaseContext } from './prompts.js';
+import { ticketsPhrase, buildPhasePrompt, buildSystemPrompt, gateContext, previewsContext, reminderFor, type PhaseContext } from './prompts.js';
 import { selectSkills, skillReport, SKILL_PHASES, type Skill, type SkillPhase } from './skills.js';
 import { connectorsNote, McpEnvMissingError, resolveServers, serversFor, withoutMcpEnv, type McpValues } from './mcp-servers.js';
 import type { InstallPackagesInput } from './install-packages.js';
@@ -632,6 +632,8 @@ export async function runDiscussionTurn(deps: AgentPhaseDeps, a: {
   messages: Array<{ messageId: string; body: string; attachments?: MessageAttachment[] }>; builderSessionId: string | null;
   /** Asks the operator's browser about a page, as a phase does; the chat's own looks are counted per turn. */
   askBrowser?: (url: string, question: string) => Promise<string>;
+  /** The job's current environment setting, when it changed after the claim; otherwise the profile's. */
+  environment?: Environment | null;
 }): Promise<void> {
   const { client } = deps;
   const report = (events: Array<Record<string, unknown> & { type: string }>) => client.report(a.job.id, a.generation, a.phaseRunId, events);
@@ -649,11 +651,13 @@ export async function runDiscussionTurn(deps: AgentPhaseDeps, a: {
     askBrowser: a.askBrowser ?? (async () => 'This runner has no browser to look with. Name the page and what to look for in your reply, and the operator looks.'),
     async offerFix(change, kind) {
       if (kind === 'plan' && !allowedActions(a.job).includes('updatePlan')) return 'Update the plan is not available now: the job is not past review or has no plan. Describe what was missed in your reply instead.';
-      if (kind === 'fix' && !allowedActions(a.job).includes('sendBackToFix')) return 'Send to fix is not available now: the job is not past review. Describe the change in your reply instead.';
+      // After the push, more changes go to Fix as a new round on the same pull request.
+      const afterPush = allowedActions(a.job).includes('continueJob');
+      if (kind === 'fix' && !afterPush && !allowedActions(a.job).includes('sendBackToFix')) return 'Send to fix is not available now: the job is not past review. Describe the change in your reply instead.';
       await client.activity(a.job.id, a.generation, a.phaseRunId, [{ kind: 'fix_offer', payload: { change, kind } }]);
       return kind === 'plan'
         ? 'The operator now sees Update the plan and Update the plan and fix with this line under your reply. Change nothing now: say in your reply what the plan will add; the analysis adds it.'
-        : 'The operator now sees a Send to fix button with this line under your reply. Change nothing now: say in your reply what you will change; Fix does it.';
+        : `The operator now sees a ${afterPush ? 'Send changes to Fix' : 'Send to fix'} button with this line under your reply. Change nothing now: say in your reply what you will change; Fix does it.`;
     },
     // The same tools as the phase, so the chat keeps the phase's session.
     proposeLesson: p => client.proposeLesson(a.job.id, a.generation, p),
@@ -697,6 +701,8 @@ export async function runDiscussionTurn(deps: AgentPhaseDeps, a: {
       review: review?.content ?? null, uiCheck: uiCheck?.content ?? null, verification: verification?.content ?? null,
     })}`;
   }
+  const apps = previewsContext(a.environment ?? resolveEnvironment(a.profile, a.job.config.environment), a.job.previews);
+  if (apps) context += `\n\n---\n${apps}`;
   const log = deps.log ?? (() => {});
   const said = await Promise.all(a.messages.map(async m => withFiles(m.body, await fetchMessageFiles(client, a.job.id, dirname(a.worktree), m.attachments, log))));
   await live.session.send(`The operator says:\n\n${said.join('\n\n')}${context}`);

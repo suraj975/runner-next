@@ -15,7 +15,7 @@ describe('several tickets in one job (plan 64)', () => {
     expect(created).toMatchObject({ type: 'job.created', alsoCovers: ['ABC-2', 'XYZ-9'] });
     expect(reduce(null, created!).alsoCovers).toEqual(['ABC-2', 'XYZ-9']);
     expect(replay(upTo(1)).alsoCovers).toEqual([]);
-    expect(REDUCER_VERSION).toBe(17);
+    expect(REDUCER_VERSION).toBeGreaterThanOrEqual(17);
   });
 
   it('at the plan approval a ticket is added and the chat is asked to cover it in the plan', () => {

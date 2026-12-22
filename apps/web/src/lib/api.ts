@@ -264,6 +264,7 @@ export const api = {
   events: (id: string) => request<{ events: StoredEvent[] }>('GET', `/jobs/${id}/events?limit=1000`).then(r => r.events),
   activity: (id: string) => request<{ items: ActivityItem[] }>('GET', `/jobs/${id}/activity?limit=1000`).then(r => r.items),
   command: (id: string, command: Command) => request<{ job: JobState }>('POST', `/jobs/${id}/commands`, command),
+  addLookToEvidence: (id: string, questionId: string) => request<{ job: JobState; artifactId: string }>('POST', `/jobs/${id}/browser-questions/${encodeURIComponent(questionId)}/evidence`),
   artifacts: (id: string) => request<{ artifacts: ArtifactMeta[] }>('GET', `/jobs/${id}/artifacts`).then(r => r.artifacts),
   artifact: (artifactId: string) => request<{ kind: string; revision: number; content: string }>('GET', `/artifacts/${artifactId}`),
   comments: (id: string) => request<{ comments: OperatorComment[] }>('GET', `/jobs/${id}/comments`).then(r => r.comments),

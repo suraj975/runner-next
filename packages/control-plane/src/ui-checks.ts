@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { allowedActions, type Actor, type JobId, type JobState } from '@runner-next/core';
+import { allowedActions, lookForEvidence, type Actor, type JobId, type JobState } from '@runner-next/core';
 import type { Dispatcher } from './dispatch.js';
 import type { EventStore } from './store.js';
 import { HttpError } from './auth.js';
@@ -128,8 +128,56 @@ export function completeHeldUiCheck(deps: UiCheckDeps, job: JobState, files: UiC
 
 export interface UiCheckDeps { store: EventStore; dispatcher: Dispatcher; repos: RepoStore; newId: () => string; clock: () => string }
 
+/**
+ * A new revision of the latest browser check with the criteria a look in Chrome settled (plan 68): each matched by its
+ * text, with what the look saw and its screenshots. Every file is copied, so the revision stands on its own.
+ */
+export function addLookToEvidence(deps: UiCheckDeps, jobId: string, questionId: string, actor: Actor): { job: JobState; artifactId: string; allowedActions: ReturnType<typeof allowedActions> } {
+  const job = requireJob(deps.store, jobId);
+  lookForEvidence(job, questionId);
+  const q = job.browserQuestions.find(x => x.questionId === questionId)!;
+  const latest = deps.store.latestArtifact(job.id as JobId, 'ui_check')!;
+  const prev = JSON.parse(deps.store.getArtifact(latest.artifactId)!.content) as UiCheck & { updatedFrom?: Array<{ questionId: string; at: string }> };
+  const bySettled = new Map(q.settled.map(c => [c.criterion.trim(), c]));
+  if (!prev.criteria.some(c => bySettled.has(c.criterion.trim()))) {
+    throw new HttpError(409, 'the look settled none of the browser check\'s criteria by their text', 'look_settled_nothing');
+  }
+  const now = deps.clock();
+  const ids = new Map<string, string>();
+  const files = deps.store.artifactFiles(latest.artifactId).map(f => { const id = deps.newId(); ids.set(f.id, id); return { ...f, id }; });
+  const shots = new Map<string, { fileId: string; name: string }>();
+  if (q.artifactId) {
+    for (const f of deps.store.artifactFiles(q.artifactId)) {
+      const id = deps.newId();
+      files.push({ ...f, id });
+      shots.set(f.name, { fileId: id, name: f.name });
+    }
+  }
+  const moved = (list: Array<{ fileId: string; name: string }>) => list.flatMap(f => ids.has(f.fileId) ? [{ fileId: ids.get(f.fileId)!, name: f.name }] : []);
+  const criteria = prev.criteria.map(c => {
+    const s = bySettled.get(c.criterion.trim());
+    if (!s) return { ...c, screenshots: moved(c.screenshots) };
+    return { ...c, status: s.status, observed: s.observed, screenshots: s.screenshots.flatMap(p => shots.get(basename(p)) ?? []), fromLook: { questionId, at: now } };
+  });
+  const check = {
+    ...prev, criteria,
+    ...(prev.screenshots ? { screenshots: moved(prev.screenshots) } : {}),
+    updatedFrom: [...(prev.updatedFrom ?? []), { questionId, at: now }],
+  };
+  const count = (st: string) => criteria.filter(c => c.status === st).length;
+  return deps.store.transaction(() => {
+    const a = deps.store.putArtifact(job.id, null, { kind: 'ui_check', content: JSON.stringify(check) });
+    for (const f of files) deps.store.putArtifactFile(a.artifactId, f, now);
+    const { state } = deps.dispatcher.operator(job.id as JobId, {
+      type: 'recordUiCheck', artifactId: a.artifactId, passed: count('passed'), failed: count('failed'), notChecked: count('not_checked'), fromLook: questionId,
+    }, actor);
+    return { job: state, artifactId: a.artifactId, allowedActions: allowedActions(state) };
+  });
+}
+
 export function registerUiCheckRoutes(app: FastifyInstance, deps: UiCheckDeps): void {
   app.post<{ Params: { id: string } }>('/jobs/:id/ui-checks', { bodyLimit: UI_CHECK_BODY_LIMIT }, async req => submitUiCheck(deps, req.params.id, req.body, req.actor));
+  app.post<{ Params: { id: string; questionId: string } }>('/jobs/:id/browser-questions/:questionId/evidence', async req => addLookToEvidence(deps, req.params.id, req.params.questionId, req.actor));
 
   app.get<{ Params: { id: string; fileId: string } }>('/artifacts/:id/files/:fileId', async (req, reply) => {
     const f = deps.store.getArtifactFile(req.params.id, req.params.fileId);

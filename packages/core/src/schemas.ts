@@ -58,12 +58,24 @@ export const StoredJobConfigSchema: z.ZodType<JobConfig, unknown> = JobConfigObj
 /** `holder`: on a start that failed because another job's app holds the port. */
 export interface Preview { status: 'starting' | 'ready' | 'failed'; url: string | null; detail: string | null; holder?: import('./events.js').PortHolder }
 
+/** A criterion of the browser check that a look in Chrome settled, named by its text (plan 68). */
+export const SettledCriterionSchema = z.object({
+  criterion: z.string().trim().min(1).max(1000),
+  status: z.enum(['passed', 'failed']),
+  observed: z.string().max(1000),
+  screenshots: z.array(z.string().min(1).max(1024)).max(10).default([]),
+}).strict();
+export type SettledCriterion = z.infer<typeof SettledCriterionSchema>;
+export const MAX_SETTLED = 20;
+
 export interface BrowserQuestion {
   questionId: string; phaseRunId: string | null; url: string; question: string;
   status: 'asked' | 'started' | 'answered' | 'blocked';
   answer: string | null; reason: string | null; detail: string | null;
   /** The paths the session saved its screenshots at, on the runner's machine; `artifactId` holds them once sent. */
   screenshots: string[]; artifactId: string | null;
+  /** The browser check's criteria the look settled; `inEvidence` once the operator added them to the check. */
+  settled: SettledCriterion[]; inEvidence: boolean;
 }
 
 export interface JobState {
@@ -121,6 +133,8 @@ export interface JobState {
   uiCheckAutoStart: 'due' | 'started' | null;
   /** The check a session submitted with screenshots named by file, kept as this artifact until the runner has sent the files. */
   uiCheckSubmitted: string | null;
+  /** The commit the latest browser check is of; null before the first. */
+  uiCheckCommit: string | null;
   /** Why the last check session could not check, until the next one starts or the job moves on. */
   uiCheckBlocked: { reason: import('./events.js').UiCheckBlockedReason; detail: string } | null;
   /** Times a failed browser check sent the job to Fix by itself; the repo's `browserCheck.maxFixRounds` caps it. */

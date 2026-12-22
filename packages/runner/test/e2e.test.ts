@@ -1162,6 +1162,31 @@ describe('runner end to end with the fake provider', { timeout: 120000 }, () => 
     expect(existsSync(join(r.dataDir, 'jobs', id, 'ui-check', 'secrets.env'))).toBe(false);
   });
 
+  // Seen in a real job: an app asked for during a chat reply started only after the reply, so the agent found nothing to look at.
+  it('an app asked for while the chat agent is replying starts before the reply ends (plan 69)', async () => {
+    env = await boot();
+    const free = () => new Promise<number>(resolve => { const srv = createServer(); srv.listen(0, '127.0.0.1', () => { const p = (srv.address() as { port: number }).port; srv.close(() => resolve(p)); }); });
+    const port = await free();
+    await env.op('PUT', '/repos/repo-1', { profile: { path: env.repo, verify: [{ name: 'test', command: 'test -f src/b.txt' }], environments: [{ name: 'Local', apps: [
+      { name: 'admin', command: `node -e "require('http').createServer((q, s) => s.end('admin')).listen(${port}, '127.0.0.1')"`, port },
+    ] }] } });
+    env.runner(new FakeAdapter(script({ discussion: () => [{ say: 'Looking' }, { sleep: 4000 }, { say: 'Done' }, { endTurn: { usd: 0.1 } }] })));
+    const id = await createJob(env);
+    await approveGate(env, id, 'plan');
+    await waitFor(env, id, at('waiting', 'push_gate'), 'push gate');
+    await env.op('POST', `/jobs/${id}/commands`, { type: 'message', body: 'Test the new page' });
+    await waitFor(env, id, j => j.job.replying === true, 'the reply under way');
+    await env.op('POST', `/jobs/${id}/commands`, { type: 'previewStart', app: 'admin' });
+    const ready = await waitFor(env, id, j => j.job.previews.admin?.status === 'ready', 'the app', 3500);
+    expect(ready.job.replying).toBe(true);
+    const types = (await events(env, id)).map(e => e.type);
+    expect(types.slice(types.lastIndexOf('message.queued'))).not.toContain('turn.ended');
+    await waitFor(env, id, j => !j.job.replying, 'the reply over');
+    expect((await env.op('GET', `/jobs/${id}`)).body.job.previews.admin.status).toBe('ready');
+    await env.op('POST', `/jobs/${id}/commands`, { type: 'previewStop', app: 'admin' });
+    for (const end = Date.now() + 5000; Date.now() < end && await portInUse(port); await new Promise(r => setTimeout(r, 50)));
+  });
+
   it('two apps of one job run side by side at a gate, stop one by one, and a second job is told who holds the port', async () => {
     env = await boot();
     const free = () => new Promise<number>(resolve => { const srv = createServer(); srv.listen(0, '127.0.0.1', () => { const p = (srv.address() as { port: number }).port; srv.close(() => resolve(p)); }); });

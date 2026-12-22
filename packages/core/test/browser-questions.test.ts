@@ -73,7 +73,7 @@ describe('a look from the chat, while the job waits (plan 52)', () => {
 describe('a look in the operator\'s Chrome from a phase (plan 52)', () => {
   it('records the question, and when its turn comes the check session is attached by the system', () => {
     let s = reported(analysing(), [ask('q1')]).state;
-    expect(s.browserQuestions).toEqual([{ questionId: 'q1', phaseRunId: 'pr1', url: 'https://uat-admin.example.com/settings', question: 'Same icon?', status: 'asked', answer: null, reason: null, detail: null, screenshots: [], artifactId: null }]);
+    expect(s.browserQuestions).toEqual([{ questionId: 'q1', phaseRunId: 'pr1', url: 'https://uat-admin.example.com/settings', question: 'Same icon?', status: 'asked', answer: null, reason: null, detail: null, screenshots: [], artifactId: null, settled: [], inEvidence: false }]);
     expect(s.terminal).toBeNull();
     const started = reported(s, [{ type: 'browser_question.started', questionId: 'q1' }]);
     expect(started.events.map(e => e.type)).toEqual(['browser_question.started', 'terminal.attached']);

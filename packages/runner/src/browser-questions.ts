@@ -12,7 +12,7 @@ const SHOT_TYPES: Record<string, string> = { jpg: 'image/jpeg', jpeg: 'image/jpe
 const LOGIN_KEYS = ['PREVIEW_LOGIN_EMAIL', 'PREVIEW_LOGIN_PASSWORD'];
 
 /** What the Chrome session is told: the page, the question, to do what it asks and no more (plan 57), and how to answer. */
-export function browserQuestionBrief(a: { ticketKey: string; jobId: string; questionId: string; url: string; question: string; testLogin: boolean; browser?: SessionBrowser }): string {
+export function browserQuestionBrief(a: { ticketKey: string; jobId: string; questionId: string; url: string; question: string; testLogin: boolean; browser?: SessionBrowser; criteria?: string[] }): string {
   const app = a.browser === 'app';
   return [
     `A phase of ticket ${a.ticketKey} (job id ${a.jobId}) needs something looked at or done on a page in the browser.`,
@@ -34,6 +34,7 @@ export function browserQuestionBrief(a: { ticketKey: string; jobId: string; ques
       ? '- Take a screenshot with take_screenshot of what answers the question, at most three, and give the saved paths in screenshots; send no image bytes. Read a saved file when you need to see how the page looks.'
       : '- Take a screenshot with save_to_disk true of what answers the question, at most three, and give the saved paths in screenshots; send no image bytes.',
     `- When you have the answer, call job_answer_browser_question once with jobId ${a.jobId}, questionId ${a.questionId}, the answer in a few plain sentences of what you saw, and the screenshots. Then stop.`,
+    ...settledBrief(a.criteria ?? []),
     `- If you cannot, call job_browser_question_blocked once with jobId ${a.jobId}, questionId ${a.questionId}, a reason and one line of detail, then stop. The reasons:`,
     app ? '  chrome_not_connected: you have no browser tools, or they answer that the tab is gone.' : '  chrome_not_connected: you have no Claude in Chrome tools, or no browser is connected.',
     app ? '  sign_in_needed: a sign-in page you cannot pass; name its host in the detail and say that the app browser is not signed in there.' : '  sign_in_needed: a sign-in page you cannot pass; name its host in the detail.',
@@ -41,8 +42,19 @@ export function browserQuestionBrief(a: { ticketKey: string; jobId: string; ques
   ].join('\n');
 }
 
+/** A chat look on the checked commit may settle criteria of the browser check; the operator can add them to it (plan 68). */
+function settledBrief(criteria: string[]): string[] {
+  if (criteria.length === 0) return [];
+  return [
+    '',
+    'The browser check of this code has these criteria:',
+    ...criteria.map((c, i) => `${i + 1}. ${c}`),
+    'If what you saw for the question settles any of them, also give them in settled: the criterion\'s text exactly as written above, passed or failed, one line of what you saw, and the paths of the screenshots that show it (list those in screenshots too). Only the ones you saw for yourself. Leave settled out when the question was about something else.',
+  ];
+}
+
 export interface AskInChromeDeps {
-  client: Pick<ControlPlaneClient, 'report' | 'uiCheckToken' | 'revokeUiCheckToken' | 'inbox' | 'browserQuestionFiles'>;
+  client: Pick<ControlPlaneClient, 'report' | 'uiCheckToken' | 'revokeUiCheckToken' | 'inbox' | 'browserQuestionFiles' | 'latestArtifact'>;
   controlPlaneUrl: string;
   /** Where the session's MCP config is written while it runs. */
   dir: string;
@@ -93,6 +105,7 @@ export async function askInChrome(d: AskInChromeDeps, q: { job: JobState; genera
     const { token, tokenId } = await d.client.uiCheckToken(jobId, q.generation);
     const mcpConfigPath = join(d.dir, 'mcp.json');
     const secretsFile = join(d.dir, 'secrets.env');
+    const criteria = await checkCriteria(d, q);
     const tab = await d.appTab?.(`${q.job.ticketKey} · question`, downloadsDirOf(d.shotsDir)) ?? null;
     // In the app browser the proxy types the test login, so it goes into the proxy's file and out of the session's environment.
     const env = await d.env();
@@ -111,7 +124,7 @@ export async function askInChrome(d: AskInChromeDeps, q: { job: JobState; genera
       ended = await d.runSession({
         mcpConfigPath, env: { ...env, TMPDIR: d.shotsDir }, signal: d.signal ? AbortSignal.any([d.signal, limit]) : limit,
         browser: tab ? 'app' : 'chrome', shotsDir: d.shotsDir,
-        brief: browserQuestionBrief({ ticketKey: q.job.ticketKey, jobId, questionId, url: q.url, question: q.question, testLogin: d.testLogin && (!!tab || process.platform !== 'win32'), browser: tab ? 'app' : 'chrome' }),
+        brief: browserQuestionBrief({ ticketKey: q.job.ticketKey, jobId, questionId, url: q.url, question: q.question, testLogin: d.testLogin && (!!tab || process.platform !== 'win32'), browser: tab ? 'app' : 'chrome', criteria }),
       });
     } finally {
       rmSync(mcpConfigPath, { force: true });
@@ -132,6 +145,13 @@ export async function askInChrome(d: AskInChromeDeps, q: { job: JobState; genera
     const at = d.queue.indexOf(entry);
     if (at >= 0) d.queue.splice(at, 1);
   }
+}
+
+/** The criteria of the job's browser check, for a look from the chat while the check is of the current commit. */
+async function checkCriteria(d: AskInChromeDeps, q: { job: JobState; phaseRunId: string | null }): Promise<string[]> {
+  if (q.phaseRunId !== null || !q.job.headCommit || q.job.uiCheckCommit !== q.job.headCommit) return [];
+  const check = await d.client.latestArtifact(q.job.id as JobId, 'ui_check');
+  return (JSON.parse(check?.content ?? '{}') as { criteria?: Array<{ criterion: string }> }).criteria?.map(c => c.criterion) ?? [];
 }
 
 async function giveUp(report: (events: Array<Record<string, unknown> & { type: string }>) => Promise<unknown>, questionId: string, reason: 'no_result' | 'timed_out', detail: string): Promise<string> {
