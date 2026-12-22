@@ -934,6 +934,10 @@ export async function runLoop(deps: RunnerDeps, signal: AbortSignal): Promise<vo
   const signIns = new SignInWorker({
     client, spawn: deps.spawnLogin ?? (provider => defaultSpawnLogin(codexHome(cfg))(provider)), log,
     onSignedIn: () => { greeted = false; models = null; },
+    // Claude takes the token over a sign-in, so the agent would go on as the token's account.
+    signedInNote: provider => provider === 'claude' && deps.env.CLAUDE_CODE_OAUTH_TOKEN
+      ? 'This runner still has CLAUDE_CODE_OAUTH_TOKEN in its environment, which Claude uses instead: remove it from runner.env and restart for jobs to use this account.'
+      : null,
   });
   signal.addEventListener('abort', () => signIns.stop(), { once: true });
   const sessions = new SessionWorker({

@@ -292,7 +292,13 @@ export function claudeModels(rows: Array<Pick<SdkModelInfo, 'value' | 'resolvedM
   const fallback = rows.find(r => r.value === 'default')?.resolvedModel;
   const listed = rows.filter(r => r.value !== 'default');
   const def = listed.find(r => r.resolvedModel === fallback)?.value;
-  return listed.map(r => ({ id: r.value, label: r.displayName, description: r.description, efforts: [...(r.supportedEffortLevels ?? [])], isDefault: r.value === def }));
+  return listed.map(r => ({ id: r.value, ...named(r.displayName, r.description), efforts: [...(r.supportedEffortLevels ?? [])], isDefault: r.value === def }));
+}
+
+/** Newer SDKs name a model "Opus" and put its version first in the description: "Opus 5.6 · For complex work". */
+function named(label: string, description: string): { label: string; description: string } {
+  const m = /^(\S.*?) · (.*)$/.exec(description);
+  return m && m[1]!.startsWith(`${label} `) ? { label: m[1]!, description: m[2]! } : { label, description };
 }
 
 export class ClaudeAdapter implements ProviderAdapter {

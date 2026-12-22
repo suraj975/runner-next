@@ -114,7 +114,7 @@ describe('Repos', () => {
     expect(within(block).getByRole('combobox', { name: 'Skill template' })).toBeTruthy();
     expect((within(block).getByRole('combobox', { name: 'Environment' }) as HTMLSelectElement).value).toBe('UAT');
     fireEvent.keyDown(within(block).getByRole('button', { name: 'Default agent' }), { key: 'Enter' });
-    fireEvent.click(screen.getByRole('menuitemradio', { name: /Opus 5\.5/ }));
+    fireEvent.click(screen.getByRole('menuitemradio', { name: /Opus 5\.6/ }));
     fireEvent.keyDown(within(block).getByRole('button', { name: 'Default review agent' }), { key: 'Enter' });
     fireEvent.click(screen.getByRole('menuitemradio', { name: /GPT-6\.1 Sol/ }));
     fireEvent.click(within(block).getByRole('switch', { name: /^Autopilot/ }));

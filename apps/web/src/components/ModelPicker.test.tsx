@@ -22,7 +22,7 @@ describe('ModelPicker', () => {
   it('shows the agent and model it is set to, and picks a model of another agent', () => {
     const onChange = vi.fn();
     render(<ModelPicker label="Model" agents={agents} value={{ provider: 'claude', model: 'opus' }} onChange={onChange} />);
-    expect(screen.getByRole('button', { name: /Model/ }).textContent).toContain('Claude · Opus 5.5');
+    expect(screen.getByRole('button', { name: /Model/ }).textContent).toContain('Claude · Opus 5.6');
     open(/Model/);
     expect(screen.getByText('Built-in list')).toBeTruthy();
     fireEvent.click(screen.getByRole('menuitemradio', { name: /GPT-6.1 Terra/ }));

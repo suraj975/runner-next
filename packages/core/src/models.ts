@@ -16,13 +16,13 @@ const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 
 /**
  * What the UI offers before any runner has reported its agents' lists: the top models of each, as their SDKs listed
- * them on 2026-11-24. A runner's report replaces it.
+ * them on 2026-12-22. A runner's report replaces it.
  */
 export const BUILTIN_MODELS: Record<'claude' | 'codex', ModelInfo[]> = {
   claude: [
     { id: 'fable', label: 'Fable 5.2', description: 'Most capable for the hardest and longest-running tasks', efforts: EFFORTS, isDefault: false },
-    { id: 'opus', label: 'Opus 5.5', description: 'Best for everyday, complex tasks', efforts: EFFORTS, isDefault: true },
-    { id: 'sonnet', label: 'Sonnet 5.5', description: 'Efficient for routine tasks', efforts: EFFORTS, isDefault: false },
+    { id: 'opus', label: 'Opus 5.6', description: 'Best for everyday, complex tasks', efforts: EFFORTS, isDefault: true },
+    { id: 'sonnet', label: 'Sonnet 5.6', description: 'Efficient for routine tasks', efforts: EFFORTS, isDefault: false },
     { id: 'haiku', label: 'Haiku 5.5', description: 'Fastest for quick answers', efforts: EFFORTS, isDefault: false },
   ],
   codex: [

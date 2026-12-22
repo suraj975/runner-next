@@ -223,4 +223,15 @@ describe('claudeModels', () => {
       { id: 'fable', label: 'Fable 5.2', description: 'Most capable', efforts: [], isDefault: false },
     ]);
   });
+
+  it('takes the version from the description when the SDK names a model without it', () => {
+    expect(claudeModels([
+      { value: 'default', resolvedModel: 'claude-opus-5-6', displayName: 'Default (recommended)', description: 'Opus 5.6 · For complex work and everyday tasks', supportedEffortLevels: ['low'] },
+      { value: 'opus', resolvedModel: 'claude-opus-5-6', displayName: 'Opus', description: 'Opus 5.6 · For complex work and everyday tasks', supportedEffortLevels: ['low'] },
+      { value: 'haiku', resolvedModel: 'claude-haiku-5-5', displayName: 'Haiku', description: 'Fastest for quick answers' },
+    ])).toEqual([
+      { id: 'opus', label: 'Opus 5.6', description: 'For complex work and everyday tasks', efforts: ['low'], isDefault: true },
+      { id: 'haiku', label: 'Haiku', description: 'Fastest for quick answers', efforts: [], isDefault: false },
+    ]);
+  });
 });

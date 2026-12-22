@@ -52,8 +52,8 @@ describe('New job', () => {
     render(<NewJobPage />);
     await screen.findByRole('option', { name: 'Web-App' });
     fireEvent.change(screen.getByPlaceholderText('ABC-123'), { target: { value: 'ABC-3811' } });
-    pick('Agent and model', /Opus 5\.5/);
-    expect(screen.getByRole('button', { name: 'Agent and model' }).textContent).toContain('Claude · Opus 5.5');
+    pick('Agent and model', /Opus 5\.6/);
+    expect(screen.getByRole('button', { name: 'Agent and model' }).textContent).toContain('Claude · Opus 5.6');
     pick('Review agent and model', /GPT-6\.1 Sol/);
     fireEvent.click(screen.getByRole('button', { name: 'Create job' }));
     await waitFor(() => expect(createJob).toHaveBeenCalled());
@@ -121,7 +121,7 @@ describe('New job', () => {
   it('without a pick it says so: the job uses the pre-selected Claude Sonnet', async () => {
     render(<NewJobPage />);
     await screen.findByRole('option', { name: 'Web-App' });
-    expect(within(screen.getByRole('region', { name: 'Agent' })).getByRole('button', { name: 'Agent and model' }).textContent).toContain('Claude · Sonnet 5.5');
+    expect(within(screen.getByRole('region', { name: 'Agent' })).getByRole('button', { name: 'Agent and model' }).textContent).toContain('Claude · Sonnet 5.6');
   });
 });
 
@@ -225,7 +225,7 @@ describe('New job starts from the repo\'s defaults', () => {
     render(<NewJobPage />);
     await screen.findByRole('option', { name: 'Opus-App' });
     fireEvent.change(screen.getByRole('combobox', { name: 'Repo' }), { target: { value: 'opus-app' } });
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Agent and model' }).textContent).toContain('Opus 5.5'));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Agent and model' }).textContent).toContain('Opus 5.6'));
     expect(screen.getByRole('button', { name: 'Review agent and model' }).textContent).toContain('GPT-6.1 Sol');
     expect((screen.getByRole('switch', { name: /^Autopilot/ }) as HTMLInputElement).getAttribute('aria-checked')).toBe('true');
     expect((screen.getByRole('switch', { name: /^Subagents/ }) as HTMLInputElement).getAttribute('aria-checked')).toBe('true');

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { parseLoginOutput, SignInWorker, type LoginProcess } from '../src/sign-in.js';
+import { loginEnv, parseLoginOutput, SignInWorker, type LoginProcess } from '../src/sign-in.js';
 
 class FakeLogin implements LoginProcess {
   written: string[] = [];
@@ -29,14 +29,14 @@ describe('parseLoginOutput', () => {
   });
 });
 
-function setup(list: () => Array<{ id: string; provider: 'claude' | 'codex'; status: string; code: string | null }>, timeoutMs = 60_000) {
+function setup(list: () => Array<{ id: string; provider: 'claude' | 'codex'; status: string; code: string | null }>, timeoutMs = 60_000, more: { linkTimeoutMs?: number; signedInNote?: (p: 'claude' | 'codex') => string | null } = {}) {
   const updates: Array<[string, Record<string, unknown>]> = [];
   const procs: FakeLogin[] = [];
   let signedIn = 0;
   const worker = new SignInWorker({
     client: { listSignIns: async () => list(), updateSignIn: async (id, body) => { updates.push([id, body]); } },
     spawn: () => { const p = new FakeLogin(); procs.push(p); return p; },
-    log: () => {}, onSignedIn: () => { signedIn++; }, timeoutMs,
+    log: () => {}, onSignedIn: () => { signedIn++; }, timeoutMs, ...more,
   });
   return { worker, updates, procs, signedIn: () => signedIn };
 }
@@ -92,5 +92,41 @@ describe('SignInWorker', () => {
     await new Promise(r => setTimeout(r, 40));
     expect(t.procs[0]!.killed).toBe(true);
     expect(t.updates.at(-1)).toEqual(['s5', { status: 'failed', detail: 'The sign-in was not finished in time.' }]);
+  });
+
+  it('a login that stops before showing a link fails with what it shows, not after ten minutes', async () => {
+    const t = setup(() => [{ id: 's6', provider: 'claude', status: 'pending', code: null }], 60_000, { linkTimeoutMs: 20 });
+    await t.worker.poll();
+    t.procs[0]!.say('\x1b[1mManaged settings require approval\x1b[0m\r\n\r\n❯ No, exit Claude Code\r\n  Yes, I trust these settings\r\n');
+    await new Promise(r => setTimeout(r, 40));
+    expect(t.procs[0]!.killed).toBe(true);
+    expect(t.updates.at(-1)).toEqual(['s6', { status: 'failed', detail: 'The login stopped before showing a sign-in link. It showed: Managed settings require approval / ❯ No, exit Claude Code / Yes, I trust these settings' }]);
+  });
+
+  it('a login that shows its link in time is not stopped', async () => {
+    const t = setup(() => [{ id: 's7', provider: 'claude', status: 'pending', code: null }], 60_000, { linkTimeoutMs: 20 });
+    await t.worker.poll();
+    t.procs[0]!.say(CLAUDE_OUT);
+    await new Promise(r => setTimeout(r, 40));
+    expect(t.procs[0]!.killed).toBe(false);
+    expect(t.updates.map(u => u[1].status)).toEqual(['waiting']);
+  });
+
+  it('says when a sign-in will not change the account the runner uses', async () => {
+    const t = setup(() => [{ id: 's8', provider: 'claude', status: 'waiting', code: null }], 60_000,
+      { signedInNote: p => p === 'claude' ? 'CLAUDE_CODE_OAUTH_TOKEN still decides.' : null });
+    await t.worker.poll();
+    t.procs[0]!.say(CLAUDE_OUT);
+    t.procs[0]!.say('abc#123\r\nLogin successful.\r\n');
+    t.procs[0]!.end(0);
+    await tick();
+    expect(t.updates.at(-1)).toEqual(['s8', { status: 'succeeded', detail: 'Login successful. CLAUDE_CODE_OAUTH_TOKEN still decides.' }]);
+  });
+});
+
+describe('loginEnv', () => {
+  it('runs the Claude login without the variables that sign Claude in another way, and opens no browser', () => {
+    const env = loginEnv('claude', { PATH: '/bin', CLAUDE_CODE_OAUTH_TOKEN: 't', ANTHROPIC_API_KEY: 'k', ANTHROPIC_AUTH_TOKEN: 'a', HOME: '/h' });
+    expect(env).toEqual({ PATH: '/bin', HOME: '/h', BROWSER: '/usr/bin/true' });
   });
 });

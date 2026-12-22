@@ -21,6 +21,8 @@ export interface SignInClient {
 
 const ANSI = /\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07/g;
 const TIMEOUT_MS = 10 * 60_000;
+/** A login prints its link within seconds; one that has not by then is waiting on a question it cannot be answered here. */
+const LINK_TIMEOUT_MS = 30_000;
 
 /** Where the operator signs in, from the login's own output; null until it has printed everything they need. */
 export function parseLoginOutput(provider: 'claude' | 'codex', output: string): { url: string; userCode: string | null; needsCode: boolean } | null {
@@ -35,16 +37,33 @@ export function parseLoginOutput(provider: 'claude' | 'codex', output: string): 
   return url ? { url, userCode: null, needsCode: true } : null;
 }
 
-const lastLine = (output: string) => output.replace(ANSI, '').split(/\r?\n/).map(l => l.trim()).filter(Boolean).at(-1) ?? '';
+const lines = (output: string) => output.replace(/\x1b\[\d*C/g, ' ').replace(ANSI, '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+const lastLine = (output: string) => lines(output).at(-1) ?? '';
+/** The end of a full-screen prompt, rules dropped, for the person to read on the Runners page. */
+const screen = (output: string) => lines(output).filter(l => !/^[─━-]+$/.test(l)).slice(-8).join(' / ').slice(0, 600);
+
+/**
+ * The login's environment. A token or API key in the runner's environment signs Claude in already; with an organisation's
+ * token the login first asks to approve its managed settings, a question no one here can answer, so none goes along.
+ */
+export function loginEnv(provider: 'claude' | 'codex', env: NodeJS.ProcessEnv): Record<string, string> {
+  const out = Object.fromEntries(Object.entries(env).filter((e): e is [string, string] => e[1] !== undefined));
+  if (provider === 'claude') for (const k of ['CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN']) delete out[k];
+  return { ...out, BROWSER: '/usr/bin/true' };
+}
 
 /**
  * Runs the agent sign-ins the operator starts on the Runners page: one login process per request, reporting where to
  * go, typing in a pasted code, and ending with the login's own result. Cancelled or expired requests stop their process.
  */
 export class SignInWorker {
-  private readonly active = new Map<string, { proc: LoginProcess; timer: NodeJS.Timeout }>();
+  private readonly active = new Map<string, { proc: LoginProcess; timer: NodeJS.Timeout; noLink: NodeJS.Timeout }>();
 
-  constructor(private readonly d: { client: SignInClient; spawn: SpawnLogin; log: (line: string) => void; onSignedIn: () => void; timeoutMs?: number }) {}
+  /** `signedInNote`: what to add when a sign-in will not change the account the runner's agent uses. */
+  constructor(private readonly d: {
+    client: SignInClient; spawn: SpawnLogin; log: (line: string) => void; onSignedIn: () => void; timeoutMs?: number; linkTimeoutMs?: number;
+    signedInNote?: (provider: 'claude' | 'codex') => string | null;
+  }) {}
 
   async poll(): Promise<void> {
     const open = await this.d.client.listSignIns();
@@ -65,6 +84,7 @@ export class SignInWorker {
     if (!a) return;
     this.active.delete(id);
     clearTimeout(a.timer);
+    clearTimeout(a.noLink);
     a.proc.kill();
   }
 
@@ -79,7 +99,12 @@ export class SignInWorker {
       this.end(id);
       void update({ status: 'failed', detail: 'The sign-in was not finished in time.' });
     }, this.d.timeoutMs ?? TIMEOUT_MS);
-    this.active.set(id, { proc, timer });
+    const noLink = setTimeout(() => {
+      if (shown || !this.active.has(id)) return;
+      this.end(id);
+      void update({ status: 'failed', detail: `The login stopped before showing a sign-in link. It showed: ${screen(output) || 'nothing'}` });
+    }, this.d.linkTimeoutMs ?? LINK_TIMEOUT_MS);
+    this.active.set(id, { proc, timer, noLink });
     proc.onData(text => {
       output = (output + text).slice(-16_384);
       const where = shown ? null : parseLoginOutput(provider, output);
@@ -92,8 +117,11 @@ export class SignInWorker {
       if (!this.active.has(id)) return;
       this.active.delete(id);
       clearTimeout(timer);
+      clearTimeout(noLink);
       const ok = code === 0;
-      void update({ status: ok ? 'succeeded' : 'failed', detail: lastLine(output) || (ok ? 'Signed in' : `the login exited (${code})`) });
+      const note = ok ? this.d.signedInNote?.(provider) : null;
+      const detail = lastLine(output) || (ok ? 'Signed in' : `the login exited (${code})`);
+      void update({ status: ok ? 'succeeded' : 'failed', detail: note ? `${detail} ${note}` : detail });
       if (ok) this.d.onSignedIn();
       this.d.log(`sign-in ${id}: ${provider} ${ok ? 'signed in' : `failed (${code})`}`);
     });
@@ -110,7 +138,7 @@ export function defaultSpawnLogin(codexHome: string): SpawnLogin {
       // Codex refuses a CODEX_HOME that does not exist, and a runner may sign Codex in before it ever ran it.
       mkdirSync(codexHome, { recursive: true, mode: 0o700 });
       // On Windows a bare `codex` is the npm `codex.cmd`, which spawn cannot run: use the real `codex.exe`.
-      const p = spawn(win()?.codexOptions.command ?? 'codex', ['login', '--device-auth'], { env: { ...process.env, CODEX_HOME: codexHome }, stdio: ['ignore', 'pipe', 'pipe'] });
+      const p = spawn(win()?.codexOptions.command ?? 'codex', ['login', '--device-auth'], { env: { ...loginEnv('codex', process.env), CODEX_HOME: codexHome }, stdio: ['ignore', 'pipe', 'pipe'] });
       const data: Array<(t: string) => void> = [];
       p.stdout.setEncoding('utf8').on('data', (t: string) => data.forEach(cb => cb(t)));
       p.stderr.setEncoding('utf8').on('data', (t: string) => data.forEach(cb => cb(t)));
@@ -122,7 +150,7 @@ export function defaultSpawnLogin(codexHome: string): SpawnLogin {
       };
     }
     // On Windows node-pty needs the program's full path ("File not found:" otherwise), as `claude auth status` does.
-    const p = pty.spawn(claudeCommand(process.env, process.platform), ['auth', 'login'], { cols: 200, rows: 40, env: { ...process.env, BROWSER: '/usr/bin/true' } as Record<string, string> });
+    const p = pty.spawn(claudeCommand(process.env, process.platform), ['auth', 'login'], { cols: 200, rows: 40, env: loginEnv('claude', process.env) });
     return {
       onData: cb => { p.onData(cb); },
       onExit: cb => { p.onExit(e => cb(e.exitCode)); },
