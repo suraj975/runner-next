@@ -15,7 +15,7 @@ afterEach(async () => { await s?.app.close(); });
 const MIN = 60_000;
 const SLACK = 'https://hooks.slack.com/services/T000/B000/never-in-the-database';
 const TEAMS = 'https://prod-12.westeurope.logic.azure.com/workflows/abc/triggers/manual/paths/invoke?sig=never-in-the-database';
-const DEFAULTS = { browser: false, chat: false, chatKind: 'slack', kinds: ['plan_approval', 'push_approval', 'question', 'browser_check', 'stopped', 'pr_merged', 'pr_comments'], scope: 'mine', remindAfterMinutes: 30, quiet: null, linkBase: null };
+const DEFAULTS = { browser: false, chat: false, chatKind: 'slack', sessions: true, kinds: ['plan_approval', 'push_approval', 'question', 'browser_check', 'stopped', 'pr_merged', 'pr_comments'], scope: 'mine', remindAfterMinutes: 30, quiet: null, linkBase: null };
 
 /** A server whose clock moves a millisecond per reading and by `advance`. */
 function clocked(opts: Parameters<typeof testServer>[0] = {}) {
@@ -74,7 +74,7 @@ describe('GET /attention', () => {
     const working = (await createJob(s, { ticketKey: 'ABC-3' })).id;
     const done = (await createJob(s, { ticketKey: 'ABC-4' })).id;
     const cancelled = (await createJob(s, { ticketKey: 'ABC-5' })).id;
-    expect((await alice('GET', '/attention')).json()).toEqual({ attention: [] });
+    expect((await alice('GET', '/attention')).json()).toEqual({ attention: [], news: [] });
 
     runnerOf(second).toPlanGate();
     const planAt = s.store.eventsAfter(second, 0, 100).at(-1)!.event.at;
@@ -520,7 +520,7 @@ describe('the control plane started for real', () => {
       const call = (method: string, path: string, body?: unknown) => fetch(server.url + path, {
         method, headers: { authorization: `Bearer ${token}`, ...(body ? { 'content-type': 'application/json' } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}),
       });
-      expect(await (await call('GET', '/attention')).json()).toEqual({ attention: [] });
+      expect(await (await call('GET', '/attention')).json()).toEqual({ attention: [], news: [] });
       await call('PUT', '/me/notifications', { ...DEFAULTS, chat: true });
       expect((await call('PUT', '/me/notifications/webhook', { url: SLACK })).status).toBe(200);
       expect((await call('POST', '/me/notifications/test')).status).toBe(200);

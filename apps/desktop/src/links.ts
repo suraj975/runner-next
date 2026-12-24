@@ -32,6 +32,13 @@ export function addressFor(typed: string): string | null {
 /** Whether the app stays when its last window closes: in the Dock on macOS, in the tray elsewhere, and not where there is neither. */
 export const staysWithoutWindows = (platform: NodeJS.Platform, hasTray: boolean): boolean => platform === 'darwin' || hasTray;
 
+/**
+ * Whether closing the board's window hides it (plan 75). The page has the sign-in and the rules for what to tell, so it
+ * goes on in the background and its notifications arrive.
+ */
+export const closeHides = (a: { platform: NodeJS.Platform; hasTray: boolean; quitting: boolean; showsBoard: boolean }): boolean =>
+  !a.quitting && a.showsBoard && staysWithoutWindows(a.platform, a.hasTray);
+
 /** Whether a click on the tray icon opens the window. On macOS a click opens the icon's menu, as menu bar icons do. */
 export const trayClickOpens = (platform: NodeJS.Platform): boolean => platform !== 'darwin';
 

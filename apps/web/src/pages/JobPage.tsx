@@ -42,7 +42,8 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '../components/shadcn/resizable';
 import { cn } from '../lib/utils';
 import { describeAgent, ModelPicker } from '../components/ModelPicker';
-import { QuestionPicker } from '../components/QuestionPicker';
+import { QuestionBox } from '../components/QuestionBox';
+import { questionTalk } from '../lib/question-talk';
 import { DomainRequest } from '../components/DomainRequest';
 import { Composer } from '../components/Composer';
 import { useModels, CODEX_NO_SUBAGENTS } from '../lib/models';
@@ -259,7 +260,7 @@ export function JobPage({ id, file }: { id: string; file?: string }) {
   const gateOpen = can('decideGate') && !!job.gate && !atPrGate && !!view.gateSubject;
   const summary: ProofItem[] = job.gate === 'push_gate' ? proof(evidence, job.headCommit, job.uiCheckSkippedBy)
     : job.gate === 'plan' ? [{ ok: null, text: `Plan revision ${job.planRevision}${job.planReadiness === 'needs_decision' ? ' · has decisions for you' : ''}` }] : [];
-  const status = job.pendingQuestionId ? 'Waiting for your answer' : working ? `Working · ${TITLES[job.phase ?? ''] ?? job.phase}` : job.status === 'waiting' ? `Waiting for you · ${TITLES[job.gate ?? ''] ?? job.gate ?? ''}`
+  const status = job.askedBack ? 'The agent is replying to you' : job.pendingQuestionId ? 'Waiting for your answer' : working ? `Working · ${TITLES[job.phase ?? ''] ?? job.phase}` : job.status === 'waiting' ? `Waiting for you · ${TITLES[job.gate ?? ''] ?? job.gate ?? ''}`
     : job.status === 'paused' ? 'Paused' : checkRuns(job) ? 'Browser check running' : awaitsOperatorCheck(job) ? inAppWords('Waiting for you · check it in your Chrome') : job.status === 'needs_input' ? job.reason === 'preflight_failed' ? 'Could not start: fix the problem above, then Retry' : 'Stopped: needs your input' : job.status === 'done' ? 'Done' : job.status === 'cancelled' ? 'Cancelled' : job.status === 'queued' ? 'Queued for a runner' : '';
 
   // Review comments get their own section, so a long review never pushes the chat out of view.
@@ -325,6 +326,8 @@ export function JobPage({ id, file }: { id: string; file?: string }) {
     <TurnCard job={job} jobs={jobs} allowed={barActions} gateSubject={view.gateSubject} summary={summary} send={send} addTicket={addTicket} onOpen={openTab}
       onStopAndRetry={holder => void stopHolderAnd(holder, { type: 'retry' })}>{trustedInputs}</TurnCard>
   );
+  const askBack = (body: string, attachmentIds?: string[]) =>
+    commandOrThrow({ type: 'askBack', questionId: job.pendingQuestionId!, body, ...(attachmentIds ? { attachmentIds } : {}) });
   const attention = (
     <>
       {!wide && trustedInputs && <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-[13px] text-ink-900">{trustedInputs}</div>}
@@ -334,9 +337,10 @@ export function JobPage({ id, file }: { id: string; file?: string }) {
           allow={async scope => { await api.addAllowedDomain(pendingQuestion.domain!.host, scope === 'repo' ? job.repoId : undefined); }}
           answer={answer => send({ type: 'answer', questionId: job.pendingQuestionId!, answer })} />
       )}
-      {can('answer') && job.pendingQuestionId && pendingQuestion?.questionId === job.pendingQuestionId && !pendingQuestion.domain && (
-        <AnswerBox question={pendingQuestion.question} options={pendingQuestion.options}
-          onAnswer={answer => send({ type: 'answer', questionId: job.pendingQuestionId!, answer })} />
+      {(can('answer') || job.askedBack) && job.pendingQuestionId && pendingQuestion?.questionId === job.pendingQuestionId && !pendingQuestion.domain && (
+        <QuestionBox key={job.pendingQuestionId} question={pendingQuestion.question} options={pendingQuestion.options}
+          talk={questionTalk(events, job.pendingQuestionId, job.askedBack)} replying={job.askedBack !== null} onAskBack={askBack}
+          onAnswer={answer => commandOrThrow({ type: 'answer', questionId: job.pendingQuestionId!, answer })} />
       )}
       {operatorBlock}
       {unsentComments > 0 && current !== 'comments' && (
@@ -403,7 +407,7 @@ export function JobPage({ id, file }: { id: string; file?: string }) {
     ...(can('continueJob') ? { fixLabel: 'Send changes to Fix' } : {}),
   };
   const composer = (fixed: boolean, strip?: ReactNode) => (
-    <Composer canSend={can('message')} onSend={(body, attachmentIds) => commandOrThrow({ type: 'message', body, ...(attachmentIds ? { attachmentIds } : {}) })}
+    <Composer canSend={can('message')} onSend={can('askBack') ? askBack : (body, attachmentIds) => commandOrThrow({ type: 'message', body, ...(attachmentIds ? { attachmentIds } : {}) })}
       fixed={fixed} modelPill={modelPill} upload={uploadForChat} answersOnly={ended}
       {...(strip ? { strip, apps: operatorCheck ? null : appsBar(true) } : {})}
       onSendBackToFix={can('sendBackToFix') ? (body, attachmentIds) => commandOrThrow({ type: 'sendBackToFix', body, ...(attachmentIds ? { attachmentIds } : {}) }) : undefined}
@@ -505,7 +509,7 @@ export function JobPage({ id, file }: { id: string; file?: string }) {
           </div></div>
           <StepRail job={job} allowed={barActions} send={send} />
         </div>
-        <div className="mx-auto box-content max-w-[800px] space-y-3 px-6 pt-3 empty:hidden">{attention}</div>
+        <div className="mx-auto w-full max-w-[848px] space-y-3 px-6 pt-3 empty:hidden">{attention}</div>
         <ActivityStream items={activity} messages={messages} checks={checks} questions={job.browserQuestions} lookEvidence={lookEvidence} phaseLabel={phaseLabel} stoppedBy={stoppedBy} work={work} messageWaitsFor={messageWaitsFor(job, events)} fixOffer={fixOffer} className="min-h-0 flex-1 px-6" />
         {composer(false, strip)}
       </main>
@@ -567,7 +571,7 @@ export function JobPage({ id, file }: { id: string; file?: string }) {
             <span className="rounded-md bg-brand px-3 py-1.5 text-sm font-medium text-on-brand">Review</span>
           </button>
         )}
-        <ActionBar allowed={barActions} gate={job.gate} gateSubject={view.gateSubject} phases={phases} send={send} showGate={false} only={turn === 'stop' ? PHONE_MAIN_ACTIONS.filter(a => a !== 'retry') : PHONE_MAIN_ACTIONS} />
+        <ActionBar allowed={barActions} gate={job.gate} gateSubject={view.gateSubject} phases={phases} send={send} showGate={false} only={turn === 'stop' || job.pendingQuestionId ? PHONE_MAIN_ACTIONS.filter(a => a !== 'retry') : PHONE_MAIN_ACTIONS} />
         {attention}
       </div>
       <div className="px-4">
@@ -605,7 +609,7 @@ export function JobPage({ id, file }: { id: string; file?: string }) {
             {(PHONE_DRAWER_ACTIONS.some(a => allowedActions.includes(a)) || preview) && (
               <section aria-label="Job actions" className="space-y-2">
                 <h3 className="text-[11px] font-semibold tracking-[0.06em] text-ink-500 uppercase">Actions</h3>
-                <ActionBar allowed={barActions} gate={job.gate} gateSubject={view.gateSubject} phases={phases} send={async c => { await send(c); setSheet(null); }} showGate={false} only={PHONE_DRAWER_ACTIONS}>{preview}</ActionBar>
+                <ActionBar allowed={barActions} gate={job.gate} gateSubject={view.gateSubject} phases={phases} send={async c => { await send(c); setSheet(null); }} showGate={false} only={job.pendingQuestionId ? ['retry', ...PHONE_DRAWER_ACTIONS] : PHONE_DRAWER_ACTIONS}>{preview}</ActionBar>
               </section>
             )}
             <section aria-label="Sections" className="overflow-hidden rounded-xl border border-ink-200">
@@ -821,15 +825,6 @@ export function PhaseList({ job }: { job: JobState }) {
 function downloads(events: StoredEvent[]): Downloads | null {
   const last = [...events].reverse().find(e => e.event.type === 'attachments.downloaded')?.event as Extract<StoredEvent['event'], { type: 'attachments.downloaded' }> | undefined;
   return last ? { downloaded: last.downloaded, failed: last.failed, ...(last.noText ? { noText: last.noText } : {}) } : null;
-}
-
-function AnswerBox({ question, options, onAnswer }: { question: string; options: string[]; onAnswer: (a: string) => Promise<void> }) {
-  return (
-    <section aria-label="The agent asks" className="space-y-2 rounded-xl border border-amber-200 bg-amber-50 p-3">
-      <p className="text-[13px] font-semibold text-ink-900">The agent asks</p>
-      <QuestionPicker questions={[{ question, options }]} submitLabel="Answer" onSubmit={async ([a]) => { await onAnswer(a!); }} />
-    </section>
-  );
 }
 
 function ConfigSummary({ config, revision, environment, baseBranch }: { config: JobConfig; revision: number; environment: string | null; baseBranch: string | null }) {

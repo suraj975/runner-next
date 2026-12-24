@@ -2,11 +2,11 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { useState } from 'react';
 import { render, screen, fireEvent, cleanup, within, waitFor } from '@testing-library/react';
-import { entryKey, linkBaseOf, newEntries, tabTitle, waited, wanted, type AttentionEntry, type NotificationSettings, type NotificationsView } from '../lib/attention';
+import { entryKey, linkBaseOf, newEntries, newsKey, tabTitle, waited, wanted, wantedNews, type AttentionEntry, type NewsEntry, type NotificationSettings, type NotificationsView } from '../lib/attention';
 
 globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
 
-const DEFAULTS: NotificationSettings = { browser: false, chat: false, chatKind: 'slack', kinds: ['plan_approval', 'push_approval', 'question', 'stopped', 'pr_merged'], scope: 'mine', remindAfterMinutes: 30, quiet: null, linkBase: null };
+const DEFAULTS: NotificationSettings = { browser: false, chat: false, chatKind: 'slack', sessions: true, kinds: ['plan_approval', 'push_approval', 'question', 'stopped', 'pr_merged'], scope: 'mine', remindAfterMinutes: 30, quiet: null, linkBase: null };
 const ADDRESS = 'https://hooks.slack.com/services/T000/B000/never-on-the-page';
 const SINCE = new Date(Date.now() - 41 * 60_000 - 5_000).toISOString();
 const entry = (over: Partial<AttentionEntry> = {}): AttentionEntry => ({
@@ -14,6 +14,7 @@ const entry = (over: Partial<AttentionEntry> = {}): AttentionEntry => ({
 });
 
 let waiting: AttentionEntry[] = [];
+let news: NewsEntry[] = [];
 let view: NotificationsView = { settings: DEFAULTS, webhookSet: false, lastFailure: null };
 const saveNotifications = vi.fn(async (s: NotificationSettings) => (view = { ...view, settings: s, webhookSet: view.webhookSet && s.chatKind === view.settings.chatKind }));
 const setNotificationWebhook = vi.fn(async (_url: string) => (view = { ...view, webhookSet: true }));
@@ -21,7 +22,7 @@ const removeNotificationWebhook = vi.fn(async () => (view = { ...view, webhookSe
 const testNotification = vi.fn(async () => ({ sent: true }));
 vi.mock('../lib/api', () => ({
   api: {
-    attention: vi.fn(async () => waiting),
+    attention: vi.fn(async () => ({ attention: waiting, news })),
     notifications: vi.fn(async () => view),
     saveNotifications: (s: NotificationSettings) => saveNotifications(s),
     setNotificationWebhook: (url: string) => setNotificationWebhook(url),
@@ -50,6 +51,8 @@ function Bell() {
 
 beforeEach(() => {
   waiting = [];
+  news = [];
+  window.location.hash = '';
   view = { settings: DEFAULTS, webhookSet: false, lastFailure: null };
   shown.length = 0;
   made.length = 0;
@@ -221,6 +224,104 @@ describe('system notifications', () => {
   });
 });
 
+describe('sessions and finished jobs (plan 75)', () => {
+  const at = '2026-12-24T10:00:00.000Z';
+  const replied: NewsEntry = { kind: 'session_replied', title: 'Session: Claude replied', line: 'How the refund export picks its status', at, sessionId: 's1', mine: true };
+  const finished: NewsEntry = { kind: 'finished', title: 'DEMO-1: Finished', line: 'Done', at, jobId: 'j9', mine: true };
+  const start = async (over: Partial<NotificationSettings> = {}) => {
+    view = { ...view, settings: { ...DEFAULTS, browser: true, ...over } };
+    FakeNotification.permission = 'granted';
+    render(<Bell />);
+    await screen.findByRole('button', { name: 'Notifications: nothing waits' });
+    await new Promise(r => setTimeout(r, 30));
+  };
+  const settle = () => new Promise(r => setTimeout(r, 40));
+
+  it('the settings choose them', () => {
+    expect(wantedNews(DEFAULTS, replied)).toBe(true);
+    expect(wantedNews({ ...DEFAULTS, sessions: false }, replied)).toBe(false);
+    expect(wantedNews(DEFAULTS, finished)).toBe(false);
+    expect(wantedNews({ ...DEFAULTS, kinds: ['finished'] }, finished)).toBe(true);
+    expect(wantedNews({ ...DEFAULTS, kinds: ['finished'] }, { ...finished, mine: false })).toBe(false);
+  });
+
+  it('a reply is told once and opens its session; the bell does not count it', async () => {
+    await start();
+    news = [replied];
+    await waitFor(() => expect(shown).toEqual([{ title: replied.title, body: replied.line, tag: newsKey(replied) }]));
+    await settle();
+    expect(shown).toHaveLength(1);
+    expect(screen.getByRole('button', { name: 'Notifications: nothing waits' })).toBeTruthy();
+    made[0]!.onclick?.();
+    expect(window.location.hash).toBe('#/sessions/s1');
+    news = [{ ...replied, at: '2026-12-24T10:05:00.000Z' }];
+    window.location.hash = '';
+    await waitFor(() => expect(shown).toHaveLength(2));
+  });
+
+  it('news from before the page opened is not told', async () => {
+    news = [replied];
+    await start();
+    expect(shown).toEqual([]);
+  });
+
+  it('nothing is told about the session or job being looked at, unless the window is in the background', async () => {
+    const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    try {
+      await start();
+      window.location.hash = '#/sessions/s1';
+      news = [replied];
+      await settle();
+      window.location.hash = '#/jobs/j1';
+      waiting = [entry()];
+      await screen.findByRole('button', { name: 'Notifications: 1 waiting' });
+      expect(shown).toEqual([]);
+      focus.mockReturnValue(false);
+      waiting = [entry({ since: at })];
+      await waitFor(() => expect(shown).toHaveLength(1));
+    } finally {
+      focus.mockRestore();
+    }
+  });
+});
+
+describe('what I am told about (plan 75)', () => {
+  it('three switches: a job needs me with its kinds, a session replied, a job finished', async () => {
+    render(<Bell />);
+    const dialog = within(await openSettings());
+    fireEvent.click(dialog.getByRole('switch', { name: /A session replied or failed/ }));
+    await waitFor(() => expect(saveNotifications).toHaveBeenLastCalledWith(expect.objectContaining({ sessions: false })));
+    fireEvent.click(dialog.getByRole('switch', { name: /A job finished/ }));
+    await waitFor(() => expect(saveNotifications).toHaveBeenLastCalledWith(expect.objectContaining({ kinds: [...DEFAULTS.kinds, 'finished'] })));
+    fireEvent.click(dialog.getByRole('switch', { name: /A job needs me/ }));
+    await waitFor(() => expect(saveNotifications).toHaveBeenLastCalledWith(expect.objectContaining({ kinds: ['finished'] })));
+    expect(dialog.queryByRole('checkbox', { name: 'Stopped' })).toBeNull();
+    fireEvent.click(dialog.getByRole('switch', { name: /A job needs me/ }));
+    await waitFor(() => expect(view.settings.kinds).toEqual(['plan_approval', 'push_approval', 'question', 'browser_check', 'stopped', 'pr_merged', 'pr_comments', 'finished']));
+  });
+
+  it('a test notification, once they are on', async () => {
+    FakeNotification.permission = 'granted';
+    render(<Bell />);
+    const dialog = within(await openSettings());
+    expect(dialog.queryByRole('button', { name: 'Send a test notification' })).toBeNull();
+    fireEvent.click(dialog.getByRole('switch', { name: /System notifications/ }));
+    fireEvent.click(await dialog.findByRole('button', { name: 'Send a test notification' }));
+    expect(shown).toMatchObject([{ title: 'Runner Next' }]);
+    expect((await dialog.findByRole('status')).textContent).toContain('System Settings');
+  });
+
+  it('a test the browser no longer allows says so', async () => {
+    view = { ...view, settings: { ...DEFAULTS, browser: true } };
+    FakeNotification.permission = 'denied';
+    render(<Bell />);
+    const dialog = within(await openSettings());
+    fireEvent.click(await dialog.findByRole('button', { name: 'Send a test notification' }));
+    expect(shown).toEqual([]);
+    expect((await dialog.findByRole('alert')).textContent).toContain('does not allow notifications');
+  });
+});
+
 describe('notification settings', () => {
   it('the switches and choices save as they change, with the web app\'s own address for the link', async () => {
     render(<Bell />);
@@ -234,7 +335,7 @@ describe('notification settings', () => {
     await waitFor(() => expect(saveNotifications).toHaveBeenLastCalledWith(expect.objectContaining({ remindAfterMinutes: null })));
     fireEvent.change(within(dialog).getByRole('combobox', { name: 'Which jobs' }), { target: { value: 'all' } });
     await waitFor(() => expect(saveNotifications).toHaveBeenLastCalledWith(expect.objectContaining({ scope: 'all' })));
-    fireEvent.click(within(dialog).getByRole('checkbox', { name: 'Finished' }));
+    fireEvent.click(within(dialog).getByRole('switch', { name: /A job finished/ }));
     await waitFor(() => expect(saveNotifications).toHaveBeenLastCalledWith(expect.objectContaining({ kinds: ['plan_approval', 'push_approval', 'question', 'stopped', 'pr_merged', 'finished'] })));
     fireEvent.click(within(dialog).getByRole('checkbox', { name: 'Stopped' }));
     await waitFor(() => expect(saveNotifications).toHaveBeenLastCalledWith(expect.objectContaining({ kinds: ['plan_approval', 'push_approval', 'question', 'pr_merged', 'finished'] })));

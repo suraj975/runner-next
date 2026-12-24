@@ -10,7 +10,8 @@ export class SubmitRejected extends Error {}
 
 export interface PhaseToolSink {
   submitOutput(output: string, content: string): Promise<void>;
-  askOperator(question: string, options: string[]): Promise<string>;
+  /** The operator's answer, or what to tell the agent when they asked back first (plan 75); `reply` explains what they asked back last. */
+  askOperator(question: string, options: string[], reply?: string): Promise<string | { askedBack: string }>;
   validateFindings?(v: FindingValidation): Promise<void>;
   /** Sends a lesson proposal to the control plane; false when the same lesson is already there. */
   proposeLesson?(p: { text: string; source: 'answer' | 'sent_back'; why: string }): Promise<boolean>;
@@ -95,7 +96,10 @@ export const ReviewSchema = z.object({
   }).strict()).default([]),
 }).strict().refine(r => r.verdict === 'approve' || r.findings.length > 0, { message: 'request_changes needs at least one finding', path: ['findings'] });
 
-export const AskOperatorSchema = z.object({ question: z.string().min(1), options: z.array(z.string()) }).strict();
+export const AskOperatorSchema = z.object({
+  question: z.string().min(1), options: z.array(z.string()),
+  reply: z.string().trim().min(1).max(4000).optional().describe('Only when the operator asked back about your last question: your explanation to them, in plain words'),
+}).strict();
 
 /** What the UI check agent reports; screenshots are file names the browser saved in this check's folder. */
 export const UiCheckReportSchema = z.object({
@@ -176,12 +180,13 @@ export function buildPhaseTools(phase: PhaseDef, sink: PhaseToolSink): { tools: 
   const proposeLesson = sink.proposeLesson?.bind(sink);
   tools.push({
     name: 'ask_operator',
-    description: 'Ask the human operator a question you cannot answer from the code. Blocks until they answer.',
+    description: 'Ask the human operator a question you cannot answer from the code. Blocks until they answer. They may ask back first: then call it again with your explanation in `reply`.',
     schema: AskOperatorSchema,
     async handler(input) {
       const parsed = AskOperatorSchema.safeParse(input);
       if (!parsed.success) return { ok: false, text: issues(parsed.error) };
-      const answer = await sink.askOperator(parsed.data.question, parsed.data.options);
+      const answer = await sink.askOperator(parsed.data.question, parsed.data.options, parsed.data.reply);
+      if (typeof answer !== 'string') return { ok: true, text: answer.askedBack };
       return { ok: true, text: proposeLesson ? `${answer}\n\n${LESSON_HINT}` : answer };
     },
   });

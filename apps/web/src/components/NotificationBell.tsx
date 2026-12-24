@@ -1,41 +1,46 @@
 import { useEffect, useRef, useState } from 'react';
 import { ATTENTION_LABELS } from '@runner-next/core';
 import { api } from '../lib/api';
-import { entryKey, newEntries, tabTitle, waited, wanted, type AttentionEntry, type NotificationsView } from '../lib/attention';
+import { entryKey, lookingAt, newEntries, newsKey, newsPath, tabTitle, waited, wanted, wantedNews, type AttentionEntry, type NotificationsView } from '../lib/attention';
 import { desktop } from '../lib/desktop';
 import { go } from '../lib/router';
 import { Popover, PopoverContent, PopoverTrigger } from './shadcn/popover';
 import { NotificationSettingsDialog } from './NotificationSettings';
 
-/** A system notification for one new entry; a click brings the app forward and opens the job. */
-function show(e: AttentionEntry): void {
-  const n = new Notification(`${e.ticketKey}: ${ATTENTION_LABELS[e.kind]}`, { body: e.line, tag: entryKey(e) });
-  n.onclick = () => { desktop()?.show(); window.focus(); go(`/jobs/${e.jobId}`); n.close(); };
+/** A system notification, unless its page is in front of the person; a click brings the app forward and opens that page. */
+function show(title: string, body: string, tag: string, path: string): void {
+  if (lookingAt(path)) return;
+  const n = new Notification(title, { body, tag });
+  n.onclick = () => { desktop()?.show(); window.focus(); go(path); n.close(); };
 }
 
 /**
  * The bell in the header: how many jobs wait for an operator, the list, and the way to the notification settings.
  * It also keeps the count in the tab title (and, in the desktop app, on its Dock badge and tray) and shows a system notification for an entry that was not there before,
- * when the user switched those on and the browser allows them.
+ * when the user switched those on and the browser allows them. A session's reply and a finished job are told the same way
+ * and not listed: they wait for nobody (plan 75).
  */
 export function NotificationBell({ pollMs = 5000, settingsOpen, onSettingsOpen }: { pollMs?: number; settingsOpen: boolean; onSettingsOpen: (open: boolean) => void }) {
   const [entries, setEntries] = useState<AttentionEntry[]>([]);
   const [view, setView] = useState<NotificationsView | null>(null);
   const [open, setOpen] = useState(false);
   const seen = useRef<Set<string> | null>(null);
+  const told = useRef<Set<string> | null>(null);
   const settings = useRef<NotificationsView['settings'] | null>(null);
   settings.current = view?.settings ?? null;
 
   useEffect(() => {
     let live = true;
     void api.notifications().then(v => { if (live) setView(v); }).catch(() => {});
-    const load = () => api.attention().then(list => {
+    const load = () => api.attention().then(({ attention: list, news }) => {
       if (!live) return;
       const s = settings.current;
       if (s?.browser && 'Notification' in window && Notification.permission === 'granted') {
-        for (const e of newEntries(seen.current, list)) if (wanted(s, e)) show(e);
+        for (const e of newEntries(seen.current, list)) if (wanted(s, e)) show(`${e.ticketKey}: ${ATTENTION_LABELS[e.kind]}`, e.line, entryKey(e), `/jobs/${e.jobId}`);
+        for (const n of news) if (told.current?.has(newsKey(n)) === false && wantedNews(s, n)) show(n.title, n.line, newsKey(n), newsPath(n));
       }
       seen.current = new Set(list.map(entryKey));
+      told.current = new Set(news.map(newsKey));
       setEntries(list);
     }).catch(() => {});
     void load();

@@ -43,6 +43,12 @@ describe('workState', () => {
     expect(workState(job(), [queued, turn, delivered, ev('turn.ended', '2026-11-25T10:00:09Z')])).toBeNull();
   });
 
+  it('a question asked back about shows the reply being written (plan 75)', () => {
+    const queued = ev('message.queued', '2026-11-25T10:00:00Z', { messageId: 'm1', body: 'why?' });
+    const delivered = ev('message.delivered', '2026-11-25T10:00:05Z', { messageId: 'm1' });
+    expect(workState(job({ status: 'needs_input', phase: 'analysis', gate: null, pendingQuestionId: 'q1', askedBack: 'm1' }), [queued, delivered])).toEqual({ label: 'Claude is replying', since: '2026-11-25T10:00:05Z' });
+  });
+
   it('a message no agent can take yet is not on its way: a stopped job without a session waits for Retry, a paused one for Resume', () => {
     const queued = ev('message.queued', '2026-11-25T10:00:00Z', { messageId: 'm1', body: 'x' });
     const stopped = job({ status: 'needs_input', phase: 'analysis', gate: null });

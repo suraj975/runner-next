@@ -109,6 +109,15 @@ const superseded = (e: unknown) => e instanceof StaleLeaseError || (e instanceof
 export const CONTINUE_MESSAGE = 'Continue from where you stopped.';
 export const nudgeMessage = (minutes: number) =>
   `You have been quiet for ${minutes} minute(s). Continue with the phase, or call ask_operator if you are blocked.`;
+/** The result of a question the operator asked back about before answering it (plan 75). */
+const askedBackMessage = (body: string) => [
+  'The operator has not answered yet. They ask back:', body,
+  'Explain it to them: call `ask_operator` again with a short explanation in plain words in `reply`, and the question with the same options or better ones. '
+  + 'You may read to find out. Change no files and submit nothing until they have answered.',
+].join('\n\n');
+const HELD_UNTIL_ANSWERED = 'The operator asked back about your question and has not answered it yet. Call `ask_operator` with your explanation in `reply` first, and go on once they have answered.';
+const heldUntilAnswered = (tool: string) => tool.startsWith('submit_') || tool === 'install_packages' || tool === 'request_domain';
+const MAX_REPLY = 4000;
 const MAX_TOOL_STRING = 2000;
 const STRIPPED_ENV = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'];
 /**
@@ -243,6 +252,8 @@ interface OpenArgs {
   mcpServers?: SessionOptions['mcpServers'];
   /** The phases whose added servers the session gets, when not only `skillPhase`'s. */
   mcpPhases?: SkillPhase[];
+  /** While true a session that may write is held to reading: the operator asked back and has not answered (plan 75). */
+  readOnlyNow?: () => boolean;
   /** Changes when the project instructions change, so the session is restarted with them. */
   systemPromptKey?: string;
 }
@@ -266,7 +277,9 @@ async function openSession(deps: AgentPhaseDeps, a: OpenArgs): Promise<{ live: L
   const mcpHash = createHash('sha256').update(JSON.stringify(mcpServers)).digest('hex').slice(0, 12);
   const key = `${a.access}|${a.tools.map(t => t.name).join(',')}|${skills.map(s => s.name).join(',')}|${skillHash}|${a.job.config.subagents ? 'agents' : ''}|${a.systemPromptKey ?? ''}|${mcpHash}|${a.allowedDomains.join(',')}`;
   const denied = deniedReadPaths(deps.dataDir);
-  const runnerPolicy = createPolicy({ access: a.access, worktree: a.worktree, forbiddenPaths: a.profile.forbiddenPaths, deniedReadPaths: denied });
+  const policy = (access: 'read' | 'write') => createPolicy({ access, worktree: a.worktree, forbiddenPaths: a.profile.forbiddenPaths, deniedReadPaths: denied });
+  const own = policy(a.access), reading = policy('read');
+  const runnerPolicy: typeof own = call => (a.readOnlyNow?.() ? reading : own)(call);
   const beforeTool = win()?.windowsPolicy(runnerPolicy, { access: a.access, worktree: a.worktree, forbiddenPaths: a.profile.forbiddenPaths, deniedPaths: denied }) ?? runnerPolicy;
   const toolMap = new Map(a.tools.map(t => [t.name, t]));
   let resume = a.resumeSessionId ?? (a.kind === 'builder' ? a.builderSessionId : null);
@@ -359,7 +372,10 @@ export async function runAgentPhase(deps: AgentPhaseDeps, a: {
   const report = (events: Array<Record<string, unknown> & { type: string }>) => client.report(jobId, a.generation, a.phaseRunId, events);
   const activity = new ActivityForwarder(client, jobId, a.generation, a.phaseRunId);
   let stale = false;
-  let question: { id: string; resolve: (answer: string) => void } | null = null;
+  interface Question { id: string; text: string; options: string[]; deliver: (answer: string | { askedBack: string }) => void | Promise<void> }
+  let question: Question | null = null;
+  /** The question the operator asked back about, until the agent asks again, and what the agent has written since (plan 75). */
+  let askedBack = null as { question: Question; said: string[] } | null;
   let reviewVerdict: ReviewOut | null = null;
   let validation: FindingValidation | null = null;
   let validationAsked = false;
@@ -371,12 +387,16 @@ export async function runAgentPhase(deps: AgentPhaseDeps, a: {
   const withMessageFiles = async (m: { body: string; attachments?: MessageAttachment[] }) =>
     withFiles(m.body, await fetchMessageFiles(client, jobId, dirname(a.worktree), m.attachments, deps.log ?? (() => {})));
 
-  const ask = async (q: string, options: string[], domain?: { host: string }) => {
+  const openQuestion = async (text: string, options: string[], deliver: Question['deliver'], more: { domain?: { host: string }; reply?: string } = {}) => {
     const id = randomUUID();
-    const answered = new Promise<string>(resolve => { question = { id, resolve }; });
-    await report([{ type: 'question.asked', questionId: id, question: q, options, ...(domain ? { domain } : {}) }]);
-    return answered;
+    const reply = more.reply ?? askedBack?.said.join('\n\n').trim().slice(0, MAX_REPLY);
+    const follows = askedBack ? { follows: askedBack.question.id, ...(reply ? { reply } : {}) } : {};
+    question = { id, text, options, deliver };
+    askedBack = null;
+    await report([{ type: 'question.asked', questionId: id, question: text, options, ...(more.domain ? { domain: more.domain } : {}), ...follows }]);
   };
+  const ask = (text: string, options: string[], more?: { domain?: { host: string }; reply?: string }) =>
+    new Promise<string | { askedBack: string }>((resolve, reject) => { openQuestion(text, options, resolve, more).catch(reject); });
 
   const sink: PhaseToolSink = {
     async submitOutput(output, content) {
@@ -392,12 +412,12 @@ export async function runAgentPhase(deps: AgentPhaseDeps, a: {
       }
       if (output === 'review') reviewVerdict = JSON.parse(content);
     },
-    askOperator: (q, options) => ask(q, options),
+    askOperator: (q, options, reply) => ask(q, options, reply ? { reply } : {}),
     ...(a.install ? { installPackages: a.install } : {}),
     async offerFix() { return 'offer_fix works only in the chat with the operator after review; nothing was offered. Go on with the phase.'; },
     async requestDomain(host, why) {
       if (domains.includes(host)) return 'already';
-      const answer = await ask(`The agent needs to reach ${host}: ${why}`, Object.values(DOMAIN_CHOICES), { host });
+      const answer = await ask(`The agent needs to reach ${host}: ${why}`, Object.values(DOMAIN_CHOICES), { domain: { host } });
       if (answer !== DOMAIN_CHOICES.all && answer !== DOMAIN_CHOICES.repo) return 'refused';
       allowedHost = host;
       return 'allowed';
@@ -416,7 +436,9 @@ export async function runAgentPhase(deps: AgentPhaseDeps, a: {
   const built = buildPhaseTools(a.phase, sink);
   // An agent that took over from another agent can read the earlier conversation the hand-off left out.
   const phaseTools = a.ctx.handoff ? [...built.tools, historyTool(() => client.transcript(jobId, a.generation))] : built.tools;
-  const tools = phaseTools.map(t => guarded(t, () => { stale = true; }));
+  const tools = phaseTools
+    .map(t => heldUntilAnswered(t.name) ? { ...t, handler: async (input: unknown) => askedBack ? { ok: false, text: HELD_UNTIL_ANSWERED } : t.handler(input) } : t)
+    .map(t => guarded(t, () => { stale = true; }));
   const required = a.phase.outputs.filter(o => OUTPUT_TOOLS[o]);
 
   const open = (allowedDomains: string[], resume: string | null) => openSession(deps, {
@@ -427,6 +449,7 @@ export async function runAgentPhase(deps: AgentPhaseDeps, a: {
       systemPromptKey: (a.ctx.projectInstructions ?? []).map(i => i.path).join(',') + lessonHash(a.ctx),
       readDirs: [attachmentsDir(dirname(a.worktree))],
       ...(a.uiCheck ? { mcpServers: a.uiCheck.mcpServers } : {}),
+      readOnlyNow: () => askedBack !== null,
     });
   let opened: Awaited<ReturnType<typeof openSession>>;
   try {
@@ -477,17 +500,20 @@ export async function runAgentPhase(deps: AgentPhaseDeps, a: {
       return true;
     }
     const job = inbox.job;
-    let answered: string | null = null;
+    /** The message that answered or asked back about the open question: it went to the agent as that, not as chat. */
+    let taken: string | null = null;
     if (job.currentPhaseRunId !== a.phaseRunId || !['running', 'paused', 'needs_input'].includes(job.status)) return false;
-    if (question && job.status !== 'needs_input') {
+    if (question) {
       const q = question;
-      const answer = inbox.messages.find(m => m.messageId === `answer-${q.id}`);
-      if (answer) {
+      const message = inbox.messages.find(m => m.messageId === (job.status === 'needs_input' ? job.askedBack : `answer-${q.id}`));
+      if (message) {
+        const back = job.status === 'needs_input';
         question = null;
-        answered = answer.messageId;
-        const text = await withMessageFiles(answer);
-        await report([{ type: 'message.delivered', messageId: answer.messageId }]);
-        q.resolve(text);
+        if (back) askedBack = { question: q, said: [] };
+        taken = message.messageId;
+        const text = await withMessageFiles(message);
+        await report([{ type: 'message.delivered', messageId: message.messageId }]);
+        await q.deliver(back ? { askedBack: askedBackMessage(text) } : text);
       }
     }
     // The operator takes the session over in a terminal: this phase run stops and resumes later in the same conversation.
@@ -505,13 +531,14 @@ export async function runAgentPhase(deps: AgentPhaseDeps, a: {
       await session.setModel(next.model);
       live.model = next.model;
     }
-    if (job.status !== 'running') return true;
+    // While the agent explains, what the operator adds in the chat goes to it at once; a question still open holds it.
+    if (job.status !== 'running' && !askedBack) return true;
     if (paused) {
       paused = false;
       await send(CONTINUE_MESSAGE);
     }
     for (const m of inbox.messages) {
-      if (m.messageId === answered || (question && m.messageId === `answer-${question.id}`)) continue;
+      if (m.messageId === taken || (question && m.messageId === `answer-${question.id}`)) continue;
       await send(await withMessageFiles(m));
       await report([{ type: 'message.delivered', messageId: m.messageId }]);
     }
@@ -555,6 +582,7 @@ export async function runAgentPhase(deps: AgentPhaseDeps, a: {
       const ev = next.result.value;
       const item = toActivity(ev);
       if (item) activity.push(item);
+      if (ev.type === 'text' && !ev.parent) askedBack?.said.push(ev.text);
       if (ev.type === 'session') await bind(ev.sessionId);
       if (ev.type !== 'turn_end') continue;
 
@@ -576,7 +604,11 @@ export async function runAgentPhase(deps: AgentPhaseDeps, a: {
       // Messages that arrived as the turn ended are delivered in a follow-up turn before the phase concludes.
       lastPoll = Date.now();
       if (!await poll()) return finish({ kind: 'aborted' });
-      if (busy || paused) continue;
+      if (askedBack && !busy) {
+        const { text, options } = askedBack.question;
+        await openQuestion(text, options, a => send(typeof a === 'string' ? `The operator answers your question "${text}":\n\n${a}` : a.askedBack));
+      }
+      if (busy || paused || question) continue;
 
       if (allowedHost) {
         const host = allowedHost;
@@ -705,7 +737,8 @@ export async function runDiscussionTurn(deps: AgentPhaseDeps, a: {
   if (apps) context += `\n\n---\n${apps}`;
   const log = deps.log ?? (() => {});
   const said = await Promise.all(a.messages.map(async m => withFiles(m.body, await fetchMessageFiles(client, a.job.id, dirname(a.worktree), m.attachments, log))));
-  await live.session.send(`The operator says:\n\n${said.join('\n\n')}${context}`);
+  const about = a.job.askedBack ? 'The operator asks this about your open question, before answering it. Explain it to them in plain words; they answer the question afterwards.\n\n' : '';
+  await live.session.send(`${about}The operator says:\n\n${said.join('\n\n')}${context}`);
   for (const m of a.messages) await report([{ type: 'message.delivered', messageId: m.messageId }]);
   await readTurn(deps, live, activity, report);
   await activity.flush();

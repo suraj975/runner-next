@@ -227,7 +227,7 @@ export async function addTicket(deps: OperationDeps, jobId: string, input: unkno
   return { job: state, allowedActions: allowedActions(state) };
 }
 
-const WITH_FILES = new Set(['message', 'answer', 'sendBackToFix', 'continueJob']);
+const WITH_FILES = new Set(['message', 'answer', 'askBack', 'sendBackToFix', 'continueJob']);
 const AttachmentIds = z.object({ attachmentIds: z.array(z.string().min(1)).optional() }).passthrough();
 
 /** `fromSession`: only job_message sets it (board 43); a caller's own is dropped. */
@@ -236,7 +236,7 @@ export function runCommand(deps: OperationDeps, jobId: string, input: unknown, a
   delete raw.actor;
   delete raw.fromSession;
   if (fromSession && raw.type === 'message') raw.fromSession = fromSession;
-  if ((raw.type === 'message' || raw.type === 'sendBackToFix' || raw.type === 'updatePlan') && raw.messageId === undefined) raw.messageId = deps.newId();
+  if (['message', 'askBack', 'sendBackToFix', 'updatePlan'].includes(String(raw.type)) && raw.messageId === undefined) raw.messageId = deps.newId();
   if ('attachments' in raw) throw new HttpError(400, 'name the uploads to send in attachmentIds; the control plane attaches them', 'invalid_request');
   if (WITH_FILES.has(String(raw.type)) && raw.attachmentIds !== undefined) return deps.store.transaction(() => withFiles(deps, jobId, raw, actor));
   return dispatchCommand(deps, jobId, raw, actor);

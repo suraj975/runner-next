@@ -53,7 +53,7 @@ export class FakeClient {
       const r = { phaseRunId, event };
       this.reports.push(r);
       if (event.type === 'question.asked') {
-        this.job = { ...this.job, status: 'needs_input', reason: 'question', pendingQuestionId: String(event.questionId) };
+        this.job = { ...this.job, status: 'needs_input', reason: 'question', pendingQuestionId: String(event.questionId), askedBack: null };
       }
       if (event.type === 'message.delivered') this.messages = this.messages.filter(m => m.messageId !== event.messageId);
       this.onReport(r, this);
@@ -65,6 +65,13 @@ export class FakeClient {
     const q = this.job.pendingQuestionId!;
     this.job = { ...this.job, status: 'running', reason: null, pendingQuestionId: null };
     this.messages.push({ messageId: `answer-${q}`, body: answer, ...(attachments ? { attachments } : {}) });
+  }
+
+  /** The operator asks back about the pending question (plan 75). */
+  askBack(body: string): void {
+    const messageId = `back-${this.messages.length}-${this.reports.length}`;
+    this.job = { ...this.job, askedBack: messageId };
+    this.messages.push({ messageId, body });
   }
 
   async librarySkills(): Promise<Skill[]> {

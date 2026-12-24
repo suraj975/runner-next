@@ -1921,3 +1921,36 @@ describe('runner end to end with the fake provider', { timeout: 120000 }, () => 
     expect(adapter.sessions.some(s => s.interrupted > 0)).toBe(true);
   });
 });
+
+describe('asking back about a question (plan 75)', () => {
+  const ask = (more: Json = {}): FakeStep => ({ tool: 'ask_operator', input: { question: 'Hide or show?', options: ['Hide', 'Show'], ...more } });
+  const submitPlan: FakeStep = { tool: 'submit_plan', input: plan };
+  const open = (not: string | null) => (j: Json) => j.job?.pendingQuestionId && j.job.pendingQuestionId !== not && j.job.askedBack === null;
+
+  it('the agent explains, asks again, and goes on with the answer', async () => {
+    env = await boot();
+    env.runner(new FakeAdapter(script({ analysis: () => [ask(), ask({ reply: 'They can still be edited.' }), submitPlan] })));
+    const id = await createJob(env);
+    const first = (await waitFor(env, id, open(null), 'the question')).job.pendingQuestionId;
+    expect((await env.op('POST', `/jobs/${id}/commands`, { type: 'askBack', questionId: first, body: 'What happens to them now?' })).status).toBe(200);
+    const second = (await waitFor(env, id, open(first), 'the reply')).job.pendingQuestionId;
+    expect((await events(env, id)).find(e => e.questionId === second)).toMatchObject({ type: 'question.asked', follows: first, reply: 'They can still be edited.' });
+    await env.op('POST', `/jobs/${id}/commands`, { type: 'answer', questionId: second, answer: 'Hide' });
+    await waitFor(env, id, at('waiting', 'plan'), 'the plan approval');
+  });
+
+  it('after the runner restarted the reply comes in the chat, and the question can still be answered', async () => {
+    env = await boot();
+    const first = env.runner(new FakeAdapter(script({ analysis: () => [ask(), submitPlan] })));
+    const id = await createJob(env);
+    const question = (await waitFor(env, id, open(null), 'the question')).job.pendingQuestionId;
+    await first.stop();
+    env.runner(new FakeAdapter(script({ analysis: () => [submitPlan], discussion: () => [{ say: 'They can still be edited.' }] })), { dataDir: first.dataDir });
+    await env.op('POST', `/jobs/${id}/commands`, { type: 'askBack', questionId: question, body: 'What happens to them now?' });
+    for (let i = 0; i < 500 && !(await events(env, id)).some(e => e.type === 'turn.ended'); i++) await new Promise(r => setTimeout(r, 20));
+    expect((await events(env, id)).map(e => e.type)).toContain('turn.ended');
+    expect((await env.op('GET', `/jobs/${id}`)).body.job).toMatchObject({ status: 'needs_input', pendingQuestionId: question, askedBack: null });
+    await env.op('POST', `/jobs/${id}/commands`, { type: 'answer', questionId: question, answer: 'Hide' });
+    await waitFor(env, id, at('waiting', 'plan'), 'the plan approval');
+  });
+});

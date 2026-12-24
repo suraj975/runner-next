@@ -35,7 +35,6 @@ function needs(job: JobState): { tone: keyof typeof PILL; word: string } {
   if (job.status === 'paused') return { tone: 'quiet', word: 'paused' };
   if (job.status === 'cancelled') return { tone: 'quiet', word: 'cancelled' };
   if (jobGroup(job) === 'in_review') return { tone: 'quiet', word: 'in review' };
-  if (tone === 'stopped' && job.pendingQuestionId) return { tone: 'waiting', word: 'your turn' };
   return { tone, word: tone === 'waiting' ? 'your turn' : tone === 'stopped' ? 'stopped' : 'working' };
 }
 
@@ -308,6 +307,8 @@ export function DecisionStrip({ job, allowed, gateSubject, status, send, working
     hint = `${job.prClosed ? `The last round ended because the pull request was ${job.prClosed}. ` : ''}Ticket, Plan, Proof, Changes and the chat stay readable. A further change is a new job.`;
     text = <span className="font-semibold">{`${done ? 'Done' : 'Cancelled'} · ${workingCopy === 'removed' ? 'working copy removed' : 'the working copy is being removed'}`}</span>;
     decision = job.prUrl && hasPullRequest(job) ? <a className="text-[13px] font-medium text-brand-text hover:underline" href={job.prUrl} target="_blank" rel="noreferrer">Pull request ↗</a> : null;
+  } else if (job.askedBack) {
+    tone = 'blue';
   } else if (job.status === 'needs_input' || job.status === 'waiting') {
     tone = 'amber';
   } else if (job.status === 'running' || job.status === 'queued') {
@@ -317,7 +318,7 @@ export function DecisionStrip({ job, allowed, gateSubject, status, send, working
     <>
       {can('pause') && <Button onClick={() => send({ type: 'pause' })}>Pause</Button>}
       {can('resume') && <Button tone="primary" onClick={() => send({ type: 'resume' })}>Resume</Button>}
-      {can('retry') && !carded && <Button tone={can('answer') ? 'plain' : 'primary'} onClick={() => send({ type: 'retry' })}>Retry</Button>}
+      {can('retry') && !carded && <Button tone={job.pendingQuestionId ? 'plain' : 'primary'} onClick={() => send({ type: 'retry' })}>Retry</Button>}
       {can('detach') && <Button tone="primary" onClick={() => send({ type: 'detach' })}>Detach terminal</Button>}
     </>
   );

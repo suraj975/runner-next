@@ -80,6 +80,7 @@ describe('the steps of a job in one line (board 41)', () => {
   it('the current step says whose turn it is: a question is yours, an open pull request is with its reviewers (plan 74)', () => {
     const pill = (j: JobState) => { cleanup(); rail(j); return within(screen.getByRole('list', { name: 'Phases' })).getAllByRole('listitem').find(li => li.getAttribute('aria-current') === 'step')!.textContent; };
     expect(pill(job({ status: 'needs_input', phase: 'analysis', gate: null, pendingQuestionId: 'q1' }))).toContain('Analysis · your turn');
+    expect(pill(job({ status: 'needs_input', phase: 'analysis', gate: null, pendingQuestionId: 'q1', askedBack: 'm1' }))).toContain('Analysis · working');
     expect(pill(job({ status: 'paused', phase: 'implementation', gate: null }))).toContain('Implementation · paused');
     expect(pill(job({ phase: 'pr_gate', gate: 'pr_gate', prUrl: 'https://x/pr/1', prState: 'open' }))).toContain('PR approval · in review');
   });
@@ -279,6 +280,10 @@ describe('the strip on the message box (plan 65)', () => {
   it('while a question waits the answer is the one bright button, and Retry is a quiet way out', () => {
     strip(job({ status: 'needs_input', gate: null, pendingQuestionId: 'q1' }), ['answer', 'retry'], { status: 'Waiting for your answer' });
     expect(screen.getByRole('button', { name: 'Retry' }).className).not.toContain('bg-brand');
+    cleanup();
+    strip(job({ status: 'needs_input', gate: null, pendingQuestionId: 'q1', askedBack: 'm1' }), ['retry'], { status: 'The agent is replying to you' });
+    expect(screen.getByRole('button', { name: 'Retry' }).className).not.toContain('bg-brand');
+    expect(screen.getByRole('status', { name: 'What the job is doing' }).className).toContain('bg-blue-50');
   });
 
   it('says nothing twice: an approval and a stop are on the card', () => {

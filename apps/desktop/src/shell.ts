@@ -8,7 +8,7 @@ import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { readDesktopFile, runningNode, type DesktopFile } from './home.js';
-import { claimsLinks, jobRoute, linkFromArgv, linkTarget, parseJobLink, restartsAppBrowser, staysWithoutWindows, trayClickOpens } from './links.js';
+import { claimsLinks, closeHides, jobRoute, linkFromArgv, linkTarget, parseJobLink, restartsAppBrowser, staysWithoutWindows, trayClickOpens } from './links.js';
 import { logoBitmap, type LogoOptions } from './logo.js';
 import { findNode22, pathFromShell, SHELL_PATH_COMMAND, type NodeProbe } from './node.js';
 import { healthy, signInLinkCommand, startCommand, startState, WEB_URL } from './server.js';
@@ -220,7 +220,7 @@ export function run(home: string): void {
   function openWindow(): void {
     const w = new BrowserWindow({
       width: 1440, height: 920, title: 'Runner Next', icon: logoImage(256),
-      webPreferences: { preload: join(HERE, 'preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false, additionalArguments: [`--rn-web-origin=${WEB_ORIGIN}`] },
+      webPreferences: { preload: join(HERE, 'preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false, additionalArguments: [`--rn-web-origin=${WEB_ORIGIN}`] },
     });
     win = w;
     const outside = (url: string) => { if (linkTarget(url, WEB_URL) === 'outside') void shell.openExternal(url); };
@@ -240,6 +240,15 @@ export function run(home: string): void {
       const jobId = pendingJob;
       pendingJob = null;
       void w.loadURL(jobRoute(WEB_URL, jobId));
+    });
+    w.on('close', e => {
+      if (!closeHides({ platform: process.platform, hasTray: tray !== null, quitting, showsBoard: board() !== null })) return;
+      e.preventDefault();
+      // A full-screen window hidden on macOS leaves its black space behind.
+      if (w.isFullScreen()) {
+        w.once('leave-full-screen', () => w.hide());
+        w.setFullScreen(false);
+      } else w.hide();
     });
     w.on('closed', () => { if (win === w) win = null; });
     void boot();

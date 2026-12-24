@@ -43,6 +43,11 @@ function requireStatus(state: JobState, allowed: JobState['status'][], what: str
   }
 }
 
+function requireOpenQuestion(state: JobState, questionId: string): void {
+  if (state.pendingQuestionId === null || state.pendingQuestionId !== questionId) throw new CommandError('unknown_question', `no pending question ${questionId}`);
+  if (state.askedBack !== null) throw new CommandError('agent_replying', 'the agent is replying to what you asked; answer once its reply is in');
+}
+
 /** The tickets a job covers besides its own (plan 64). */
 export const MAX_ALSO_COVERS = 5;
 
@@ -72,7 +77,7 @@ export function decide(state: JobState | null, command: OperatorCommand, ctx: De
   }
   if (!state) throw new CommandError('job_not_found', 'job not found');
   const files = 'attachments' in command && command.attachments?.length ? { attachments: command.attachments } : {};
-  if ((command.type === 'message' && !command.body.trim() || command.type === 'answer' && !command.answer.trim()) && !files.attachments) {
+  if (((command.type === 'message' || command.type === 'askBack') && !command.body.trim() || command.type === 'answer' && !command.answer.trim()) && !files.attachments) {
     throw new CommandError('message_required', 'write a message or attach a file');
   }
   if (command.type === 'continueJob') return continueJob(state, command, ctx, files);
@@ -155,10 +160,15 @@ export function decide(state: JobState | null, command: OperatorCommand, ctx: De
       }
       return [ev({ type: 'gate.decided', gate: command.gate, decision: command.decision, subject: command.subject, note: command.note })];
     }
+    case 'askBack':
+      requireOpenQuestion(state, command.questionId);
+      if (state.pendingQuestionSite) throw new CommandError('not_allowed_in_status', 'a request to reach a site is allowed or refused; it takes no question back');
+      return [
+        ev({ type: 'question.asked_back', questionId: command.questionId, messageId: command.messageId, body: command.body }),
+        ev({ type: 'message.queued', messageId: command.messageId, body: command.body, ...files }),
+      ];
     case 'answer':
-      if (state.pendingQuestionId === null || state.pendingQuestionId !== command.questionId) {
-        throw new CommandError('unknown_question', `no pending question ${command.questionId}`);
-      }
+      requireOpenQuestion(state, command.questionId);
       return [
         ev({ type: 'question.answered', questionId: command.questionId, answer: command.answer }),
         ev({ type: 'message.queued', messageId: `answer-${command.questionId}`, body: command.answer, ...files }),
@@ -329,8 +339,8 @@ export function decideRunner(state: JobState, lease: LeaseView | null, command: 
       throw new CommandError('invalid_event', `a runner may not report ${String(report.type)}`);
     }
     // The chat has no phase run of its own, also when it runs in the middle of a phase that waits for an answer.
-    const chatLook = command.phaseRunId === null && s.replying && report.type.startsWith('browser_question.');
-    if (!PHASE_RUN_FREE.has(report.type) && !chatLook && command.phaseRunId !== s.currentPhaseRunId) {
+    const fromChat = command.phaseRunId === null && s.replying && (report.type.startsWith('browser_question.') || report.type === 'phase.session_bound' || report.type === 'message.delivered');
+    if (!PHASE_RUN_FREE.has(report.type) && !fromChat && command.phaseRunId !== s.currentPhaseRunId) {
       throw new CommandError('stale_phase_run', `phase run ${command.phaseRunId} is not current (${s.currentPhaseRunId})`);
     }
     const parsed = JobEventSchema.safeParse({ ...report, jobId: state.id, at: ctx.now, actor: ctx.actor, phaseRunId: command.phaseRunId });

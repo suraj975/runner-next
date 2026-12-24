@@ -83,7 +83,7 @@ describe('phase tools', () => {
     const { tools } = buildPhaseTools(getPhase(std, 'analysis'), s);
     const r = await tools[1]!.handler({ question: 'a or b?', options: ['a', 'b'] });
     expect(r).toEqual({ ok: true, text: 'use option b' });
-    expect(s.askOperator).toHaveBeenCalledWith('a or b?', ['a', 'b']);
+    expect(s.askOperator).toHaveBeenCalledWith('a or b?', ['a', 'b'], undefined);
   });
 });
 

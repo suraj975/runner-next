@@ -143,7 +143,7 @@ export function ActionBar({ allowed, gate, gateSubject, phases, send, addTicket,
       <div className="flex flex-wrap items-center gap-1.5">
         {can('pause') && <Button onClick={() => send({ type: 'pause' })}>Pause</Button>}
         {can('resume') && <Button tone="primary" onClick={() => send({ type: 'resume' })}>Resume</Button>}
-        {can('retry') && <Button tone={can('answer') ? 'plain' : 'primary'} onClick={() => send({ type: 'retry' })}>Retry</Button>}
+        {can('retry') && <Button tone={allowed.includes('answer') ? 'plain' : 'primary'} onClick={() => send({ type: 'retry' })}>Retry</Button>}
         {can('attach') && <Button onClick={() => send({ type: 'attach' })}>Attach terminal</Button>}
         {can('detach') && <Button tone="primary" onClick={() => send({ type: 'detach' })}>Detach terminal</Button>}
         {can('rewind') && (

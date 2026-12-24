@@ -29,6 +29,7 @@ export function attentionOf(job: JobState, pendingQuestion: string | null = null
     return null;
   }
   if (job.status === 'needs_input') {
+    if (job.askedBack !== null) return null;
     if (job.pendingQuestionId !== null) return { kind: 'question', line: cut(pendingQuestion ?? 'The agent asks a question') };
     if (awaitsOperatorCheck(job)) {
       return { kind: 'browser_check', line: job.uiCheckBlocked ? cut(`The browser check could not run: ${job.uiCheckBlocked.detail}`) : 'Check this change in your Chrome' };

@@ -39,4 +39,11 @@ describe('phaseStates', () => {
   it('a finished job has every phase done', () => {
     expect(phaseStates(job({ status: 'done', phase: null })).steps.every(x => x.state === 'done')).toBe(true);
   });
+
+  it('a question is the operator\'s turn and not a failure, and the agent\'s while it replies to what they asked back (plan 75)', () => {
+    const asked = { status: 'needs_input', phase: 'analysis', pendingQuestionId: 'q1' } as const;
+    expect(phaseStates(job(asked)).tone).toBe('waiting');
+    expect(phaseStates(job({ ...asked, askedBack: 'm1' })).tone).toBe('working');
+    expect(phaseStates(job({ status: 'needs_input', phase: 'analysis' })).tone).toBe('stopped');
+  });
 });

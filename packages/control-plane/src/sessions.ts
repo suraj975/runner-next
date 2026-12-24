@@ -36,6 +36,17 @@ export class SessionStore {
     return ids.map(r => this.load(r.id)!).filter(s => s.archived === archived);
   }
 
+  /** The person's sessions that rest since their last turn ended, when that was after `since`; the oldest first. */
+  endedSince(createdBy: string, since: string): Array<{ session: SessionState; end: Extract<SessionEvent, { type: 'turn.ended' }> }> {
+    const rows = this.db.prepare('SELECT id FROM sessions WHERE created_by = ? AND updated_at > ? ORDER BY updated_at').all(createdBy, since) as Array<{ id: string }>;
+    return rows.flatMap(({ id }) => {
+      const events = this.events(id);
+      const session = reduceSession(events);
+      const end = events.filter((e): e is Extract<SessionEvent, { type: 'turn.ended' }> => e.type === 'turn.ended').at(-1);
+      return end && end.at > since && session.status === 'idle' && !session.archived ? [{ session, end }] : [];
+    });
+  }
+
   /** All sessions with a turn waiting or a stop asked, for the runners. */
   active(): SessionState[] {
     // Only a message or a stop after the last turn began can leave a session waiting or stopping.

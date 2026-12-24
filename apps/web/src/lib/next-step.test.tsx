@@ -23,6 +23,10 @@ describe('what a job needs from you, in one sentence and with its button (plan 7
     expect(nextStep(job({ status: 'needs_input', pendingQuestionId: 'q1' }), card())).toEqual({ text: 'The agent asks you a question.', tone: 'wait', actions: [{ label: 'Answer', ...open }] });
   });
 
+  it('a question the operator asked back about: the agent is at work on it (plan 75)', () => {
+    expect(nextStep(job({ status: 'needs_input', pendingQuestionId: 'q1', askedBack: 'm1' }), card())).toEqual({ text: 'The agent is replying to your question.', tone: 'run', actions: [] });
+  });
+
   it('a refused code host token leads to Settings, with Retry beside it', () => {
     expect(nextStep(job({ status: 'needs_input', reason: 'preflight_failed', reasonDetail: 'unauthorized: git could not sign in' }), card())).toEqual({
       text: 'The job could not start: git could not sign in.', tone: 'fail',

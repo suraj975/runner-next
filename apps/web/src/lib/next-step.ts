@@ -29,6 +29,7 @@ export function nextStep(job: JobState, card: JobCard): NextStep {
     }
   }
   if (job.status === 'needs_input') {
+    if (job.askedBack) return { text: 'The agent is replying to your question.', tone: 'run', actions: [] };
     if (job.pendingQuestionId) return { text: 'The agent asks you a question.', tone: 'wait', actions: open('Answer') };
     if (awaitsOperatorCheck(job)) {
       const line = stateLine(job, card);

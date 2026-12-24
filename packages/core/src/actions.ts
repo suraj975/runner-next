@@ -25,7 +25,10 @@ export function allowedActions(state: JobState): ActionName[] {
   if (canReadPrComments(state)) out.push('readPrComments');
   if (canSendBackToFix(state) && templateFor(state).phases.some(p => p.id === 'implementation')) out.push('sendBackToFix');
   if (canSendBackToFix(state) && hasPlanToUpdate(templateFor(state))) out.push('updatePlan');
-  if (state.pendingQuestionId !== null) out.push('answer');
+  if (state.pendingQuestionId !== null && state.askedBack === null) {
+    out.push('answer');
+    if (!state.pendingQuestionSite) out.push('askBack');
+  }
   if (state.planRevision >= 1 && templateFor(state).phases.some(p => p.id === 'plan')) out.push('revisePlan');
   return [...out, ...preview];
 }

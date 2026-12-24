@@ -4,7 +4,7 @@ import { StoredJobConfigSchema, type JobState } from './schemas.js';
 import { getPhase, nextStep, phaseIndex, previousAgentPhase, templateFor, type Template } from './templates.js';
 
 /** Bump when the shape or meaning of JobState changes; stored projections are then rebuilt from the events. */
-export const REDUCER_VERSION = 19;
+export const REDUCER_VERSION = 20;
 
 /**
  * Failures another attempt cannot change: the job stops for the operator on the first one, whatever attempts are left.
@@ -59,7 +59,7 @@ export function reduce(state: JobState | null, event: JobEvent): JobState {
       spentUsd: 0, currentPhaseRunId: null,
       attempts: {}, lastFailureFingerprint: {},
       planRevision: 0, approvedPlanRevision: null, planReadiness: null,
-      pendingQuestionId: null, pausedFrom: null, worktreeResetPending: false, fixRequest: null, fixComments: null, planUpdate: null, checkRequest: null, replying: false, chatLooks: 0, uiCheckFailed: 0, uiCheckSkippedBy: null, uiCheckAutoStart: null, uiCheckBlocked: null, uiCheckSubmitted: null, uiCheckCommit: null, browserFixRounds: 0, followUps: [], followUpOpen: false, prCheckPending: false, prClosed: null, prGate, prState: null, prComments: [], prCommentsReadAt: null, prCommentsReadPending: false, prCommentRounds: [], trustedInputsChanged: [], terminal: null, browserQuestions: [], previews: {},
+      pendingQuestionId: null, pendingQuestionSite: false, askedBack: null, pausedFrom: null, worktreeResetPending: false, fixRequest: null, fixComments: null, planUpdate: null, checkRequest: null, replying: false, chatLooks: 0, uiCheckFailed: 0, uiCheckSkippedBy: null, uiCheckAutoStart: null, uiCheckBlocked: null, uiCheckSubmitted: null, uiCheckCommit: null, browserFixRounds: 0, followUps: [], followUpOpen: false, prCheckPending: false, prClosed: null, prGate, prState: null, prComments: [], prCommentsReadAt: null, prCommentsReadPending: false, prCommentRounds: [], trustedInputsChanged: [], terminal: null, browserQuestions: [], previews: {},
       eventSeq: 1,
     };
   }
@@ -132,6 +132,7 @@ export function reduce(state: JobState | null, event: JobEvent): JobState {
       break;
     case 'phase.succeeded':
       s.currentPhaseRunId = null;
+      closeQuestion(s);
       if (event.headCommit !== undefined) s.headCommit = event.headCommit;
       if (event.prUrl !== undefined) s.prUrl = event.prUrl;
       delete s.lastFailureFingerprint[event.phaseId];
@@ -148,6 +149,7 @@ export function reduce(state: JobState | null, event: JobEvent): JobState {
       break;
     case 'phase.failed': {
       s.currentPhaseRunId = null;
+      closeQuestion(s);
       const p = getPhase(t, event.phaseId);
       const previous = s.lastFailureFingerprint[event.phaseId];
       if (event.fingerprint !== undefined) s.lastFailureFingerprint[event.phaseId] = event.fingerprint;
@@ -191,9 +193,14 @@ export function reduce(state: JobState | null, event: JobEvent): JobState {
       s.status = 'needs_input';
       s.reason = 'question';
       s.pendingQuestionId = event.questionId;
+      s.pendingQuestionSite = event.domain !== undefined;
+      s.askedBack = null;
+      break;
+    case 'question.asked_back':
+      s.askedBack = event.messageId;
       break;
     case 'question.answered':
-      s.pendingQuestionId = null;
+      closeQuestion(s);
       s.reason = null;
       s.status = s.currentPhaseRunId ? 'running' : 'queued';
       break;
@@ -281,7 +288,7 @@ export function reduce(state: JobState | null, event: JobEvent): JobState {
       s.status = s.baseCommit === null ? 'preflight' : 'queued';
       s.reason = null;
       s.gate = null;
-      s.pendingQuestionId = null;
+      closeQuestion(s);
       if (s.phase && getPhase(t, s.phase).kind === 'gate') s.phase = previousAgentPhase(t, s.phase);
       if (s.phase) {
         s.attempts[s.phase] = 0;
@@ -297,6 +304,8 @@ export function reduce(state: JobState | null, event: JobEvent): JobState {
       break;
     case 'lease.released':
       s.replying = false;
+      // The runner that held the question is gone, so nobody is replying: the operator can answer or ask again.
+      s.askedBack = null;
       if (s.status === 'running' || s.status === 'preflight') {
         s.status = 'queued';
         s.currentPhaseRunId = null;
@@ -359,6 +368,7 @@ export function reduce(state: JobState | null, event: JobEvent): JobState {
       break;
     case 'turn.ended':
       s.replying = false;
+      s.askedBack = null;
       break;
     case 'ui_check.submitted':
       s.uiCheckSubmitted = event.artifactId;
@@ -428,6 +438,12 @@ export function replay(events: JobEvent[]): JobState {
   return s;
 }
 
+function closeQuestion(s: JobState): void {
+  s.pendingQuestionId = null;
+  s.pendingQuestionSite = false;
+  s.askedBack = null;
+}
+
 /** Back to `toPhase`: the phases from there on start their attempts afresh, and the plan needs approving again if it is redone. */
 function rewind(s: JobState, t: Template, toPhase: string, worktree: 'keep' | 'reset'): void {
   const from = phaseIndex(t, toPhase);
@@ -436,7 +452,7 @@ function rewind(s: JobState, t: Template, toPhase: string, worktree: 'keep' | 'r
   s.gate = null;
   s.currentPhaseRunId = null;
   s.reason = null;
-  s.pendingQuestionId = null;
+  closeQuestion(s);
   s.uiCheckSubmitted = null;
   if (worktree === 'reset') s.worktreeResetPending = true;
   for (const p of t.phases.slice(from)) {

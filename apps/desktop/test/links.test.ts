@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { addressFor, claimsLinks, jobRoute, linkFromArgv, linkTarget, parseJobLink, restartsAppBrowser, staysWithoutWindows } from '../src/links.js';
+import { addressFor, claimsLinks, closeHides, jobRoute, linkFromArgv, linkTarget, parseJobLink, restartsAppBrowser, staysWithoutWindows } from '../src/links.js';
 
 describe('links in the desktop app (plan 53)', () => {
   it('a runner-next://job/<id> link names a job', () => {
@@ -19,6 +19,16 @@ describe('links in the desktop app (plan 53)', () => {
     expect(staysWithoutWindows('win32', true)).toBe(true);
     expect(staysWithoutWindows('linux', true)).toBe(true);
     expect(staysWithoutWindows('linux', false)).toBe(false);
+  });
+
+  it('closing the board\'s window hides it where the app stays, so its notifications still arrive (plan 75)', () => {
+    const board = { platform: 'darwin' as const, hasTray: true, quitting: false, showsBoard: true };
+    expect(closeHides(board)).toBe(true);
+    expect(closeHides({ ...board, platform: 'win32' })).toBe(true);
+    expect(closeHides({ ...board, platform: 'linux', hasTray: false })).toBe(false);
+    expect(closeHides({ ...board, quitting: true })).toBe(false);
+    // The start page is made afresh when the window opens again, so it knows whether Runner Next runs by then.
+    expect(closeHides({ ...board, showsBoard: false })).toBe(false);
   });
 
   it('only an installed app claims runner-next:// links: run from the repository, a Mac cannot tell one Electron from another', () => {

@@ -150,12 +150,18 @@ function ToolGroupRow({ group }: { group: ToolGroup }) {
 
 const isAsk = (name: string) => name === 'ask_operator' || name.endsWith('__ask_operator');
 
-/** A phase tool that never got a result because the job or its phase ended: no spinner, and for a question, the question. */
 function took(ms: number): string {
   const s = Math.max(0, Math.round(ms / 1000));
   return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
 }
 
+/** What the agent said back before it asked again (plan 75). */
+function AskReply({ call }: { call: ToolCall }) {
+  const reply = isAsk(call.name) && call.input && typeof call.input === 'object' ? (call.input as { reply?: unknown }).reply : null;
+  return typeof reply === 'string' && reply ? <div className="mb-3 text-sm leading-[22px] text-ink-900"><Markdown text={reply} /></div> : null;
+}
+
+/** A phase tool that never got a result because the job or its phase ended: no spinner, and for a question, the question. */
 function StoppedStep({ call, stop }: { call: ToolCall; stop: Stop }) {
   const ask = isAsk(call.name);
   const why = !ask ? 'stopped' : stop === 'cancelled' ? 'not answered: the job was cancelled' : 'not answered: the phase stopped';
@@ -308,13 +314,16 @@ function BlockView({ block, offer, waitsFor, questions, lookEvidence, loadUpload
     }
     case 'step': {
       const { call } = block;
-      if (call.stopped) return <StoppedStep call={call} stop={call.stopped} />;
+      if (call.stopped) return <><AskReply call={call} /><StoppedStep call={call} stop={call.stopped} /></>;
       const refused = call.ok === false;
       return (
-        <p className={`flex items-center gap-2 text-[13px] font-medium ${refused ? 'text-rose-700' : 'text-emerald-700'}`}>
-          {call.ok === null ? <Spinner /> : <Icon d={refused ? 'M6 6l12 12M18 6L6 18' : 'M5 12l5 5 9-10'} />}
-          {stepLabel(call.name)}{refused ? ': refused' : ''}
-        </p>
+        <>
+          <AskReply call={call} />
+          <p className={`flex items-center gap-2 text-[13px] font-medium ${refused ? 'text-rose-700' : 'text-emerald-700'}`}>
+            {call.ok === null ? <Spinner /> : <Icon d={refused ? 'M6 6l12 12M18 6L6 18' : 'M5 12l5 5 9-10'} />}
+            {stepLabel(call.name)}{refused ? ': refused' : ''}
+          </p>
+        </>
       );
     }
     case 'check': {

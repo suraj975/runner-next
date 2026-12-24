@@ -15,7 +15,7 @@ export interface SessionFileInfo { path: string; size: number; modifiedAt: strin
 
 export interface LinkRuleListing { rules: LinkRule[]; updatedBy: string | null; updatedAt: string | null }
 import type { ActionName, ConnectedMaker, ConnectorListing, JobConfig, JobEvent, JobState, Lesson, LessonPhase, Maker, MakerModel, McpServer, MessageAttachment, ModelInfo, OperatorCommand, ProviderName, RepoProfile, Skill, SkillPhase, Template } from '@runner-next/core';
-import type { AttentionEntry, NotificationSettings, NotificationsView } from './attention';
+import type { AttentionEntry, NewsEntry, NotificationSettings, NotificationsView } from './attention';
 
 export interface PhaseRun { id: string; phaseId: string; attemptNo: number; state: string; sessionId: string | null; startedAt: string; endedAt: string | null; endReason: string | null }
 export interface JobView {
@@ -121,9 +121,10 @@ export interface OperatorComment {
 export type CommentDraft = Pick<OperatorComment, 'file' | 'startLine' | 'endLine' | 'commit' | 'quote' | 'body'>;
 /** Commands the UI sends; the server fills in a message id, and attaches the drafts named in commentIds. */
 /** `attachmentIds`: files uploaded with api.upload; the server attaches them. */
-export type Command = Exclude<OperatorCommand, { type: 'createJob' | 'message' | 'sendBackToFix' | 'updatePlan' | 'continueJob' | 'answer' | 'addTicket' }>
+export type Command = Exclude<OperatorCommand, { type: 'createJob' | 'message' | 'sendBackToFix' | 'updatePlan' | 'continueJob' | 'answer' | 'askBack' | 'addTicket' }>
   | { type: 'message'; body: string; attachmentIds?: string[] } | { type: 'updatePlan'; body: string; then: 'approve' | 'fix' } | { type: 'sendBackToFix'; body: string; commentIds?: string[]; attachmentIds?: string[] }
-  | { type: 'continueJob'; body: string; attachmentIds?: string[]; prCommentIds?: string[]; replyOnPr?: boolean } | { type: 'answer'; questionId: string; answer: string; attachmentIds?: string[] };
+  | { type: 'continueJob'; body: string; attachmentIds?: string[]; prCommentIds?: string[]; replyOnPr?: boolean } | { type: 'answer'; questionId: string; answer: string; attachmentIds?: string[] }
+  | { type: 'askBack'; questionId: string; body: string; attachmentIds?: string[] };
 
 const KEY = 'runner-next.settings';
 
@@ -279,7 +280,7 @@ export const api = {
   setSecret: (runnerId: string, name: string, value: string) => request<{ secret: RunnerSecret }>('PUT', `/runners/${encodeURIComponent(runnerId)}/secrets/${encodeURIComponent(name)}`, { value }).then(r => r.secret),
   deleteSecret: (runnerId: string, name: string) => request<{ deleting: string }>('DELETE', `/runners/${encodeURIComponent(runnerId)}/secrets/${encodeURIComponent(name)}`),
   cancelSignIn: (id: string) => request<{ signIn: SignIn }>('POST', `/sign-ins/${id}/cancel`, {}).then(r => r.signIn),
-  attention: () => request<{ attention: AttentionEntry[] }>('GET', '/attention').then(r => r.attention),
+  attention: () => request<{ attention: AttentionEntry[]; news: NewsEntry[] }>('GET', '/attention'),
   notifications: () => request<NotificationsView>('GET', '/me/notifications'),
   saveNotifications: (settings: NotificationSettings) => request<NotificationsView>('PUT', '/me/notifications', settings),
   setNotificationWebhook: (url: string) => request<NotificationsView>('PUT', '/me/notifications/webhook', { url }),

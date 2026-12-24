@@ -46,6 +46,52 @@ const atUiCheck = (): JobState => [
 ].reduce<JobState | null>(reduce, null)!;
 const then = (state: JobState, ...events: JobEvent[]) => events.reduce(reduce, state);
 
+describe('a question on the job page (plan 75)', () => {
+  const asked = ev({ type: 'question.asked', questionId: 'q1', question: 'Hide or show them?', options: ['Hide', 'Show'] }, 'pr4');
+  const stored = (...events: JobEvent[]) => async () => events.map((event, i) => ({ seq: i + 1, event }));
+  afterEach(() => { delete answers.events; });
+
+  it('is asked back about from its box and from the chat box, and answered from its box', async () => {
+    job = then(atUiCheck(), asked);
+    answers.events = stored(asked);
+    render(<JobPage id="job-3811" />);
+    const box = within(await screen.findByRole('region', { name: 'The agent asks' }));
+    fireEvent.change(box.getByRole('textbox'), { target: { value: 'What happens now?' } });
+    fireEvent.click(box.getByRole('button', { name: 'Ask back' }));
+    await waitFor(() => expect(commands).toEqual([['job-3811', { type: 'askBack', questionId: 'q1', body: 'What happens now?' }]]));
+    const chat = screen.getByRole('textbox', { name: 'Message the agent' });
+    fireEvent.change(chat, { target: { value: 'And later?' } });
+    fireEvent.keyDown(chat, { key: 'Enter' });
+    await waitFor(() => expect(commands[1]).toEqual(['job-3811', { type: 'askBack', questionId: 'q1', body: 'And later?' }]));
+    fireEvent.click(box.getByRole('radio', { name: 'Hide' }));
+    fireEvent.click(box.getByRole('button', { name: 'Send answer' }));
+    await waitFor(() => expect(commands[2]).toEqual(['job-3811', { type: 'answer', questionId: 'q1', answer: 'Hide' }]));
+  });
+
+  it('on a phone Retry is in More and not above the question', async () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+    job = then(atUiCheck(), asked);
+    answers.events = stored(asked);
+    render(<JobPage id="job-3811" />);
+    await screen.findByRole('region', { name: 'The agent asks' });
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+    fireEvent.click(screen.getAllByRole('button', { name: 'More' }).at(-1)!);
+    const retry = within(await screen.findByRole('region', { name: 'Job actions' })).getByRole('button', { name: 'Retry' });
+    expect(retry.className).not.toContain('bg-brand');
+    vi.unstubAllGlobals();
+  });
+
+  it('stays on the page while the agent replies', async () => {
+    const back = ev({ type: 'question.asked_back', questionId: 'q1', messageId: 'm1', body: 'What happens now?' });
+    job = then(atUiCheck(), asked, back);
+    answers.events = stored(asked, back);
+    render(<JobPage id="job-3811" />);
+    const box = within(await screen.findByRole('region', { name: 'The agent asks' }));
+    expect(box.getByText('What happens now?')).toBeTruthy();
+    expect(box.getByRole('status').textContent).toContain('The agent is replying');
+  });
+});
+
 describe('JobPage', () => {
   it('a job waiting for its check in the operator\'s Chrome says the check starts by itself, with the apps bar and Continue without a browser check', async () => {
     job = then(atUiCheck(), ev({ type: 'phase.failed', phaseId: 'ui_check', reason: 'ui_check_by_operator', detail: 'waiting for the browser check of SHOP-4431 to finish' }, 'pr4'));

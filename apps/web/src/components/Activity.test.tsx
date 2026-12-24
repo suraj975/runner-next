@@ -186,6 +186,12 @@ describe('a step the agent never finished', () => {
     expect(screen.getByText('Asked you a question')).toBeTruthy();
   });
 
+  it('the reply to what the operator asked back stands above the question it came with (plan 75)', () => {
+    render(<ActivityStream items={[{ ...ask, payload: { ...ask.payload as object, input: { question: 'Which grid should I use?', reply: 'Both work today.' } } } as ActivityItem]} stoppedBy={() => null} />);
+    expect(screen.getByText('Both work today.')).toBeTruthy();
+    expect(screen.getByText('Asked you a question')).toBeTruthy();
+  });
+
   it('once the job was cancelled, says it was not answered and shows the question, without a spinner', () => {
     render(<ActivityStream items={[ask]} stoppedBy={() => 'cancelled'} />);
     expect(screen.queryByLabelText('running')).toBeNull();

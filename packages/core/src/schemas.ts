@@ -100,6 +100,10 @@ export interface JobState {
   /** The agent's own readiness for the current plan revision; null for an operator-written revision. */
   planReadiness: 'ready' | 'needs_decision' | null;
   pendingQuestionId: string | null;
+  /** The pending question asks to reach a site, which is allowed or refused and not talked about. */
+  pendingQuestionSite: boolean;
+  /** The message with which the operator asked back about the pending question, until the agent has replied (plan 75). */
+  askedBack: string | null;
   pausedFrom: JobStatus | null;
   /** The job's apps running for the operator to look at, on the runner's machine, by app name; an app with no entry is stopped. */
   previews: Record<string, Preview>;

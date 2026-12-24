@@ -33,6 +33,8 @@ export function workState(job: JobState, events: StoredEvent[]): WorkState | nul
   const turn = last('turn.started');
   const ended = last('turn.ended');
   if (turn && (!ended || ended.seq < turn.seq)) return { label: `${agent} is replying`, since: turn.event.at };
+  const back = job.askedBack && events.find(e => e.event.type === 'message.delivered' && e.event.messageId === job.askedBack);
+  if (back) return { label: `${agent} is replying`, since: back.event.at };
   return messageWaitsFor(job, events) ? null : sending(events, agent);
 }
 

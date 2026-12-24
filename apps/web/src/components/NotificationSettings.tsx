@@ -1,11 +1,14 @@
 import { useState } from 'react';
 import { ATTENTION_KINDS, ATTENTION_LABELS, type AttentionKind } from '@runner-next/core';
 import { api } from '../lib/api';
+import { desktop } from '../lib/desktop';
 import { linkBaseOf, type NotificationSettings, type NotificationsView } from '../lib/attention';
 import { Button, ErrorText, Select, Switch, inputClass } from './ui';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from './shadcn/dialog';
 
 const message = (e: unknown) => e instanceof Error ? `${(e as { code?: string }).code ?? 'error'}: ${e.message}` : String(e);
+const JOB_KINDS = ATTENTION_KINDS.filter(k => k !== 'finished');
+const NOT_ALLOWED = 'The browser does not allow notifications from this page. Allow them in the browser\'s site settings, then turn this on again.';
 const REMINDERS = [15, 30, 60, 120];
 const APP = { slack: 'Slack', teams: 'Teams' } as const;
 const HINT = {
@@ -44,11 +47,21 @@ export function NotificationSettingsDialog({ view, onView, onClose }: { view: No
     if (!('Notification' in window)) return setError('This browser has no system notifications.');
     // Asked here, when the switch is turned on, and never when the page loads.
     const permission = Notification.permission === 'granted' ? 'granted' : await Notification.requestPermission();
-    if (permission !== 'granted') return setError('The browser does not allow notifications from this page. Allow them in the browser\'s site settings, then turn this on again.');
+    if (permission !== 'granted') return setError(NOT_ALLOWED);
     return save({ browser: true });
   };
 
-  const toggleKind = (k: AttentionKind, on: boolean) => save({ kinds: ATTENTION_KINDS.filter(x => x === k ? on : settings.kinds.includes(x)) });
+  const testBrowser = () => {
+    setError(null);
+    setNote(null);
+    if (Notification.permission !== 'granted') return setError(NOT_ALLOWED);
+    const n = new Notification('Runner Next', { body: 'Notifications work. A click on one opens the job or the session it is about.' });
+    n.onclick = () => { desktop()?.show(); window.focus(); n.close(); };
+    setNote(`Sent. If nothing appeared, allow notifications for ${desktop() ? 'Runner Next (it is named Electron when it runs from its folder)' : 'this browser'} in your computer's settings; on a Mac, System Settings, Notifications.`);
+  };
+
+  const toggleKinds = (kinds: readonly AttentionKind[], on: boolean) => save({ kinds: ATTENTION_KINDS.filter(x => kinds.includes(x) ? on : settings.kinds.includes(x)) });
+  const jobs = JOB_KINDS.some(k => settings.kinds.includes(k));
   const saveWebhook = () => attempt(() => api.setNotificationWebhook(url.trim()), () => { setUrl(''); setReplacing(false); });
   const test = () => attempt(async () => { await api.testNotification(); }, () => setNote(`Sent. Look for "Runner Next can reach this channel" in ${APP[settings.chatKind]}.`))
     .then(() => api.notifications()).then(onView).catch(() => {});
@@ -65,7 +78,8 @@ export function NotificationSettingsDialog({ view, onView, onClose }: { view: No
         </DialogHeader>
         <div className="space-y-5">
           <Switch checked={settings.browser} onChange={v => void browser(v)} label="System notifications"
-            hint="From this browser while Runner Next is open in a tab. The browser asks for permission when you turn this on." />
+            hint={desktop() ? 'They arrive while Runner Next runs, also with its window closed.' : 'From this browser while Runner Next is open in a tab. The browser asks for permission when you turn this on.'} />
+          {settings.browser && <div className="-mt-2"><Button aria-label="Send a test notification" onClick={testBrowser}>Send a test</Button></div>}
 
           <div className="space-y-3 border-t border-ink-200 pt-5">
             <Switch checked={settings.chat} onChange={v => void save({ chat: v })} label="Chat message"
@@ -137,16 +151,24 @@ export function NotificationSettingsDialog({ view, onView, onClose }: { view: No
 
           <fieldset className="border-t border-ink-200 pt-5">
             <legend className="float-left mb-2 w-full text-sm font-medium text-ink-900">Tell me about</legend>
-            <div className="clear-both grid grid-cols-1 gap-x-4 gap-y-1.5 sm:grid-cols-2">
-              {ATTENTION_KINDS.map(k => (
-                <label key={k} className="flex cursor-pointer items-center gap-2 text-[13px] text-ink-900">
-                  <input type="checkbox" className="size-4 accent-brand" checked={settings.kinds.includes(k)} onChange={e => void toggleKind(k, e.target.checked)} />
-                  {ATTENTION_LABELS[k]}
-                </label>
-              ))}
+            <div className="clear-both space-y-3">
+              <Switch checked={jobs} onChange={v => void toggleKinds(JOB_KINDS, v)} label="A job needs me" hint="It waits for you, or it stopped." />
+              {jobs && (
+                <div className="grid grid-cols-1 gap-x-4 gap-y-1.5 rounded-lg border border-ink-200 p-3 sm:grid-cols-2">
+                  {JOB_KINDS.map(k => (
+                    <label key={k} className="flex cursor-pointer items-center gap-2 text-[13px] text-ink-900">
+                      <input type="checkbox" className="size-4 accent-brand" checked={settings.kinds.includes(k)} onChange={e => void toggleKinds([k], e.target.checked)} />
+                      {ATTENTION_LABELS[k]}
+                    </label>
+                  ))}
+                </div>
+              )}
+              <Switch checked={settings.sessions} onChange={v => void save({ sessions: v })} label="A session replied or failed"
+                hint="Only when you are not looking at that session. Not sent to chat." />
+              <Switch checked={settings.kinds.includes('finished')} onChange={v => void toggleKinds(['finished'], v)} label="A job finished" hint="You marked it complete, or its pull request was closed." />
             </div>
             <label className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[13px] font-medium text-ink-900">
-              For
+              Whose jobs
               <Select size="sm" aria-label="Which jobs" className="w-40" value={settings.scope} onChange={e => void save({ scope: e.target.value as 'mine' | 'all' })}>
                 <option value="mine">jobs I created</option>
                 <option value="all">every job</option>

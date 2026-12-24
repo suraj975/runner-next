@@ -25,11 +25,19 @@ The bell in the header shows how many jobs wait for an operator: at the plan or 
 stopped, or with their pull request merged and not yet marked complete. It opens the list, longest wait first, and
 each entry opens its job. While any job waits, the browser tab reads `(n) Runner Next`.
 
+**A question** shows on the job's page with its options and one box. Pick an option and press **Send answer**, with a
+note if you like, or write your own answer. To ask about it first, write in the box and press **Ask back**: the agent
+replies under the question and then asks again, as often as you need. It changes no files until you answer; for Codex
+that is an instruction and not a lock. A message in the chat box while a question waits is also asked back. When the
+runner restarted in between, the reply comes in the chat.
+
 **Notification settings**, from the bell's list or the account menu, are your own:
 
-- **System notifications**: while Runner Next is open in a tab, the browser shows a notification for a job that
-  starts to wait. The browser asks for permission when you turn the switch on. It is a setting of this browser:
-  turn it on again in another one.
+- **System notifications**: a notification for a job that starts to wait, a session that replied or failed, and, if
+  you want, a finished job. A click opens that job or session, and none comes for the page you are looking at. The
+  desktop app shows them also with its window closed; a browser only while Runner Next is open in a tab, and it asks
+  for permission when you turn the switch on. **Send a test** shows one; if nothing appears, allow them for the app in
+  your computer's settings (run from its folder, the desktop app is named Electron there).
 - **Chat message**: one message to your own Slack or Teams webhook when a job starts to wait, with the ticket,
   what waits, one line (the question, or why the job stopped), the repository, the runner and a link to the job.
   It never has code or a file's contents. Choose the app, paste the webhook address and press **Send a test**.
@@ -40,8 +48,8 @@ each entry opens its job. While any job waits, the browser tab reads `(n) Runner
   is not shown again: **Replace** or **Remove** it. Choosing the other app removes it.
 - **Remind me**: one more message when the job still waits after that long. **Quiet hours** hold chat messages
   and send one summary of the jobs that still wait when they end; system notifications are not held.
-- **Tell me about** chooses the kinds (a finished job is off at first) and whether only the jobs you created or
-  every job. The bell always lists every waiting job.
+- **Tell me about** switches jobs that need you (with the kinds), sessions that replied or failed, and finished jobs
+  (off at first), and chooses whether only the jobs you created or every job. Sessions are not sent to chat. The bell always lists every waiting job.
 
 A message that did not arrive is shown in the settings as "Last message failed" with what the channel answered. A
 failed or slow message never affects the job.

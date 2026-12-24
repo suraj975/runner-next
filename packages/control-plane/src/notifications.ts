@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import {
-  ATTENTION_KINDS, ATTENTION_LABELS, attentionKey, attentionOf, reduce,
+  ATTENTION_KINDS, ATTENTION_LABELS, agentName, attentionKey, attentionOf, reduce,
   type AttentionKind, type JobId, type JobState,
 } from '@runner-next/core';
 import type { SecretStore } from '@runner-next/providers/secret-store';
@@ -9,6 +9,7 @@ import type { Db } from './db.js';
 import type { EventStore } from './store.js';
 import { HttpError } from './auth.js';
 import { RepoStore } from './repos.js';
+import { SessionStore } from './sessions.js';
 import { chatBody, webhookAllowed, type ChatItem, type ChatKind, type ChatMessage } from './chat-message.js';
 
 const HHMM = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'must be a time as HH:MM');
@@ -27,6 +28,8 @@ export const NotificationSettingsSchema = z.object({
   browser: z.boolean(),
   chat: z.boolean(),
   chatKind: z.enum(['slack', 'teams']),
+  /** System notifications for the person's own sessions: a reply, or a turn that failed (plan 75). */
+  sessions: z.boolean().default(true),
   kinds: z.array(z.enum(ATTENTION_KINDS)),
   /** `mine`: only jobs the user created. */
   scope: z.enum(['mine', 'all']),
@@ -38,7 +41,7 @@ export const NotificationSettingsSchema = z.object({
 export type NotificationSettings = z.infer<typeof NotificationSettingsSchema>;
 
 export const DEFAULT_NOTIFICATION_SETTINGS: NotificationSettings = {
-  browser: false, chat: false, chatKind: 'slack', kinds: ATTENTION_KINDS.filter(k => k !== 'finished'), scope: 'mine',
+  browser: false, chat: false, chatKind: 'slack', sessions: true, kinds: ATTENTION_KINDS.filter(k => k !== 'finished'), scope: 'mine',
   remindAfterMinutes: 30, quiet: null, linkBase: null,
 };
 
@@ -59,6 +62,13 @@ export interface AttentionEntry {
   mine: boolean;
 }
 
+/** Something that happened and waits for nobody: a system notification tells it once, and the bell does not list it. */
+export interface NewsEntry {
+  kind: 'session_replied' | 'session_failed' | 'finished';
+  title: string; line: string; at: string; jobId?: JobId; sessionId?: string; mine: boolean;
+}
+
+const NEWS_MS = 60 * 60_000;
 export const WEBHOOK_MAX_BYTES = 2_000;
 export const TEST_MESSAGE = 'Runner Next can reach this channel';
 const SEND_TIMEOUT_MS = 10_000;
@@ -106,12 +116,14 @@ export interface NotificationsDeps {
  */
 export class Notifications {
   private readonly repos: RepoStore;
+  private readonly sessions: SessionStore;
   private readonly waits = new Map<JobId, { eventSeq: number; key: string; since: string; question: string | null }>();
   private readonly creators = new Map<JobId, string | null>();
   private readonly inFlight = new Set<Promise<void>>();
 
   constructor(private readonly d: NotificationsDeps) {
     this.repos = new RepoStore(d.db);
+    this.sessions = new SessionStore(d.db);
   }
 
   private row(userId: string): SettingsRow | undefined {
@@ -119,7 +131,7 @@ export class Notifications {
   }
 
   private settingsOf(row: SettingsRow | undefined): NotificationSettings {
-    return row ? JSON.parse(row.settings_json) as NotificationSettings : DEFAULT_NOTIFICATION_SETTINGS;
+    return { ...DEFAULT_NOTIFICATION_SETTINGS, ...(row ? JSON.parse(row.settings_json) as Partial<NotificationSettings> : {}) };
   }
 
   view(userId: string): NotificationsView {
@@ -249,6 +261,23 @@ export class Notifications {
     return this.waiting().map(({ runner: _runner, ...entry }) => ({ ...entry, mine: this.creatorOf(entry.jobId) === userId }));
   }
 
+  /** What ended in the last hour: the person's own sessions, and finished jobs. */
+  news(userId: string): NewsEntry[] {
+    const since = new Date(Date.parse(this.d.clock()) - NEWS_MS).toISOString();
+    const sessions = this.sessions.endedSince(userId, since).flatMap(({ session, end }): NewsEntry[] => {
+      if (end.reason === 'interrupted') return [];
+      const entry = { at: end.at, sessionId: session.id, mine: true };
+      return end.reason === 'completed'
+        ? [{ kind: 'session_replied', title: `Session: ${agentName(session.provider)} replied`, line: session.title, ...entry }]
+        : [{ kind: 'session_failed', title: 'Session: stopped with an error', line: `${session.title}: ${session.lastError}`, ...entry }];
+    });
+    const finished = this.d.store.listJobs({ status: 'done' }).filter(job => this.d.store.movedAt(job.id) > since).flatMap((job): NewsEntry[] => {
+      const wait = this.waitOf(job)!;
+      return wait.since > since ? [{ kind: 'finished', title: `${job.ticketKey}: ${ATTENTION_LABELS.finished}`, line: wait.line, at: wait.since, jobId: job.id, mine: this.creatorOf(job.id) === userId }] : [];
+    });
+    return [...sessions, ...finished];
+  }
+
   /** The users with chat messages on and an address saved. */
   private recipients(): Recipient[] {
     return (this.d.db.prepare('SELECT * FROM notification_settings WHERE webhook_set_at IS NOT NULL ORDER BY user_id').all() as SettingsRow[])
@@ -353,7 +382,7 @@ export class Notifications {
 export function registerNotificationRoutes(app: FastifyInstance, deps: { notifications: Notifications }): void {
   const n = deps.notifications;
 
-  app.get('/attention', async req => ({ attention: n.attention(req.actor.id) }));
+  app.get('/attention', async req => ({ attention: n.attention(req.actor.id), news: n.news(req.actor.id) }));
 
   app.get('/me/notifications', async req => n.view(req.actor.id));
 

@@ -1,4 +1,5 @@
 import type { AttentionKind } from '@runner-next/core';
+import { sessionPath } from './router';
 
 /** A job that waits for an operator, as `GET /attention` lists it. */
 export interface AttentionEntry {
@@ -9,10 +10,17 @@ export interface AttentionEntry {
   mine: boolean;
 }
 
+/** What happened and waits for nobody, as `GET /attention` gives it beside the jobs: a session's reply or failure, a finished job. */
+export interface NewsEntry {
+  kind: 'session_replied' | 'session_failed' | 'finished';
+  title: string; line: string; at: string; jobId?: string; sessionId?: string; mine: boolean;
+}
+
 export interface NotificationSettings {
   browser: boolean;
   chat: boolean;
   chatKind: 'slack' | 'teams';
+  sessions: boolean;
   kinds: AttentionKind[];
   scope: 'mine' | 'all';
   remindAfterMinutes: number | null;
@@ -41,6 +49,15 @@ export function newEntries(seen: ReadonlySet<string> | null, now: AttentionEntry
 export function wanted(settings: NotificationSettings, e: AttentionEntry): boolean {
   return settings.kinds.includes(e.kind) && (settings.scope === 'all' || e.mine);
 }
+
+export const newsPath = (n: NewsEntry) => n.sessionId ? sessionPath(n.sessionId) : `/jobs/${n.jobId}`;
+export const newsKey = (n: NewsEntry) => `${newsPath(n)}|${n.kind}|${n.at}`;
+
+export const wantedNews = (settings: NotificationSettings, n: NewsEntry): boolean =>
+  n.kind === 'finished' ? settings.kinds.includes('finished') && (settings.scope === 'all' || n.mine) : settings.sessions;
+
+/** Whether the person has this page in front of them: then there is nothing to tell. */
+export const lookingAt = (path: string): boolean => document.hasFocus() && window.location.hash.split('?')[0] === `#${path}`;
 
 export function waited(since: string, now: number): string {
   const minutes = Math.max(0, Math.floor((now - Date.parse(since)) / 60_000));

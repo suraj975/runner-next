@@ -28,6 +28,8 @@ export type OperatorCommand =
   | { type: 'readPrComments' }
   | { type: 'decideGate'; gate: string; decision: 'approve' | 'reject'; subject: string; note: string }
   | { type: 'answer'; questionId: string; answer: string; attachments?: MessageAttachment[] }
+  /** Asks the agent about its question before answering it; the question stays open (plan 75). */
+  | { type: 'askBack'; questionId: string; messageId: string; body: string; attachments?: MessageAttachment[] }
   | { type: 'retry' }
   | { type: 'cancel' }
   | { type: 'attach'; purpose?: 'session' | 'ui_check' }
@@ -63,6 +65,7 @@ export const OperatorCommandSchema: z.ZodType<OperatorCommand> = z.discriminated
   c('readPrComments', {}),
   c('decideGate', { gate: z.string().min(1), decision: z.enum(['approve', 'reject']), subject: z.string().min(1), note: z.string().default('') }),
   c('answer', { questionId: z.string().min(1), answer: z.string(), attachments: MessageAttachmentsSchema.optional() }),
+  c('askBack', { questionId: z.string().min(1), messageId: z.string().min(1), body: z.string(), attachments: MessageAttachmentsSchema.optional() }),
   c('retry', {}),
   c('cancel', {}),
   c('attach', { purpose: z.enum(['session', 'ui_check']).optional() }),
