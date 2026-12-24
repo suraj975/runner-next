@@ -1,48 +1,75 @@
 import { useState } from 'react';
 import type { JobState, Template } from '@runner-next/core';
 import type { JobCard } from '../lib/api';
-import { groupJobs, stateLine, NEEDS_YOU, TONE_DOT, TONE_TEXT, type Column } from '../lib/board';
-import { Diff, FoundIn, JobList } from './JobList';
+import { groupJobs, jobGroup, stateLine, NEEDS_YOU, TONE_DOT, TONE_TEXT, type Column } from '../lib/board';
+import { Diff, FoundIn } from './JobList';
+import { JobRows, type JobCommand } from './JobRows';
 import { Marked, SearchBox } from './SearchBox';
 import { Paged } from './Paged';
 import { searchJobs } from '../lib/search';
 import { go, newJobPath } from '../lib/router';
 import { useMedia } from '../lib/media';
-import { Button } from './ui';
+import { Button, Select } from './ui';
 import { ToggleGroup, ToggleGroupItem } from './shadcn/toggle-group';
 
 const HEADER_DOT: Record<Column['kind'], string> = { phase: 'bg-blue-500', gate: 'bg-amber-500', needs_you: 'bg-rose-500', done: 'bg-emerald-500' };
 const NO_CARD: JobCard = { title: null, now: null, diff: null };
 const TICKET_KEY = /^[A-Za-z][A-Za-z0-9]*-\d+$/;
 
+const VIEW_KEY = 'runner-next.jobs-view';
+type View = 'list' | 'board';
+const loadView = (): View => { try { return localStorage.getItem(VIEW_KEY) === 'board' ? 'board' : 'list'; } catch { return 'list'; } };
+const saveView = (v: View) => { try { localStorage.setItem(VIEW_KEY, v); } catch { /* storage blocked: the choice lasts this visit */ } };
+
+const NUMBERS = ['Nothing', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine'];
+const heading = (n: number) => n === 0 ? 'Nothing needs you' : `${NUMBERS[n] ?? n} job${n === 1 ? ' needs' : 's need'} you`;
+
 /**
- * Desktop: Needs you, then a column per phase and gate, headed by a status dot and a count; or the grouped list.
- * Phone: always the grouped list (Needs you, Running, Done), which reads better than one narrow column at a time.
- * A search query leaves only the jobs it matches, in either view.
+ * The list of jobs by who has to act (plan 74), or on a wide window the board: Needs you, then a column per phase and gate.
+ * A phone always has the list. A search or a project leaves only the jobs it matches, in either view.
  */
-export function Board({ jobs, templates, cards = {}, query = '', onQuery = () => {} }: {
-  jobs: JobState[]; templates: Template[]; cards?: Record<string, JobCard>; query?: string; onQuery?: (query: string) => void;
+export function Board({ jobs: all, templates, cards = {}, repoNames = {}, query = '', loaded = true, onQuery = () => {}, onCommand = () => {} }: {
+  jobs: JobState[]; templates: Template[]; cards?: Record<string, JobCard>; repoNames?: Record<string, string>; query?: string;
+  /** False until the jobs have been read once. */
+  loaded?: boolean; onQuery?: (query: string) => void; onCommand?: JobCommand;
 }) {
-  const [view, setView] = useState<'board' | 'list'>('board');
+  const [view, setView] = useState<View>(loadView);
+  const [project, setProject] = useState('');
   const desktop = useMedia('(min-width: 768px)', true);
   const asked = query.trim();
+  const repoIds = [...new Set(all.map(j => j.repoId))];
+  const jobs = project ? all.filter(j => j.repoId === project) : all;
   const matches = searchJobs(jobs, cards, query);
   const columns = groupJobs(matches, templates);
   const needsYou = columns.find(c => c.id === NEEDS_YOU)!;
   const ordered = [needsYou, ...columns.filter(c => c !== needsYou)];
   const found = !asked || matches.length > 0;
 
+  if (loaded && all.length === 0 && view === 'list') return (
+    <div className="mx-auto max-w-md py-20 text-center">
+      <h1 className="text-2xl font-semibold tracking-tight text-ink-900">No jobs yet</h1>
+      <p className="mt-2 text-sm leading-6 text-ink-500">Give an agent a ticket or a few sentences. It writes a plan, you approve it, and it builds and checks the change.</p>
+      <a href="#/new" className="mt-5 inline-flex h-9 items-center rounded-md bg-brand px-4 text-[13px] font-medium text-on-brand hover:bg-brand-hover">Start the first job</a>
+    </div>
+  );
+
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center gap-3">
-        <div className="mr-2 min-w-0">
-          <h1 className="text-xl font-semibold tracking-tight text-ink-900">Jobs</h1>
-          <p className="mt-1 text-sm text-ink-500">{summary(jobs)}</p>
-        </div>
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-3">
+        <h1 className="mr-auto min-w-0 text-2xl font-semibold tracking-tight text-ink-900">{loaded ? heading(jobs.filter(j => jobGroup(j) === 'needs_you').length) : 'Jobs'}</h1>
+        <SearchBox value={query} onChange={onQuery} count={matches.length} total={jobs.length} placeholder="Search jobs"
+          onEnter={() => { if (matches.length === 1) go(`/jobs/${matches[0]!.id}`); }}
+          className="order-last h-11 w-full md:order-none md:h-8 md:w-60" />
+        {repoIds.length > 1 && (
+          <Select aria-label="Project" size="md" className="max-w-52 [&>select]:h-8 [&>select]:text-[13px]" value={project} onChange={e => setProject(e.target.value)}>
+            <option value="">All projects</option>
+            {repoIds.map(id => <option key={id} value={id}>{repoNames[id] ?? id}</option>)}
+          </Select>
+        )}
         {desktop && (
-          <ToggleGroup type="single" value={view} onValueChange={v => { if (v) setView(v as 'board' | 'list'); }} aria-label="View"
+          <ToggleGroup type="single" value={view} onValueChange={v => { if (v) { setView(v as View); saveView(v as View); } }} aria-label="View"
             className="rounded-lg bg-ink-100 p-0.5">
-            {(['board', 'list'] as const).map(v => (
+            {(['list', 'board'] as const).map(v => (
               <ToggleGroupItem key={v} value={v}
                 className="h-7 rounded-md px-2.5 text-[13px] font-medium text-ink-500 hover:bg-transparent hover:text-ink-900 data-[state=on]:bg-white data-[state=on]:text-ink-900 data-[state=on]:shadow-[0_0_0_1px_var(--color-ink-200)]">
                 {v === 'board' ? 'Board' : 'List'}
@@ -50,13 +77,6 @@ export function Board({ jobs, templates, cards = {}, query = '', onQuery = () =>
             ))}
           </ToggleGroup>
         )}
-        <SearchBox value={query} onChange={onQuery} count={matches.length} total={jobs.length}
-          placeholder={desktop ? 'Search ticket, title, repo or branch' : 'Search jobs'}
-          onEnter={() => { if (matches.length === 1) go(`/jobs/${matches[0]!.id}`); }}
-          className="order-last h-11 w-full md:order-none md:h-9 md:w-auto md:min-w-[220px] md:flex-1" />
-        <a href="#/new" className="ml-auto inline-flex h-9 items-center gap-1.5 rounded-md bg-brand px-3.5 text-[13px] font-medium text-on-brand hover:bg-brand-hover">
-          <svg viewBox="0 0 16 16" className="size-3.5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden><path d="M8 3v10M3 8h10" /></svg>New job
-        </a>
       </div>
 
       {asked && matches.length === 0 && (
@@ -72,7 +92,7 @@ export function Board({ jobs, templates, cards = {}, query = '', onQuery = () =>
         </div>
       )}
 
-      {found && (view === 'list' || !desktop) && <JobList jobs={matches} cards={cards} query={query} />}
+      {found && (view === 'list' || !desktop) && <JobRows jobs={matches} cards={cards} repoNames={repoNames} query={query} onCommand={onCommand} />}
 
       {found && view === 'board' && desktop && (
         <div className="flex min-h-[60vh] items-stretch gap-2 overflow-x-auto pb-4">
@@ -98,12 +118,6 @@ export function Board({ jobs, templates, cards = {}, query = '', onQuery = () =>
       )}
     </div>
   );
-}
-
-function summary(jobs: JobState[]): string {
-  const n = (s: JobState['status'][]) => jobs.filter(j => s.includes(j.status)).length;
-  const parts = [`${n(['waiting', 'needs_input'])} need you`, `${n(['queued', 'preflight', 'running', 'paused'])} in progress`, `${n(['done', 'cancelled'])} done`];
-  return jobs.length ? parts.join(' · ') : 'No jobs yet. Start one from a ticket.';
 }
 
 function JobCardView({ job, card, query }: { job: JobState; card: JobCard; query: string }) {

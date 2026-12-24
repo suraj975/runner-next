@@ -26,19 +26,18 @@ function harness(script: FakeScript, opts: { servers?: McpServer[]; saved?: Reco
     sessionUpload: async (_id, uploadId) => Buffer.from(`bytes of ${uploadId}`),
   };
   const fake = new FakeAdapter(script);
+  const codex = new FakeAdapter(script, { name: 'codex' });
+  fake.pastSessions = async () => [{ provider: 'claude', id: 'c-1', title: 'Fix the export', cwd: '/work/app', branch: 'main', lastModified: '2026-12-18T09:00:00.000Z', size: 2048 }];
+  fake.pastMessages = async (id, dir) => { if (id === 'gone') throw new Error('no such session'); return { messages: [{ role: 'you', text: `from ${dir}`, at: null }], total: 1 }; };
   const worker = new SessionWorker({
-    client, adapters: { claude: fake }, dataDir, repoIds: ['web'], env: { HOME: '/home/me', ANTHROPIC_API_KEY: 'k' }, allowApiKey: false,
+    client, adapters: { claude: fake, codex }, dataDir, repoIds: ['web'], env: { HOME: '/home/me', ANTHROPIC_API_KEY: 'k' }, allowApiKey: false,
     secrets: { get: async (n: string) => opts.saved?.[n] ?? null }, runnerName: 'mac', log: () => {}, flushMs: 5, controlPlaneUrl: 'http://cp.test:4100/', claudeDir: '/home/me/.claude',
-    claude: {
-      list: async () => [{ id: 'c-1', title: 'Fix the export', cwd: '/work/app', branch: 'main', lastModified: '2026-12-18T09:00:00.000Z', size: 2048 }],
-      history: async (id, dir) => { if (id === 'gone') throw new Error('no such session'); return { messages: [{ role: 'you' as const, text: `from ${dir}`, at: null }], total: 1 }; },
-    },
   });
   const work = (w: Partial<SessionWork> & { id: string }) => {
-    queue.push({ place: { kind: 'none' }, repoPath: null, model: 'opus', providerSessionId: null, messages: [{ seq: 2, text: 'hi', at: '' }], stop: false, jiraUrl: null, skillsOff: [], continues: null, ...w });
+    queue.push({ place: { kind: 'none' }, repoPath: null, provider: 'claude', model: 'opus', providerSessionId: null, messages: [{ seq: 2, text: 'hi', at: '' }], stop: false, jiraUrl: null, skillsOff: [], continues: null, ...w });
   };
   const until = async (pred: () => boolean) => { for (let i = 0; i < 200 && !pred(); i++) await tick(10); };
-  return { dataDir, sent, files, answers, fake, worker, work, until, types: () => sent.map(s => s.body.type) };
+  return { dataDir, sent, files, answers, fake, codex, worker, work, until, types: () => sent.map(s => s.body.type) };
 }
 
 describe('SessionWorker (plan 66)', () => {
@@ -269,13 +268,13 @@ describe('SessionWorker: skills you untick and continuing a Claude session (boar
 
   it('resumes the Claude session it continues as a copy, in its folder, then its own copy after', async () => {
     const h = harness(() => [{ say: 'ok' }]);
-    h.work({ id: 's1', place: { kind: 'folder', path: h.dataDir }, continues: { claudeSessionId: 'c-9' } });
+    h.work({ id: 's1', place: { kind: 'folder', path: h.dataDir }, continues: { agentSessionId: 'c-9' } });
     await h.worker.poll();
     await h.until(ended(h, 1));
     expect(plainOf(h)).toMatchObject({ cwd: h.dataDir, resumeSessionId: 'c-9', forkSession: true });
     expect(h.sent.find(s => s.body.type === 'startTurn')!.body).toEqual({ type: 'startTurn', upToSeq: 2 });
     await h.worker.closeAll();
-    h.work({ id: 's1', place: { kind: 'folder', path: h.dataDir }, continues: { claudeSessionId: 'c-9' }, providerSessionId: 'fork-1', messages: [{ seq: 6, text: 'more', at: '' }] });
+    h.work({ id: 's1', place: { kind: 'folder', path: h.dataDir }, continues: { agentSessionId: 'c-9' }, providerSessionId: 'fork-1', messages: [{ seq: 6, text: 'more', at: '' }] });
     await h.worker.poll();
     await h.until(ended(h, 2));
     expect(plainOf(h, 1).resumeSessionId).toBe('fork-1');
@@ -284,16 +283,49 @@ describe('SessionWorker: skills you untick and continuing a Claude session (boar
 
   it('answers the page: its Claude sessions, and the earlier conversation of the one a session continues', async () => {
     const h = harness(() => [], { requests: [
-      { id: 'q1', kind: 'claudeSessions' },
-      { id: 'q2', kind: 'claudeHistory', claudeSessionId: 'c-1', cwd: '/work/app' },
-      { id: 'q3', kind: 'claudeHistory', claudeSessionId: 'gone', cwd: '/work/app' },
+      { id: 'q1', kind: 'agentSessions' },
+      { id: 'q2', kind: 'agentHistory', provider: 'claude', agentSessionId: 'c-1', cwd: '/work/app' },
+      { id: 'q3', kind: 'agentHistory', provider: 'claude', agentSessionId: 'gone', cwd: '/work/app' },
     ] });
     await h.worker.poll();
     await h.until(() => h.answers.length === 3);
     const by = Object.fromEntries(h.answers.map(a => [a.id, a.body]));
-    expect(by.q1).toEqual({ answer: { kind: 'claudeSessions', sessions: [expect.objectContaining({ id: 'c-1', cwd: '/work/app' })] } });
-    expect(by.q2).toEqual({ answer: { kind: 'claudeHistory', messages: [{ role: 'you', text: 'from /work/app', at: null }], total: 1 } });
+    expect(by.q1).toEqual({ answer: { kind: 'agentSessions', sessions: [expect.objectContaining({ id: 'c-1', cwd: '/work/app' })] } });
+    expect(by.q2).toEqual({ answer: { kind: 'agentHistory', messages: [{ role: 'you', text: 'from /work/app', at: null }], total: 1 } });
     expect(by.q3).toEqual({ error: 'no such session' });
+  });
+
+  it('lists every agent\'s earlier sessions, the last used first, also when one agent cannot say (plan 73)', async () => {
+    const h = harness(() => [], { requests: [{ id: 'q1', kind: 'agentSessions' }] });
+    h.codex.pastSessions = async () => [{ provider: 'codex', id: 'x-1', title: 'Map it', cwd: '/work/app', branch: null, lastModified: '2026-12-20T09:00:00.000Z', size: null }];
+    await h.worker.poll();
+    await h.until(() => h.answers.length === 1);
+    expect(h.answers[0]!.body.answer.sessions.map((x: { id: string }) => x.id)).toEqual(['x-1', 'c-1']);
+
+    const alone = harness(() => [], { requests: [{ id: 'q1', kind: 'agentSessions' }] });
+    alone.codex.pastSessions = async () => { throw new Error('codex is not signed in'); };
+    await alone.worker.poll();
+    await alone.until(() => alone.answers.length === 1);
+    expect(alone.answers[0]!.body.answer.sessions).toHaveLength(1);
+  });
+
+  it('runs the session on the agent it was made with, with that agent\'s connectors (plan 73)', async () => {
+    const server = (name: string, providers: McpServer['providers']) => ({ name, enabled: true, providers, transport: 'http', url: `https://${name}.example`, headers: {}, env: [], args: [], phases: ['chat'] }) as unknown as McpServer;
+    const h = harness(() => [{ say: 'Hi' }], { servers: [server('both', ['claude', 'codex']), server('claude-only', ['claude'])] });
+    h.work({ id: 's1', provider: 'codex', model: 'gpt-6.3-astra' });
+    await h.worker.poll();
+    await h.until(() => h.types().includes('endTurn'));
+    expect(h.fake.sessions).toHaveLength(0);
+    expect(h.codex.sessions[0]!.plain).toMatchObject({ model: 'gpt-6.3-astra' });
+    expect(h.codex.sessions[0]!.plain!.mcpServers.map(m => m.name)).toEqual(['both', 'runner-next']);
+  });
+
+  it('says which agent is missing on this runner', async () => {
+    const h = harness(() => []);
+    h.work({ id: 's1', provider: 'deepseek' });
+    await h.worker.poll();
+    await h.until(() => h.types().includes('endTurn'));
+    expect(h.sent.at(-1)!.body).toMatchObject({ reason: 'error', error: 'DeepSeek is not set up on runner mac.' });
   });
 });
 

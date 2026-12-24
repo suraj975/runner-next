@@ -13,11 +13,11 @@ export function prGateHeadline(job: PrJob): string {
   if (!hasPullRequest(job)) return 'Branch ready · waiting for you';
   if (job.prState === 'merged') return 'Pull request merged · mark the job complete';
   if (job.prState === 'abandoned') return 'Pull request abandoned · mark the job complete or cancel it';
-  return 'Pull request open · waiting for you';
+  return 'Pull request open · with its reviewers';
 }
 
 const REMOVED = ['The working copy, with node_modules and build output', 'Running apps'];
-const KEPT = ['Ticket', 'Plan', 'Evidence', 'Changes', 'Chat', 'The pull request link', 'The branch'];
+const KEPT = ['Ticket', 'Plan', 'Proof', 'Changes', 'Chat', 'The pull request link', 'The branch'];
 
 function Listed({ title, items, tone }: { title: string; items: string[]; tone: string }) {
   return (
@@ -127,7 +127,7 @@ export function EndedBanner({ job, workingCopy }: { job: Pick<JobState, 'status'
         </p>
         <p className="text-xs text-ink-500">
           {job.prClosed ? `The last round ended because the pull request was ${job.prClosed}. ` : ''}
-          Ticket, Plan, Evidence, Changes and the chat stay readable. A further change is a new job.
+          Ticket, Plan, Proof, Changes and the chat stay readable. A further change is a new job.
         </p>
       </div>
     </div>

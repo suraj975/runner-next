@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { AsyncQueue } from './queue.js';
 import { claudeCommand } from './claude-command.js';
 import { tmpdir } from 'node:os';
-import type { AgentEvent, AgentSession, ClaudeHistoryMessage, ClaudeSessionRow, McpServerSpec, ModelInfo, PlainSessionOptions, ProviderAdapter, SessionOptions } from './types.js';
+import type { AgentEvent, AgentSession, McpServerSpec, ModelInfo, PastMessage, PastSession, PlainSessionOptions, ProviderAdapter, SessionOptions } from './types.js';
 
 const READ_TOOLS = ['Read', 'Glob', 'Grep', 'Bash', 'TodoWrite'];
 const EDIT_TOOLS = ['Edit', 'Write', 'NotebookEdit'];
@@ -200,7 +200,7 @@ export function mapResult(r: ResultLike, model: string, interrupted: boolean, tu
   return { type: 'turn_end', reason: 'error', usage, error: r.errors?.join('; ') || r.subtype };
 }
 
-class ClaudeSession implements AgentSession {
+export class ClaudeSession implements AgentSession {
   private readonly input = new AsyncQueue<SDKUserMessage>();
   private readonly out = new AsyncQueue<AgentEvent>();
   private readonly q: Query;
@@ -210,7 +210,7 @@ class ClaudeSession implements AgentSession {
   private limit: string | null = null;
   private readonly tasks = new Map<string, { what: 'agent' | 'command'; description: string }>();
 
-  constructor(opts: Pick<SessionOptions, 'resumeSessionId' | 'model'>, options: Options, private readonly costs: CostTracker) {
+  constructor(opts: Pick<SessionOptions, 'resumeSessionId' | 'model'>, options: Options, private readonly costs: CostTracker, private readonly priced = true) {
     this.id = opts.resumeSessionId;
     this.model = opts.model;
     this.q = query({ prompt: this.input, options });
@@ -252,7 +252,8 @@ class ClaudeSession implements AgentSession {
       }
     } else if (m.type === 'result') {
       const r = m as unknown as ResultLike;
-      this.out.push(mapResult(r, this.model, this.interrupted, this.costs.delta(this.id ?? 'unknown', r.total_cost_usd), this.limit));
+      const end = mapResult(r, this.model, this.interrupted, this.costs.delta(this.id ?? 'unknown', r.total_cost_usd), this.limit);
+      this.out.push(this.priced ? end : { ...end, usage: { ...end.usage!, usd: null } });
       this.interrupted = false;
       this.limit = null;
     }
@@ -325,6 +326,15 @@ export class ClaudeAdapter implements ProviderAdapter {
     return new ClaudeSession(opts, toPlainClaudeOptions(opts), this.costs);
   }
 
+  /** Sessions started by programs, Runner Next's included, are left out. */
+  async pastSessions(): Promise<PastSession[]> {
+    return (await listSessions({ limit: 200, includeProgrammatic: false })).map(claudeSessionRow);
+  }
+
+  async pastMessages(id: string, dir: string): Promise<{ messages: PastMessage[]; total: number }> {
+    return historyFrom(await getSessionMessages(id, { dir }), 300);
+  }
+
   /** Asks a session that is never sent a prompt, so listing models spends nothing. */
   async models(): Promise<ModelInfo[]> {
     const input = new AsyncQueue<SDKUserMessage>();
@@ -350,8 +360,8 @@ function wordsOf(content: unknown): string {
  * what the person typed and what Claude said. Tool calls, their results, reminders and the steps inside agents are
  * left out, and so is Claude Code's own bookkeeping, such as a slash command's output.
  */
-export function historyFrom(messages: SessionMessage[], max: number): { messages: ClaudeHistoryMessage[]; total: number } {
-  const all: ClaudeHistoryMessage[] = [];
+export function historyFrom(messages: SessionMessage[], max: number): { messages: PastMessage[]; total: number } {
+  const all: PastMessage[] = [];
   for (const m of messages) {
     if (m.parent_tool_use_id || (m.type !== 'user' && m.type !== 'assistant')) continue;
     const text = wordsOf((m.message as { content?: unknown } | null)?.content);
@@ -362,18 +372,9 @@ export function historyFrom(messages: SessionMessage[], max: number): { messages
   return { messages: all.slice(-max), total: all.length };
 }
 
-export function claudeSessionRow(s: SDKSessionInfo): ClaudeSessionRow {
+export function claudeSessionRow(s: SDKSessionInfo): PastSession {
   return {
-    id: s.sessionId, title: (s.customTitle || s.summary || s.firstPrompt || s.sessionId).slice(0, 200), cwd: s.cwd ?? null, branch: s.gitBranch ?? null,
+    provider: 'claude', id: s.sessionId, title: (s.customTitle || s.summary || s.firstPrompt || s.sessionId).slice(0, 200), cwd: s.cwd ?? null, branch: s.gitBranch ?? null,
     lastModified: new Date(s.lastModified).toISOString(), size: s.fileSize ?? null,
   };
-}
-
-/** The Claude Code sessions on this computer, the last used first; sessions started by programs, Runner Next's included, are left out. */
-export async function listClaudeSessions(limit = 200): Promise<ClaudeSessionRow[]> {
-  return (await listSessions({ limit, includeProgrammatic: false })).map(claudeSessionRow);
-}
-
-export async function claudeSessionHistory(sessionId: string, dir: string, max = 300): Promise<{ messages: ClaudeHistoryMessage[]; total: number }> {
-  return historyFrom(await getSessionMessages(sessionId, { dir }), max);
 }

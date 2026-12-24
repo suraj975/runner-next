@@ -88,7 +88,7 @@ describe('a Claude session to continue (board 39)', () => {
 
   it('lists a session by its title, folder, branch and times', () => {
     expect(claudeSessionRow({ sessionId: 'c-1', summary: 'Fix the export', customTitle: 'Export fix', lastModified: 1797500000000, fileSize: 2048, cwd: '/work/app', gitBranch: 'main', createdAt: 1797400000000 }))
-      .toEqual({ id: 'c-1', title: 'Export fix', cwd: '/work/app', branch: 'main', lastModified: new Date(1797500000000).toISOString(), size: 2048 });
+      .toEqual({ provider: 'claude', id: 'c-1', title: 'Export fix', cwd: '/work/app', branch: 'main', lastModified: new Date(1797500000000).toISOString(), size: 2048 });
     expect(claudeSessionRow({ sessionId: 'c-2', summary: 'From the summary', lastModified: 1797500000000 })).toMatchObject({ title: 'From the summary', cwd: null, branch: null, size: null });
   });
 });

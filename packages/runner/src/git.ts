@@ -32,10 +32,29 @@ async function verifyCommit(cwd: string, ref: string): Promise<string> {
   return sha;
 }
 
-export async function resolveBase(repoPath: string, base: string): Promise<{ baseCommit: string; ref: string; fetched: boolean }> {
+/** What git prints when it has no sign-in for the remote, or the remote refuses the one it sent. */
+export const SIGN_IN_FAILED = /could not read (Password|Username)|authentication failed|terminal prompts disabled|returned error: 40[13]/i;
+
+/** Brings one ref (`+from:to`) from origin into the repository. */
+export type FetchRef = (ref: string) => Promise<void>;
+
+/** The branch a ref spec brings, for a person to read. */
+export const branchOf = (ref: string): string => ref.replace(/^\+?refs\/heads\//, '').split(':')[0]!;
+
+/** Fetches with the sign-in git on this computer has saved. */
+export async function fetchOrigin(repoPath: string, ref: string): Promise<void> {
+  const r = await git(repoPath, ['fetch', '--quiet', 'origin', ref]);
+  if (r.code === 0) return;
+  const why = r.stderr.trim() || r.stdout.trim();
+  throw new Error(SIGN_IN_FAILED.test(why)
+    ? `git on this computer could not sign in to fetch ${branchOf(ref)}. Run git fetch in ${repoPath} once and sign in\n${why}`
+    : `could not fetch ${branchOf(ref)} in ${repoPath}: ${why}`);
+}
+
+export async function resolveBase(repoPath: string, base: string, fetch: FetchRef = ref => fetchOrigin(repoPath, ref)): Promise<{ baseCommit: string; ref: string; fetched: boolean }> {
   const hasOrigin = (await git(repoPath, ['remote', 'get-url', 'origin'])).code === 0;
   if (hasOrigin) {
-    await gitOk(repoPath, ['fetch', '--quiet', 'origin', `+refs/heads/${base}:refs/remotes/origin/${base}`]);
+    await fetch(`+refs/heads/${base}:refs/remotes/origin/${base}`);
     const ref = `origin/${base}`;
     return { baseCommit: await verifyCommit(repoPath, ref), ref, fetched: true };
   }
@@ -64,11 +83,13 @@ export async function createWorktree(a: { repoPath: string; jobDir: string; base
 }
 
 /** The pushed branch of a job, fetched from origin when this repository no longer has it. */
-export async function ensureBranch(repoPath: string, branch: string): Promise<void> {
+export async function ensureBranch(repoPath: string, branch: string, fetch: FetchRef = ref => fetchOrigin(repoPath, ref)): Promise<void> {
   const has = async () => (await git(repoPath, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`])).code === 0;
   if (await has()) return;
   if ((await git(repoPath, ['remote', 'get-url', 'origin'])).code === 0) {
-    await git(repoPath, ['fetch', '--quiet', 'origin', `+refs/heads/${branch}:refs/heads/${branch}`]);
+    await fetch(`+refs/heads/${branch}:refs/heads/${branch}`).catch(e => {
+      if (!/couldn't find remote ref/.test(String(e))) throw e;
+    });
   }
   if (!await has()) throw new Error(`branch ${branch} is neither in ${repoPath} nor on its origin; start a new job`);
 }

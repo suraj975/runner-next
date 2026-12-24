@@ -1,11 +1,14 @@
+import { takeCodexUpdates } from './codex-update.js';
+import { browserAgent } from './browser-agent.js';
+import { followMakers, makerAdapter, makerProblem, type Makers } from './makers.js';
 import { defaultAtSignIn, desktopState, takeDesktopRequests, type DesktopHost, type DesktopState } from './desktop.js';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, sep } from 'node:path';
 import { homedir } from 'node:os';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { agentFor, awaitsOperatorCheck, getPhase, templateFor, providersFor, resolveEnvironment, sessionPlan, touchedApps, type JobId, type JobState, type PhaseAgent, type PhaseRunId, type PortHolder, type ProviderName, type EnvironmentApp, type RepoProfile } from '@runner-next/core';
-import { claudeSessionHistory, listClaudeSessions, type ModelInfo, type ProviderAdapter } from '@runner-next/providers';
+import { agentFor, isMaker, type ConnectedMaker, awaitsOperatorCheck, getPhase, templateFor, providersFor, resolveEnvironment, sessionPlan, touchedApps, type JobId, type JobState, type PhaseAgent, type PhaseRunId, type PortHolder, type ProviderName, type EnvironmentApp, type RepoProfile } from '@runner-next/core';
+import type { ModelInfo, ProviderAdapter } from '@runner-next/providers';
 import { readClaudeSetup } from './claude-setup.js';
 import type { SessionWorkerDeps } from './sessions.js';
 import { StaleLeaseError, type Claim, type ControlPlaneClient, type Inbox } from './client.js';
@@ -37,7 +40,7 @@ import { takeConnectorRequests } from './connector-requests.js';
 import { localAgents, type LocalAgentsDeps } from './local-agents.js';
 import { readInstructions, readRepoSkills, RepoSkillError, skillsForJob } from './job-skills.js';
 import { askInChrome } from './browser-questions.js';
-import { agentTerminal, claudeTerminal, runTerminal, uiCheckBrief, type TerminalRequest, type TerminalSpec } from './terminal.js';
+import { agentTerminal, browserTerminal, runTerminal, START_LIMIT_MS, uiCheckBrief, type TerminalEnd, type TerminalRequest, type TerminalSpec } from './terminal.js';
 import { ATTACHABLE, modelFor, prCommentsKey } from '@runner-next/core';
 import { deniedReadPaths, sessionEnv } from './agent-phase.js';
 import { PreviewManager } from './preview.js';
@@ -54,6 +57,8 @@ export interface RunnerDeps {
   secrets: SecretStore;
   /** Where servers set up in Codex and Claude Code are read from (plan 58); the operator's own by default. */
   localAgents?: LocalAgentsDeps;
+  /** The agent for a maker connected in Settings; Claude Code sent to that maker by default (plan 73). */
+  makerAdapter?: (m: ConnectedMaker) => ProviderAdapter;
   skills: Map<string, Skill>;
   log?: (line: string) => void;
   /** How an agent's login runs for a sign-in from the UI; the agents' own CLIs by default. */
@@ -68,8 +73,6 @@ export interface RunnerDeps {
   prCheckEveryMs?: number;
   /** How long an app's start waits for a port another job's app holds; the preview manager's 10 seconds by default. */
   portClashWaitMs?: number;
-  /** The Claude Code sessions a session can continue; this computer's own by default (board 39). */
-  claudeSessions?: SessionWorkerDeps['claude'];
 }
 
 const RENEW_MS = 15_000;
@@ -116,6 +119,7 @@ export function networkChecks(adapters: Record<string, ProviderAdapter>, log: (l
 interface DriveState {
   /** Each agent's answer to whether it holds commands to the allowed domains on this machine. */
   network: (provider: string) => Promise<NetworkCheck>;
+  makers: Makers;
   sessions: Map<JobId, LiveSession>;
   phaseRunning: Set<JobId>;
   previews: PreviewManager;
@@ -204,13 +208,15 @@ export async function driveJob(deps: RunnerDeps, claim: Claim, signal?: AbortSig
   const generation = claim.generation;
   const profile = claim.repo.profile;
   // A control plane that sends no list means the repo's own; a missing list must never open the sandbox's network.
+  /** Fetches signed in as the push is, with the runner's token for the repo's code host. */
+  const fetchWith = (profile: RepoProfile) => async (ref: string) => (await deps.host(profile)).fetch({ repoPath: profile.path, ref });
   const domainsFor = async (provider: string, inbox: Inbox): Promise<string[]> => {
     const domains = inbox.allowedDomains ?? profile.network.allowedDomains;
     return domains.length === 0 || (await state.network(provider)).ok ? domains : [];
   };
   const jobDir = join(cfg.dataDir, 'jobs', jobId);
   const worktree = join(jobDir, 'worktree');
-  const state: DriveState = shared ?? { sessions: new Map(), phaseRunning: new Set(), previews: new PreviewManager(log, deps.portClashWaitMs), chromeChecks: [], network: networkChecks(deps.adapters, log) };
+  const state: DriveState = shared ?? { makers: new Map(), sessions: new Map(), phaseRunning: new Set(), previews: new PreviewManager(log, deps.portClashWaitMs), chromeChecks: [], network: networkChecks(deps.adapters, log) };
   // The MCP servers page is read before each phase, as the skill library is.
   const phaseDeps = async (adapter: ProviderAdapter, skills: Map<string, Skill>): Promise<AgentPhaseDeps> => ({
     client, adapter, pollMs: Math.max(10, cfg.pollSeconds * 1000), sessions: state.sessions, dataDir: cfg.dataDir, allowApiKey: cfg.allowApiKey, skills, signal, stallMs: cfg.stallMinutes * 60_000,
@@ -361,7 +367,9 @@ export async function driveJob(deps: RunnerDeps, claim: Claim, signal?: AbortSig
         await closeSession();
         const agent = agentFor(job, getPhase(templateFor(job), 'implementation'));
         const adapter = deps.adapters[agent.provider] ?? null;
-        if (adapter) await answerFromRecord(await phaseDeps(adapter, new Map()), { job, generation, profile, allowedDomains: await domainsFor(agent.provider, inbox), model: agent.model, messages: inbox.messages });
+        const blocked = makerProblem(state.makers, agent.provider, job.repoId);
+        if (blocked) await answerWithoutAgent(client, { job, generation, messages: inbox.messages, text: blocked });
+        else if (adapter) await answerFromRecord(await phaseDeps(adapter, new Map()), { job, generation, profile, allowedDomains: await domainsFor(agent.provider, inbox), model: agent.model, messages: inbox.messages });
         else await answerWithoutAgent(client, { job, generation, messages: inbox.messages, text: `This runner has no ${agent.provider} agent to answer questions about this job.` });
         continue;
       }
@@ -375,6 +383,11 @@ export async function driveJob(deps: RunnerDeps, claim: Claim, signal?: AbortSig
       }
 
       if (job.status === 'preflight') {
+        const blocked = requiredProviders(job).flatMap(n => { const why = makerProblem(state.makers, n, job.repoId); return why ? [{ n, why }] : []; })[0];
+        if (blocked) {
+          await report(null, [{ type: 'preflight.failed', check: `provider:${blocked.n}`, output: blocked.why }]);
+          continue;
+        }
         const missing = requiredProviders(job).find(n => !deps.adapters[n]);
         if (missing) {
           await report(null, [{ type: 'preflight.failed', check: `provider:${missing}`, output: `${missing} is not installed on this runner` }]);
@@ -399,7 +412,7 @@ export async function driveJob(deps: RunnerDeps, claim: Claim, signal?: AbortSig
         }
         try {
           const requested = job.baseBranch ?? profile.defaultBase;
-          const base = await resolveBase(profile.path, requested);
+          const base = await resolveBase(profile.path, requested, fetchWith(profile));
           const branch = branchName(job.ticketKey, job.id);
           await createWorktree({ repoPath: profile.path, jobDir, baseCommit: base.baseCommit, branch });
           await bringDependencyDirs({ repoPath: profile.path, worktree, dirs: profile.dependencyDirs, log });
@@ -439,7 +452,7 @@ export async function driveJob(deps: RunnerDeps, claim: Claim, signal?: AbortSig
         if (!existsSync(join(worktree, '.git'))) {
           try {
             // A runner without the job's working copy (another machine, a wiped data folder) makes it again; a pushed job's comes from its branch.
-            if (job.prUrl) await ensureBranch(profile.path, job.branch!);
+            if (job.prUrl) await ensureBranch(profile.path, job.branch!, fetchWith(profile));
             await createWorktree({ repoPath: profile.path, jobDir, baseCommit: job.baseCommit!, branch: job.branch! });
             await bringDependencyDirs({ repoPath: profile.path, worktree, dirs: profile.dependencyDirs, log });
           } catch (e) {
@@ -451,10 +464,13 @@ export async function driveJob(deps: RunnerDeps, claim: Claim, signal?: AbortSig
           await closeSession();
           await resetWorktree(worktree, job.baseCommit!);
         }
-        if (phase.kind === 'agent' && !adapterFor(deps, job, phase.id)) {
+        if (phase.kind === 'agent') {
           const name = agentFor(job, phase).provider;
-          await report(null, [{ type: 'preflight.failed', check: `provider:${name}`, output: `${name} is not installed on this runner` }]);
-          continue;
+          const why = makerProblem(state.makers, name, job.repoId) ?? (deps.adapters[name] ? null : `${name} is not installed on this runner`);
+          if (why) {
+            await report(null, [{ type: 'preflight.failed', check: `provider:${name}`, output: why }]);
+            continue;
+          }
         }
         if ((phase.id === 'review' || phase.id === 'push') && job.headCommit) {
           const drift = await verifiedCommitDrift(worktree, job.headCommit);
@@ -541,7 +557,8 @@ export async function driveJob(deps: RunnerDeps, claim: Claim, signal?: AbortSig
         const after = signal?.aborted ? null : await client.inbox(jobId, generation).then(i => i.job, () => null);
         // The job's own check ended with nothing recorded and nothing said: its apps and its place in the queue are given up.
         if (after && awaitsOperatorCheck(after) && !after.uiCheckBlocked && !after.uiCheckSubmitted) {
-          const detail = ended === 'stalled' ? `the check session wrote nothing for ${cfg.stallMinutes} minutes`
+          const detail = ended === 'not_started' ? 'the check session did not start: its terminal printed nothing for 2 minutes'
+            : ended === 'stalled' ? `the check session wrote nothing for ${cfg.stallMinutes} minutes`
             : ended === 'exited' ? 'the check session ended without a result' : 'the check session was detached before it gave a result';
           await report(null, [{ type: 'ui_check.blocked', reason: 'no_result', detail }]).catch(e => {
             if (e instanceof StaleLeaseError) throw e;
@@ -562,12 +579,20 @@ export async function driveJob(deps: RunnerDeps, claim: Claim, signal?: AbortSig
         // The agent that owns the builder session opens it; with no session yet, the phase's own agent starts one.
         const owner = (inbox.builderSessionId ? inbox.builderProvider as ProviderName | null : null) ?? agentFor(job, agentPhase).provider;
         const agent = agentFor(job, agentPhase);
+        const blocked = makerProblem(state.makers, owner, job.repoId);
+        if (blocked) {
+          await answerWithoutAgent(client, { job, generation, messages: [], text: blocked });
+          await report(null, [{ type: 'terminal.detached', reason: 'exited' }]);
+          continue;
+        }
+        const env = { ...withoutMcpEnv(sessionEnv(cfg.allowApiKey), await client.mcpServers()), ...(owner === 'codex' ? { CODEX_HOME: codexHome(cfg) } : {}) };
+        const model = agent.provider === owner ? agent.model : '';
         await runTerminal({ cfg, client, spec: deps.terminal ?? agentTerminal, log, signal }, {
           provider: owner, job, generation, worktree, profile, allowedDomains: await domainsFor(owner, inbox), access: writing ? 'write' : 'read',
-          model: agent.provider === owner ? agent.model : '',
+          model,
           sessionId: inbox.builderSessionId, writablePaths: writing ? [worktree, tmp] : [],
           deniedReadPaths: deniedReadPaths(cfg.dataDir),
-          env: { ...withoutMcpEnv(sessionEnv(cfg.allowApiKey), await client.mcpServers()), ...(owner === 'codex' ? { CODEX_HOME: codexHome(cfg) } : {}) },
+          env: await deps.adapters[owner]?.terminalEnv?.(env, model) ?? env,
         });
         continue;
       }
@@ -575,6 +600,12 @@ export async function driveJob(deps: RunnerDeps, claim: Claim, signal?: AbortSig
       if ((job.status === 'waiting' || job.status === 'needs_input') && inbox.messages.length > 0 && (inbox.builderSessionId || state.sessions.has(jobId))) {
         // The discussion continues in the builder session, on the agent that owns it.
         const owner = state.sessions.get(jobId)?.provider ?? inbox.builderProvider ?? agentFor(job, getPhase(templateFor(job), 'analysis')).provider;
+        const blocked = makerProblem(state.makers, owner, job.repoId);
+        if (blocked) {
+          await closeSession();
+          await answerWithoutAgent(client, { job, generation, messages: inbox.messages, text: blocked });
+          continue;
+        }
         const adapter = deps.adapters[owner] ?? null;
         if (adapter) {
           await previewsDuring(runDiscussionTurn(await phaseDeps(adapter, await skillsForJob({ runner: deps.skills, client, job, worktree, profile, template: inbox.skillTemplate })), { job, generation, phaseRunId: null, profile, allowedDomains: await domainsFor(owner, inbox), worktree, messages: inbox.messages, builderSessionId: inbox.builderSessionId,
@@ -633,8 +664,15 @@ export async function driveJob(deps: RunnerDeps, claim: Claim, signal?: AbortSig
     return tab;
   }
 
-  /** A fresh Claude session that checks the preview in the operator's Chrome, or in the app browser when it runs, and reports through a job-scoped token. */
-  async function runUiCheckSession(job: JobState): Promise<'detached' | 'exited' | 'stalled'> {
+  /** The agent for browser work and the environment its session gets; a test login already in `env` stays. */
+  async function browserWork(job: JobState, app: boolean, env: Record<string, string>) {
+    const agent = browserAgent(job, { app, adapters: deps.adapters, makers: state.makers });
+    const own = agent.provider === 'codex' ? { ...env, CODEX_HOME: codexHome(cfg) } : await deps.adapters[agent.provider]?.terminalEnv?.(env, agent.model) ?? env;
+    return { ...agent, env: own };
+  }
+
+  /** A fresh session that checks the preview in the app browser when it runs, or in the operator's Chrome, and reports through a job-scoped token. */
+  async function runUiCheckSession(job: JobState): Promise<TerminalEnd> {
     // One empty folder for every UI check session, so Claude Code's trust prompt is answered once, not per job.
     const workspace = join(cfg.dataDir, 'ui-check-workspace');
     mkdirSync(workspace, { recursive: true });
@@ -660,18 +698,16 @@ export async function driveJob(deps: RunnerDeps, claim: Claim, signal?: AbortSig
         'runner-next': { type: 'http', url: `${cfg.controlPlaneUrl.replace(/\/$/, '')}/mcp`, headers: { Authorization: `Bearer ${token}` } },
         ...(browser ? { browser: { command: browser.command, args: browser.args } } : {}),
       } }), { mode: 0o600 });
-      const template = templateFor(job);
-      // Always Claude (Claude in Chrome); a first phase on another agent leaves Claude its default model.
-      const first = agentFor(job, getPhase(template, template.phases.find(p => p.kind === 'agent')!.id));
-      return await runTerminal({ cfg, client, spec: deps.terminal ?? claudeTerminal, log, signal }, {
-        provider: 'claude', job, generation, worktree, profile, allowedDomains: [], access: 'read', model: first.provider === 'claude' ? first.model : '',
+      const agent = await browserWork(job, tab !== null, { ...uiCheckEnv(withoutMcpEnv(sessionEnv(cfg.allowApiKey), await client.mcpServers()), tab ? {} : login), TMPDIR: shotsDir });
+      return await runTerminal({ cfg, client, spec: deps.terminal ?? browserTerminal, log, signal }, {
+        ...agent, job, generation, worktree, profile, allowedDomains: [], access: 'read',
         sessionId: null, writablePaths: [], deniedReadPaths: deniedReadPaths(cfg.dataDir),
-        env: { ...uiCheckEnv(withoutMcpEnv(sessionEnv(cfg.allowApiKey), await client.mcpServers()), tab ? {} : login), TMPDIR: shotsDir }, purpose: 'ui_check', cwd: workspace,
+        purpose: 'ui_check', cwd: workspace,
         uiCheck: {
           mcpConfigPath, readDir: attachmentsDir(jobDir), browser: tab ? 'app' : 'chrome', shotsDir,
           brief: uiCheckBrief({ ticketKey: job.ticketKey, jobId, criteria, designImages: designImages(jobDir, savedAttachments(jobDir)), testLogin: Boolean((tab || process.platform !== 'win32') && login.PREVIEW_LOGIN_EMAIL && login.PREVIEW_LOGIN_PASSWORD), apps, browser: tab ? 'app' : 'chrome' }),
         },
-        ...(cfg.stallMinutes > 0 ? { idleMs: cfg.stallMinutes * 60_000 } : {}),
+        startMs: START_LIMIT_MS, ...(cfg.stallMinutes > 0 ? { idleMs: cfg.stallMinutes * 60_000 } : {}),
       });
     } finally {
       rmSync(mcpConfigPath, { force: true });
@@ -687,19 +723,17 @@ export async function driveJob(deps: RunnerDeps, claim: Claim, signal?: AbortSig
     const login = Object.fromEntries(['PREVIEW_LOGIN_EMAIL', 'PREVIEW_LOGIN_PASSWORD'].flatMap(k => withSaved[k] ? [[k, withSaved[k]!]] : []));
     const workspace = join(cfg.dataDir, 'ui-check-workspace');
     mkdirSync(workspace, { recursive: true });
-    const template = templateFor(job);
-    const first = agentFor(job, getPhase(template, template.phases.find(p => p.kind === 'agent')!.id));
     return askInChrome({
       client, controlPlaneUrl: cfg.controlPlaneUrl, dir: join(jobDir, 'browser-question'), shotsDir: join(jobDir, 'browser-question', 'shots'),
       queue: state.chromeChecks, pollMs: Math.max(20, cfg.pollSeconds * 1000), waitMs: BROWSER_QUESTION_WAIT_MS,
       env: async () => uiCheckEnv(withoutMcpEnv(sessionEnv(cfg.allowApiKey), await client.mcpServers()), login),
-      testLogin: Boolean(login.PREVIEW_LOGIN_EMAIL && login.PREVIEW_LOGIN_PASSWORD), model: first.provider === 'claude' ? first.model : '', log,
+      testLogin: Boolean(login.PREVIEW_LOGIN_EMAIL && login.PREVIEW_LOGIN_PASSWORD), log,
       ...(signal ? { signal } : {}), appTab,
-      runSession: async r => runTerminal({ cfg, client, spec: deps.terminal ?? claudeTerminal, log, signal: r.signal }, {
-        provider: 'claude', job, generation, worktree, profile, allowedDomains: [], access: 'read', model: first.provider === 'claude' ? first.model : '',
-        sessionId: null, writablePaths: [], deniedReadPaths: deniedReadPaths(cfg.dataDir), env: r.env, purpose: 'browser_question', cwd: workspace,
+      runSession: async r => runTerminal({ cfg, client, spec: deps.terminal ?? browserTerminal, log, signal: r.signal }, {
+        ...await browserWork(job, r.browser === 'app', r.env), job, generation, worktree, profile, allowedDomains: [], access: 'read',
+        sessionId: null, writablePaths: [], deniedReadPaths: deniedReadPaths(cfg.dataDir), purpose: 'browser_question', cwd: workspace,
         uiCheck: { mcpConfigPath: r.mcpConfigPath, brief: r.brief, browser: r.browser, shotsDir: r.shotsDir },
-        ...(cfg.stallMinutes > 0 ? { idleMs: cfg.stallMinutes * 60_000 } : {}),
+        startMs: START_LIMIT_MS, ...(cfg.stallMinutes > 0 ? { idleMs: cfg.stallMinutes * 60_000 } : {}),
       }),
     }, { job, generation, phaseRunId, url, question });
   }
@@ -893,7 +927,7 @@ const MODEL_LIST_TIMEOUT_MS = 30_000;
 
 interface AgentStatus { signedIn: boolean; detail: string; network?: { ok: boolean; detail: string } }
 
-/** Whether each agent is signed in on this runner and, for one that is asked, whether it holds to the allowed domains; for the Runners page. */
+/** Whether each agent is signed in on this runner and, for one that is asked, whether it holds to the allowed domains; for Settings. */
 async function agentStatus(adapters: Record<string, ProviderAdapter>, network: DriveState['network']): Promise<Record<string, AgentStatus>> {
   const out: Record<string, AgentStatus> = {};
   await Promise.all(Object.entries(adapters).map(async ([name, adapter]) => {
@@ -910,7 +944,8 @@ async function agentStatus(adapters: Record<string, ProviderAdapter>, network: D
 /** Each agent's model list; an agent that cannot say is left out, and the UI falls back to its built-in list. */
 async function listModels(adapters: Record<string, ProviderAdapter>, log: (line: string) => void): Promise<Record<string, ModelInfo[]>> {
   const out: Record<string, ModelInfo[]> = {};
-  await Promise.all(Object.entries(adapters).map(async ([name, adapter]) => {
+  // A maker's models are the ones listed in Settings.
+  await Promise.all(Object.entries(adapters).filter(([name]) => !isMaker(name)).map(async ([name, adapter]) => {
     let timer: NodeJS.Timeout | undefined;
     try {
       out[name] = await Promise.race([
@@ -930,7 +965,7 @@ export async function runLoop(deps: RunnerDeps, signal: AbortSignal): Promise<vo
   await initWindows();
   const { client, cfg } = deps;
   const log = deps.log ?? (() => {});
-  const state: DriveState = { sessions: new Map(), phaseRunning: new Set(), previews: new PreviewManager(log, deps.portClashWaitMs), chromeChecks: [], network: networkChecks(deps.adapters, log) };
+  const state: DriveState = { makers: new Map(), sessions: new Map(), phaseRunning: new Set(), previews: new PreviewManager(log, deps.portClashWaitMs), chromeChecks: [], network: networkChecks(deps.adapters, log) };
   const drives = new Map<JobId, Promise<void>>();
 
   const claudeDir = deps.env.CLAUDE_CONFIG_DIR ?? join(deps.env.HOME ?? homedir(), '.claude');
@@ -952,7 +987,8 @@ export async function runLoop(deps: RunnerDeps, signal: AbortSignal): Promise<vo
     if (greeted) return;
     models ??= await listModels(deps.adapters, log);
     const agents = await agentStatus(deps.adapters, state.network);
-    greeted = await client.hello({ name: cfg.name, repoIds: cfg.repoIds, capabilities: [], toolchain: {}, skills: [...deps.skills.values()], dataDir: cfg.dataDir, models, agents, envNames, repoWeb: repoWebs, claudeSetup: readClaudeSetup(claudeDir), desktop: desktopNow })
+    const codex = await deps.adapters.codex?.version?.();
+    greeted = await client.hello({ name: cfg.name, repoIds: cfg.repoIds, capabilities: [], toolchain: codex ? { codex } : {}, skills: [...deps.skills.values()], dataDir: cfg.dataDir, models, agents, envNames, repoWeb: repoWebs, claudeSetup: readClaudeSetup(claudeDir), desktop: desktopNow })
       .then(() => true, e => { log(`hello failed: ${e instanceof Error ? e.message : String(e)}`); return false; });
   };
   const cleanup = everyInterval(async () => {
@@ -960,7 +996,7 @@ export async function runLoop(deps: RunnerDeps, signal: AbortSignal): Promise<vo
       .then(n => { if (n) log(`clean-up: removed the worktrees of ${n} finished job${n === 1 ? '' : 's'}`); })
       .catch(e => log(`clean-up failed: ${e instanceof Error ? e.message : String(e)}`));
   }, CLEANUP_EVERY_MS);
-  // A sign-in from the Runners page; once an agent signs in, the next hello reports it and its models.
+  // A sign-in from Settings; once an agent signs in, the next hello reports it and its models.
   const signIns = new SignInWorker({
     client, spawn: deps.spawnLogin ?? (provider => defaultSpawnLogin(codexHome(cfg))(provider)), log,
     onSignedIn: () => { greeted = false; models = null; },
@@ -973,9 +1009,8 @@ export async function runLoop(deps: RunnerDeps, signal: AbortSignal): Promise<vo
   const sessions = new SessionWorker({
     client, adapters: deps.adapters, dataDir: cfg.dataDir, repoIds: cfg.repoIds, env: deps.env, allowApiKey: cfg.allowApiKey,
     secrets: deps.secrets, runnerName: cfg.name, log, controlPlaneUrl: cfg.controlPlaneUrl, claudeDir,
-    claude: deps.claudeSessions ?? { list: () => listClaudeSessions(), history: (id, dir) => claudeSessionHistory(id, dir) },
   });
-  // Secrets set or deleted on the Runners page; the hello says which of the servers' names this runner's environment has.
+  // Secrets set or deleted in Settings; the hello says which of the servers' names this runner's environment has.
   const secrets = async () => {
     const used = await applyPendingSecrets({ client, store: deps.secrets, log });
     const have = used.filter(n => deps.env[n]);
@@ -989,7 +1024,14 @@ export async function runLoop(deps: RunnerDeps, signal: AbortSignal): Promise<vo
       client, store: deps.secrets, values: { env: deps.env, secrets: deps.secrets, runner: cfg.name }, local: deps.localAgents ?? localAgents(), log,
     });
   };
+  const makers = () => followMakers({ client, known: state.makers, adapters: deps.adapters, adapter: deps.makerAdapter ?? makerAdapter(deps.secrets), onChange: () => { greeted = false; } });
+  const codexUpdates = () => takeCodexUpdates({
+    client, codex: deps.adapters.codex, busy: () => state.phaseRunning.size > 0 || sessions.busy(), onUpdated: () => { greeted = false; models = null; }, log,
+  });
   while (!signal.aborted) {
+    await codexUpdates().catch(e => log(`codex update: ${e instanceof Error ? e.message : String(e)}`));
+    // Before the secrets, so a maker that shows here has its key by the hello.
+    await makers().catch(e => log(`makers: ${e instanceof Error ? e.message : String(e)}`));
     await secrets().catch(e => log(`secrets: ${e instanceof Error ? e.message : String(e)}`));
     await connectors().catch(e => log(`connectors: ${e instanceof Error ? e.message : String(e)}`));
     await desktop().catch(e => log(`desktop app: ${e instanceof Error ? e.message : String(e)}`));

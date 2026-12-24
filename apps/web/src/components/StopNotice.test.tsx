@@ -9,16 +9,16 @@ afterEach(cleanup);
 const stopped = (over: Partial<JobState>) => ({ status: 'needs_input', phase: 'analysis', reason: 'phase_failed', reasonDetail: null, reasonHolder: null, ...over }) as JobState;
 
 describe('StopNotice', () => {
-  it('a phase stopped for a missing secret shows the detail with a link to the Runners page, then Retry', () => {
+  it('a phase stopped for a missing secret shows the detail with a link to Settings, then Retry', () => {
     render(<StopNotice job={stopped({ reasonDetail: 'FIGMA_API_KEY (for figma) is not set on runner my-mac' })} jobs={[]} />);
     const alert = screen.getByRole('alert');
-    expect(alert.textContent).toBe('FIGMA_API_KEY (for figma) is not set on runner my-mac. Save it on the Runners page, then Retry.');
-    expect(within(alert).getByRole('link', { name: 'Runners page' }).getAttribute('href')).toBe('#/runners');
+    expect(alert.textContent).toBe('FIGMA_API_KEY (for figma) is not set on runner my-mac. Save it in Settings, under This computer, then Retry.');
+    expect(within(alert).getByRole('link', { name: 'Settings, under This computer' }).getAttribute('href')).toBe('#/settings/computer');
   });
 
   it('several missing names read the same way', () => {
     render(<StopNotice job={stopped({ reasonDetail: 'A (for x), B (for y) are not set on runner my-mac' })} jobs={[]} />);
-    expect(within(screen.getByRole('alert')).getByRole('link', { name: 'Runners page' })).toBeTruthy();
+    expect(within(screen.getByRole('alert')).getByRole('link', { name: 'Settings, under This computer' })).toBeTruthy();
   });
 
   it('another stop shows its detail without the link; a job that is not stopped shows nothing', () => {

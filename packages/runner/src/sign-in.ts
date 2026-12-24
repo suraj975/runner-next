@@ -39,7 +39,7 @@ export function parseLoginOutput(provider: 'claude' | 'codex', output: string): 
 
 const lines = (output: string) => output.replace(/\x1b\[\d*C/g, ' ').replace(ANSI, '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
 const lastLine = (output: string) => lines(output).at(-1) ?? '';
-/** The end of a full-screen prompt, rules dropped, for the person to read on the Runners page. */
+/** The end of a full-screen prompt, rules dropped, for the person to read in Settings. */
 const screen = (output: string) => lines(output).filter(l => !/^[─━-]+$/.test(l)).slice(-8).join(' / ').slice(0, 600);
 
 /**
@@ -53,7 +53,7 @@ export function loginEnv(provider: 'claude' | 'codex', env: NodeJS.ProcessEnv): 
 }
 
 /**
- * Runs the agent sign-ins the operator starts on the Runners page: one login process per request, reporting where to
+ * Runs the agent sign-ins the operator starts in Settings: one login process per request, reporting where to
  * go, typing in a pasted code, and ending with the login's own result. Cancelled or expired requests stop their process.
  */
 export class SignInWorker {

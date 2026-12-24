@@ -16,7 +16,7 @@ const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 
 /**
  * What the UI offers before any runner has reported its agents' lists: the top models of each, as their SDKs listed
- * them on 2026-12-22. A runner's report replaces it.
+ * them on 2026-12-23. A runner's report replaces it.
  */
 export const BUILTIN_MODELS: Record<'claude' | 'codex', ModelInfo[]> = {
   claude: [
@@ -26,9 +26,10 @@ export const BUILTIN_MODELS: Record<'claude' | 'codex', ModelInfo[]> = {
     { id: 'haiku', label: 'Haiku 5.5', description: 'Fastest for quick answers', efforts: EFFORTS, isDefault: false },
   ],
   codex: [
-    { id: 'gpt-6.1-terra', label: 'GPT-6.1 Terra', description: 'Efficient; strong at visual understanding and computer use', efforts: [...EFFORTS, 'ultra'], isDefault: true },
-    { id: 'gpt-6.1-sol', label: 'GPT-6.1 Sol', description: 'Previous generation, for coding and everyday work', efforts: [...EFFORTS, 'ultra'], isDefault: false },
-    { id: 'gpt-6-astra', label: 'GPT-6 Astra', description: 'Previous generation, for complex coding and professional work', efforts: [...EFFORTS, 'ultra'], isDefault: false },
+    { id: 'gpt-6.3-astra', label: 'GPT-6.3 Astra', description: 'Most capable, for complex coding and professional work', efforts: [...EFFORTS, 'ultra'], isDefault: true },
+    { id: 'gpt-6.2-astra', label: 'GPT-6.2 Astra', description: 'Previous generation, for complex coding and professional work', efforts: [...EFFORTS, 'ultra'], isDefault: false },
+    { id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol', description: 'Fast, for coding and everyday work', efforts: [...EFFORTS, 'ultra'], isDefault: false },
+    { id: 'gpt-6.1-terra', label: 'GPT-6.1 Terra', description: 'Efficient; strong at visual understanding and computer use', efforts: [...EFFORTS, 'ultra'], isDefault: false },
     { id: 'gpt-6-luna', label: 'GPT-6 Luna', description: 'Fast and affordable, for easier tasks', efforts: EFFORTS, isDefault: false },
   ],
 };
@@ -36,7 +37,9 @@ export const BUILTIN_MODELS: Record<'claude' | 'codex', ModelInfo[]> = {
 /** The `phaseModels` entry for a choice: bare for the job's agent, `provider:model` for another; null means "same as the job". */
 export function phaseEntry(jobProvider: ProviderName, choice: PhaseAgent | null): string | null {
   if (!choice) return null;
-  return choice.provider === jobProvider ? choice.model : `${choice.provider}:${choice.model}`;
+  // A model whose own name starts as an agent's does (Ollama's `qwen:7b`) keeps its prefix, or it would be read as that agent's.
+  const bare = choice.provider === jobProvider && parseEntry(jobProvider, choice.model)?.provider === jobProvider;
+  return bare ? choice.model : `${choice.provider}:${choice.model}`;
 }
 
 /** The choice a `phaseModels` entry stands for; null for no entry ("same as the job"). */

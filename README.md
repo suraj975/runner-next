@@ -12,6 +12,7 @@ the plan and the push.**
   reviewed, and you approve the exact commit that is pushed.
 - **Your machine, your toolchain, your subscription.** The agent works in a git worktree per job, inside an OS
   sandbox, with the build tools and the Claude Code or Codex login you already have. No containers, no API bill.
+  DeepSeek, Kimi, Ollama and others can be connected too, project by project.
 - **You can step in at any moment.** Message the running agent, change the plan or the model, send the change back
   to fix, or take over its session in a terminal.
 
@@ -35,9 +36,9 @@ The agent never commits or pushes. The runner commits after your checks pass and
 
 ## What it does
 
-- **From Jira or by hand.** Give a Jira key and the ticket, its acceptance criteria, comments, parent and
-  attachments are fetched; a description you add is extra context. Give your own key and a description for a
-  task that is not in Jira.
+- **From a ticket or by hand.** Paste a link from Jira, Asana, Notion, Linear or GitHub Issues, and the ticket,
+  its comments, sub-tasks and files are read; what you add is extra context. Or write the task yourself: no ticket
+  tool is needed.
 - **A plan you approve.** Analysis writes a plan with acceptance criteria, steps, risks and decisions for you
   to pick. Ask for changes in the chat; the agent revises the plan and you approve the new revision.
 - **Your checks decide.** Verification runs the repo's own setup and checks (build, tests, lint) on the
@@ -87,10 +88,10 @@ find the `set-up-runner-next` skill in this repository, which follows
 
 ### Add a project
 
-1. On the **Repos** page, add the repository: the path of its checkout on this machine, its default branch, its
+1. In **Settings, Projects**, add the repository: the path of its checkout on this machine, its default branch, its
    setup commands and the checks that prove a change is good.
 2. Put its id in `repoIds` in `~/.runner-next/runner.json`, then Ctrl-C and `npm start` again.
-3. Optional, on the **Settings** page: Jira (site, email, API token), and `GITHUB_TOKEN` or
+3. Optional, in **Settings**: the ticket tools you use (Jira, Asana, Notion, Linear, GitHub Issues), and `GITHUB_TOKEN` or
    `AZURE_DEVOPS_EXT_PAT` for pull requests. Values typed there go to the keychain, not into a file in the repo.
 
 ### From your phone
@@ -106,7 +107,7 @@ tailscale serve --bg --https=5173 http://127.0.0.1:5173
 tailscale serve --bg --https=4100 http://127.0.0.1:4100
 ```
 
-Then sign the phone in with **Settings → Sign in another device**. Nothing is exposed to the internet.
+Then sign the phone in with **Settings → Access and links → Sign in another device**. Nothing is exposed to the internet.
 
 ### When something is wrong
 
@@ -115,7 +116,7 @@ Then sign the phone in with **Settings → Sign in another device**. Nothing is 
 | `port 4100 is already in use` (or 5173) | Another Runner Next or another app holds the port; stop it and start again. |
 | The board asks you to sign in | Run `npm run open` on the computer running Runner Next; it opens the board signed in. |
 | A new job never starts | Its repository id is not in `repoIds` in `~/.runner-next/runner.json`. |
-| The runner says the agent is not signed in | Runners page, **Sign in**, or run `claude` once in a terminal. |
+| The runner says the agent is not signed in | Settings, Models and sign-in, **Sign in**, or run `claude` once in a terminal. |
 | A job is refused because `ANTHROPIC_API_KEY` is set | Unset it, or set `allowApiKey` in the runner config to bill the API. |
 | An error with a code | [guide/errors.md](guide/errors.md) says what each code means and what to do. |
 

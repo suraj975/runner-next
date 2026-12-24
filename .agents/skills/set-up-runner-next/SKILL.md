@@ -1,6 +1,6 @@
 ---
 name: set-up-runner-next
-description: Install, start and configure Runner Next on this machine for the person - check Node, git and an agent login, run npm start, add their first project, connect Jira and pull requests in Settings, run a first job, and optionally MCP and phone access. Use when asked to set up, install, run or get started with Runner Next in this repository.
+description: Install, start and configure Runner Next on this machine for the person - check Node, git and an agent login, run npm start, add their first project, connect ticket tools and pull requests in Settings, run a first job, and optionally MCP and phone access. Use when asked to set up, install, run or get started with Runner Next in this repository.
 ---
 # Set up Runner Next
 

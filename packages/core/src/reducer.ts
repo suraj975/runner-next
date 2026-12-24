@@ -4,7 +4,7 @@ import { StoredJobConfigSchema, type JobState } from './schemas.js';
 import { getPhase, nextStep, phaseIndex, previousAgentPhase, templateFor, type Template } from './templates.js';
 
 /** Bump when the shape or meaning of JobState changes; stored projections are then rebuilt from the events. */
-export const REDUCER_VERSION = 18;
+export const REDUCER_VERSION = 19;
 
 /**
  * Failures another attempt cannot change: the job stops for the operator on the first one, whatever attempts are left.
@@ -407,6 +407,9 @@ export function reduce(state: JobState | null, event: JobEvent): JobState {
   if (event.type === 'phase.failed') {
     s.reasonDetail = s.reason === null ? null : event.detail ?? null;
     s.reasonHolder = s.reason === 'preview_port_in_use' ? event.holder ?? null : null;
+  } else if (event.type === 'preflight.failed') {
+    s.reasonDetail = event.output.slice(0, 2000);
+    s.reasonHolder = null;
   } else if (s.reason === null || s.reason !== state.reason) {
     s.reasonDetail = null;
     s.reasonHolder = null;

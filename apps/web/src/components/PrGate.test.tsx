@@ -20,9 +20,9 @@ const banner = () => screen.getByRole('status');
 const items = (name: string) => within(screen.getByRole('list', { name })).getAllByRole('listitem').map(li => li.textContent);
 
 describe('PrGateBanner', () => {
-  it('reads "Pull request open · waiting for you" with Open pull request and Mark complete, and says the working copy is kept', () => {
+  it('reads "Pull request open · with its reviewers" with Open pull request and Mark complete, and says the working copy is kept', () => {
     setup();
-    expect(banner().textContent).toContain('Pull request open · waiting for you');
+    expect(banner().textContent).toContain('Pull request open · with its reviewers');
     expect((screen.getByRole('link', { name: 'Open pull request' }) as HTMLAnchorElement).href).toBe(PR);
     expect(screen.getByRole('button', { name: 'Mark complete' })).toBeTruthy();
     expect(screen.getByText('Working copy kept · removed when you mark complete or cancel')).toBeTruthy();
@@ -44,7 +44,7 @@ describe('PrGateBanner', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Mark complete' }));
     const box = screen.getByRole('dialog', { name: 'Mark this job complete?' });
     expect(items('Removed')).toEqual(['The working copy, with node_modules and build output', 'Running apps']);
-    expect(items('Kept')).toEqual(['Ticket', 'Plan', 'Evidence', 'Changes', 'Chat', 'The pull request link', 'The branch']);
+    expect(items('Kept')).toEqual(['Ticket', 'Plan', 'Proof', 'Changes', 'Chat', 'The pull request link', 'The branch']);
     expect(within(box).getByText('Pull request: open')).toBeTruthy();
     expect(within(box).getByRole('alert').textContent).toContain('The pull request is still open');
     expect(onComplete).not.toHaveBeenCalled();
@@ -93,7 +93,7 @@ describe('EndedBanner', () => {
     expect(banner().textContent).toContain('Done · working copy removed');
     rerender(<EndedBanner job={job({ status: 'cancelled' })} workingCopy="removed" />);
     expect(banner().textContent).toContain('Cancelled · working copy removed');
-    expect(banner().textContent).toContain('Ticket, Plan, Evidence, Changes and the chat stay readable');
+    expect(banner().textContent).toContain('Ticket, Plan, Proof, Changes and the chat stay readable');
   });
 
   it('a round ended by a closed pull request says so', () => {

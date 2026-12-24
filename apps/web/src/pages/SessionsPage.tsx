@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { MESSAGE_ATTACHMENT_LIMITS, reduceSession, type SessionEvent, type SessionPlace, type SessionState } from '@runner-next/core';
-import { api, ownUploadObjectUrl, sessionFileUrl, uploadSessionFile, type ClaudeSessionRow, type Repo, type SessionFileInfo, type SessionJob, type SessionSetup, type SessionUserCommand } from '../lib/api';
+import { agentName, cliFor, MESSAGE_ATTACHMENT_LIMITS, reduceSession, type SessionEvent, type SessionPlace, type SessionState } from '@runner-next/core';
+import { api, ownUploadObjectUrl, sessionFileUrl, uploadSessionFile, type PastSession, type Repo, type SessionFileInfo, type SessionJob, type SessionSetup, type SessionUserCommand } from '../lib/api';
+import { agentLabel, ModelPicker, describeAgent } from '../components/ModelPicker';
 import { SkillsPicker, skillItems, skillsSummary, type SkillItem } from '../components/SkillsPicker';
 import { go, replace, sessionPath } from '../lib/router';
 import { LinksContext, type Links } from '../lib/links';
@@ -40,7 +41,7 @@ function whereLabel(place: SessionPlace, repos: Repo[]): string {
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-/** Sessions (plan 66): a plain Claude chat with your own setup, in a folder of its own, a project or any folder. */
+/** Sessions (plan 66): a plain chat with an agent, with your own setup, in a folder of its own, a project or any folder. */
 export function SessionsPage({ id, file }: { id: string | null; file?: string }) {
   const [sessions, setSessions] = useState<SessionState[] | null>(null);
   const [repos, setRepos] = useState<Repo[]>([]);
@@ -97,16 +98,16 @@ export function SessionsPage({ id, file }: { id: string | null; file?: string })
                 <span className="block text-[13px] font-medium">New session</span><span className="block text-[11.5px] text-ink-500">A plain session</span>
               </button>
               <button type="button" onClick={() => { setMenu(false); setContinuing(true); }} className="block w-full rounded px-2 py-1.5 text-left hover:bg-ink-50">
-                <span className="block text-[13px] font-medium">Continue a Claude session…</span><span className="block text-[11.5px] text-ink-500">One of your Claude Code sessions on the runner's computer</span>
+                <span className="block text-[13px] font-medium">Continue an earlier session…</span><span className="block text-[11.5px] text-ink-500">One of your Claude Code or Codex sessions on the runner's computer</span>
               </button>
             </div>
           )}
         </div>
         {continuing && setup && <ContinueDialog runners={setup.runners} onClose={() => setContinuing(false)}
-          onPick={(runnerId, row) => { setContinuing(false); void create({ continue: { runnerId, claudeSessionId: row.id, path: row.cwd!, title: row.title } }); }} />}
+          onPick={(runnerId, row) => { setContinuing(false); void create({ continue: { runnerId, provider: row.provider, agentSessionId: row.id, path: row.cwd!, title: row.title } }); }} />}
         <ErrorText error={error} />
         <nav aria-label="Sessions" className="min-h-0 flex-1 space-y-1 overflow-y-auto">
-          {sessions?.length === 0 && <p className="px-2 py-3 text-[13px] text-ink-500">No sessions yet. A session is Claude as you use it in Claude Code, with Jira, Chrome and pull requests.</p>}
+          {sessions?.length === 0 && <p className="px-2 py-3 text-[13px] text-ink-500">No sessions yet. A session is Claude, Codex or another model as you use it yourself, with your connectors and pull requests.</p>}
           {sessions?.map(s => (
             <div key={s.id} className="group relative">
             <a href={`#${sessionPath(s.id)}`} aria-current={s.id === id ? 'page' : undefined}
@@ -135,7 +136,7 @@ export function SessionsPage({ id, file }: { id: string | null; file?: string })
             <DialogHeader>
               <DialogTitle>Delete this session?</DialogTitle>
               <DialogDescription>
-                “{deleting.title}” leaves Runner Next for good, with its chat and the files it sent. The jobs it made stay, and so do the Claude conversation on the runner's computer and any files it changed in a folder.
+                “{deleting.title}” leaves Runner Next for good, with its chat and the files it sent. The jobs it made stay, and so do the agent's own conversation on the runner's computer and any files it changed in a folder.
               </DialogDescription>
             </DialogHeader>
             {(deleting.status === 'working' || deleting.status === 'stopping') && <p className="text-[13px] text-rose-700">It is working: stop it first.</p>}
@@ -161,6 +162,8 @@ function SessionChat({ id, file, repos, onChanged, setup, onDefaults, onDelete }
   const session = useMemo(() => (events?.length ? reduceSession(events) : null), [events]);
   const lines = useMemo(() => sessionTranscript(events ?? []), [events]);
   const items = useMemo(() => foldSteps(lines), [lines]);
+  const models = useModels();
+  const who = session ? agentLabel(models, session.provider) : '';
   const log = useRef<HTMLDivElement>(null);
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState<string | null>(null);
@@ -188,7 +191,7 @@ function SessionChat({ id, file, repos, onChanged, setup, onDefaults, onDelete }
   const [files, setFiles] = useState<SessionFileInfo[]>([]);
   const ended = events?.filter(e => e.type === 'turn.ended').length ?? 0;
   useEffect(() => { api.sessionFiles(id).then(setFiles, () => {}); }, [id, ended]);
-  // The jobs Claude made: their state as of the turn's end. Each card goes where Claude made it.
+  // The jobs the agent made: their state as of the turn's end. Each card goes where it was made.
   const activity = events?.filter(e => e.type === 'turn.activity').length ?? 0;
   useEffect(() => { if (activity) api.session(id).then(r => setJobs(r.jobs), () => {}); }, [id, ended, activity]);
   const jobAt = useMemo(() => {
@@ -245,19 +248,19 @@ function SessionChat({ id, file, repos, onChanged, setup, onDefaults, onDelete }
       <SettingsLine session={session} repos={repos} onRun={run} setup={setup} onDefaults={onDefaults} />
       <div ref={log} className="min-h-0 flex-1 overflow-y-auto">
         {lines.length === 0
-          ? <EmptyChat onPick={setDraft} />
+          ? <EmptyChat agent={session.provider} name={who} onPick={setDraft} />
           : <LinksContext.Provider value={chatLinks}><div className="mx-auto max-w-[800px] space-y-3 px-6 py-4">{items.map((l, i) => {
             if (l.kind === 'steps') return <Steps key={l.key} lines={l.lines} live={busy && i === items.length - 1} />;
             const job = jobAt.get(l.key);
-            return job ? <JobCard key={l.key} job={job} /> : <Line key={l.key} line={l} />;
+            return job ? <JobCard key={l.key} job={job} /> : <Line key={l.key} line={l} agent={who} />;
           })}</div></LinksContext.Provider>}
       </div>
       <div className="mx-auto w-full max-w-[800px] px-4 pb-4">
         <ErrorText error={error} />
         <div {...drop} className={`overflow-hidden rounded-xl border bg-white ${att.dragging ? 'border-brand' : 'border-ink-200'}`}>
-          <StatusStrip session={session} onStop={() => void run({ type: 'stop' })} />
+          <StatusStrip session={session} agent={who} onStop={() => void run({ type: 'stop' })} />
           {att.files.length > 0 && <div className="px-3 pt-2.5"><AttachmentChips files={att.files} disabled={sending !== null} onRemove={att.remove} /></div>}
-          <textarea aria-label="Message" rows={2} value={draft} onChange={e => setDraft(e.target.value)} placeholder="Message Claude…" onPaste={att.onPaste}
+          <textarea aria-label="Message" rows={2} value={draft} onChange={e => setDraft(e.target.value)} placeholder={`Message ${who}…`} onPaste={att.onPaste}
             onKeyDown={(e: KeyboardEvent<HTMLTextAreaElement>) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); } }}
             className="block w-full resize-none bg-transparent px-3 py-2.5 text-[14px] outline-none" />
           {(att.problem || sending) && (
@@ -302,7 +305,7 @@ function SessionHeader({ session, onRun, files, onOpen, onDelete }: {
             <Button type="button" tone="ghost" onClick={() => setRenaming(null)}>Cancel</Button>
           </form>}
       {files.length > 0 && <Button tone="ghost" aria-expanded={listing} className="ml-auto h-7 text-[12px]" onClick={() => setListing(v => !v)}>Files ({files.length})</Button>}
-      <span className={`${files.length > 0 ? '' : 'ml-auto '}shrink-0 text-[11.5px] text-ink-500`}>{session.turns > 0 && `$${session.usd.toFixed(2)} · ${session.turns} turn${session.turns === 1 ? '' : 's'}`}</span>
+      <span className={`${files.length > 0 ? '' : 'ml-auto '}shrink-0 text-[11.5px] text-ink-500`}>{session.turns > 0 && `${session.provider === 'claude' ? `$${session.usd.toFixed(2)} · ` : ''}${session.turns} turn${session.turns === 1 ? '' : 's'}`}</span>
       <Button tone="ghost" aria-label="Delete session" title="Delete session" className="px-2 text-ink-500 hover:text-rose-600" onClick={onDelete}><TrashIcon /></Button>
       <DropdownMenu>
         <DropdownMenuTrigger asChild><Button tone="ghost" aria-label="More actions">⋯</Button></DropdownMenuTrigger>
@@ -390,8 +393,9 @@ function SettingsLine({ session, repos, onRun, setup, onDefaults }: {
     if (kept) void onDefaults(off);
   };
   const agents = useModels();
-  const models = agents.find(a => a.provider === 'claude')?.models ?? [];
-  const model = models.find(m => m.id === session.model) ?? models.find(m => m.isDefault);
+  // Another agent cannot take over a conversation: only the models of the one it has are left to pick.
+  const fixed = session.started || session.continues !== null;
+  const agent = { provider: session.provider, model: session.model };
   const [folder, setFolder] = useState<string | null>(null);
   const place = session.place;
   const value = place.kind === 'none' ? 'none' : place.kind === 'repo' ? `repo:${place.repoId}` : 'folder';
@@ -415,15 +419,10 @@ function SettingsLine({ session, repos, onRun, setup, onDefaults }: {
             </DropdownMenuRadioGroup>
           </DropdownMenuContent>
         </DropdownMenu>
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild><Chip label="Agent" value={`Claude · ${model?.label ?? 'default'}`} /></DropdownMenuTrigger>
-          <DropdownMenuContent align="start">
-            <DropdownMenuLabel>Claude</DropdownMenuLabel>
-            <DropdownMenuRadioGroup value={model?.id ?? ''} onValueChange={m => void onRun({ type: 'configure', model: m })}>
-              {models.map(m => <DropdownMenuRadioItem key={m.id} value={m.id}>{m.label}</DropdownMenuRadioItem>)}
-            </DropdownMenuRadioGroup>
-          </DropdownMenuContent>
-        </DropdownMenu>
+        <ModelPicker label="Agent" agents={fixed ? agents.filter(a => a.provider === session.provider) : agents} value={agent}
+          project={place.kind === 'repo' ? { id: place.repoId, name: whereLabel(place, repos) } : null}
+          trigger={<Chip label="Agent" value={describeAgent(agents, agent)} />}
+          onChange={c => { if (c) void onRun({ type: 'configure', ...c }); }} />
         <DropdownMenu>
           <DropdownMenuTrigger asChild><Chip label="Access" value="Full access" tone="red" /></DropdownMenuTrigger>
           <DropdownMenuContent align="start" className="w-72">
@@ -437,7 +436,7 @@ function SettingsLine({ session, repos, onRun, setup, onDefaults }: {
             </DropdownMenuRadioGroup>
           </DropdownMenuContent>
         </DropdownMenu>
-        <Chip label="Skills" value={skillsSummary(session.skillsOff, items)} aria-expanded={skillsOpen} onClick={() => setSkillsOpen(v => !v)} />
+        {cliFor(session.provider) === 'claude' && <Chip label="Skills" value={skillsSummary(session.skillsOff, items)} aria-expanded={skillsOpen} onClick={() => setSkillsOpen(v => !v)} />}
       </div>
       {skillsOpen && (
         <div className="mt-1.5 max-h-72 overflow-y-auto rounded-lg border border-ink-200 bg-white p-2.5">
@@ -457,24 +456,29 @@ function SettingsLine({ session, repos, onRun, setup, onDefaults }: {
   );
 }
 
-function StatusStrip({ session, onStop }: { session: SessionState; onStop: () => void }) {
+function StatusStrip({ session, agent, onStop }: { session: SessionState; agent: string; onStop: () => void }) {
   let body: ReactNode = null;
   if (session.status === 'waiting') body = <span>Waiting for the runner…</span>;
   else if (session.status === 'working') body = <><span>Working…{session.agentsRunning > 0 && ` · ${agentCount(session.agentsRunning)}`}</span><Button className="ml-auto h-7" onClick={onStop}>Stop</Button></>;
   else if (session.status === 'stopping') body = <span>Stopping…</span>;
-  else if (session.agentsRunning > 0) body = <><span className="size-1.5 animate-pulse rounded-full bg-brand" aria-hidden /><span>{agentCount(session.agentsRunning)} in the background. Claude carries on when they report back; you can keep chatting.</span></>;
+  else if (session.agentsRunning > 0) body = <><span className="size-1.5 animate-pulse rounded-full bg-brand" aria-hidden /><span>{agentCount(session.agentsRunning)} in the background. {agent} carries on when they report back; you can keep chatting.</span></>;
   else if (session.lastError) return <div className="border-b border-rose-200 bg-rose-50 px-3 py-1.5 text-[12.5px] text-rose-700">{session.lastError}</div>;
   if (!body) return null;
   return <div className="flex items-center gap-2 border-b border-ink-200 bg-ink-50 px-3 py-1.5 text-[12.5px] text-ink-700">{body}</div>;
 }
 
-function EmptyChat({ onPick }: { onPick: (text: string) => void }) {
+const AS_YOURS: Record<string, string> = {
+  claude: 'Claude as you use it in Claude Code, with your settings, Jira, Chrome and pull requests.',
+  codex: 'Codex as you use it yourself, with your settings, connectors and pull requests. It has no Chrome.',
+};
+
+function EmptyChat({ agent, name, onPick }: { agent: string; name: string; onPick: (text: string) => void }) {
   return (
     <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center">
       <h2 className="text-[20px] font-semibold">What should we do?</h2>
-      <p className="max-w-md text-[13px] text-ink-500">Claude as you use it in Claude Code, with your settings, Jira, Chrome and pull requests. It starts in a folder of its own; pick a project above to work in one.</p>
+      <p className="max-w-md text-[13px] text-ink-500">{AS_YOURS[agent] ?? `${name} in Claude Code, with your settings, connectors and pull requests.`} It starts in a folder of its own; pick a project above to work in one.</p>
       <div className="mt-2 flex max-w-lg flex-wrap justify-center gap-2">
-        {STARTERS.map(t => <button key={t} type="button" onClick={() => onPick(t)} className="rounded-full border border-ink-200 px-3 py-1 text-[12.5px] text-ink-700 hover:bg-ink-50">{t}</button>)}
+        {STARTERS.filter(t => agent !== 'codex' || !t.includes('Chrome')).map(t => <button key={t} type="button" onClick={() => onPick(t)} className="rounded-full border border-ink-200 px-3 py-1 text-[12.5px] text-ink-700 hover:bg-ink-50">{t}</button>)}
       </div>
     </div>
   );
@@ -484,7 +488,7 @@ const JOB_CREATE = 'mcp__runner-next__job_create';
 const words = (s: string) => s.replace(/_/g, ' ');
 const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
-/** A job Claude made from the session, where it made it. */
+/** A job the agent made from the session, where it made it. */
 function JobCard({ job }: { job: SessionJob }) {
   const state = [job.phase && capital(words(job.phase)), words(job.status)].filter(Boolean).join(' · ');
   return (
@@ -506,18 +510,18 @@ function JobCard({ job }: { job: SessionJob }) {
 const when = (iso: string) => new Date(iso).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 const FOLDED = 4;
 
-/** The Claude session this one continues: its last words, and all of them on asking (board 39). */
-function Earlier({ line }: { line: Extract<SessionLine, { kind: 'history' }> }) {
+/** The agent's own session this one continues: its last words, and all of them on asking (board 39). */
+function Earlier({ line, agent }: { line: Extract<SessionLine, { kind: 'history' }>; agent: string }) {
   const [all, setAll] = useState(false);
   let body: ReactNode;
-  if (line.messages === null) body = <p className="text-ink-500">Bringing in the earlier conversation from Claude…</p>;
-  else if (line.error) body = <p className="text-ink-500">The earlier conversation could not be shown here: {line.error}. Claude still has all of it.</p>;
+  if (line.messages === null) body = <p className="text-ink-500">Bringing in the earlier conversation from {agent}…</p>;
+  else if (line.error) body = <p className="text-ink-500">The earlier conversation could not be shown here: {line.error}. {agent} still has all of it.</p>;
   else {
     const shown = all ? line.messages : line.messages.slice(-FOLDED);
     body = (
       <>
         <div className="flex items-center gap-2 text-ink-500">
-          <span>Earlier in Claude · {line.total} message{line.total === 1 ? '' : 's'}{all && line.total > line.messages.length && ` · the last ${line.messages.length} are shown`}</span>
+          <span>Earlier in {agent} · {line.total} message{line.total === 1 ? '' : 's'}{all && line.total > line.messages.length && ` · the last ${line.messages.length} are shown`}</span>
           {line.messages.length > FOLDED && <button type="button" onClick={() => setAll(v => !v)} className="ml-auto text-brand">{all ? 'Show fewer' : 'Show all'}</button>}
         </div>
         <div className="mt-2 space-y-2">
@@ -528,10 +532,10 @@ function Earlier({ line }: { line: Extract<SessionLine, { kind: 'history' }> }) 
       </>
     );
   }
-  return <section aria-label="Earlier in Claude" className="rounded-lg border border-dashed border-ink-200 px-3 py-2 text-[12.5px]">{body}</section>;
+  return <section aria-label={`Earlier in ${agent}`} className="rounded-lg border border-dashed border-ink-200 px-3 py-2 text-[12.5px]">{body}</section>;
 }
 
-/** Steps in a row as one row: what they were, or while Claude works, the step it is on; it opens to every step. */
+/** Steps in a row as one row: what they were, or while the agent works, the step it is on; it opens to every step. */
 function Steps({ lines, live }: { lines: StepLine[]; live: boolean }) {
   const [open, setOpen] = useState(false);
   const last = lines.at(-1)!;
@@ -544,13 +548,13 @@ function Steps({ lines, live }: { lines: StepLine[]; live: boolean }) {
           ? <span className="flex min-w-0 items-center gap-1.5"><span aria-hidden className="size-1.5 shrink-0 animate-pulse rounded-full bg-brand" /><span className="truncate"><span className="font-medium text-ink-700">Working · {stepLabel(last)}</span> · <span className="font-mono">{stepText(last)}</span></span><span className="shrink-0">({lines.length} steps)</span></span>
           : <span className={`truncate ${failed ? 'text-rose-600' : ''}`}>{stepsSummary(lines)}</span>}
       </button>
-      {open && <div className="mt-1 space-y-1 border-l border-ink-200 pl-3">{lines.map(l => <Line key={l.key} line={l} />)}</div>}
+      {open && <div className="mt-1 space-y-1 border-l border-ink-200 pl-3">{lines.map(l => <Line key={l.key} line={l} agent="" />)}</div>}
     </div>
   );
 }
 
-function Line({ line }: { line: SessionLine }) {
-  if (line.kind === 'history') return <Earlier line={line} />;
+function Line({ line, agent }: { line: SessionLine; agent: string }) {
+  if (line.kind === 'history') return <Earlier line={line} agent={agent} />;
   if (line.kind === 'continued') return <div className="flex items-center gap-2 text-[11.5px] text-ink-500"><span className="h-px flex-1 bg-ink-200" />Continued in Runner Next · {when(line.at)}<span className="h-px flex-1 bg-ink-200" /></div>;
   if (line.kind === 'you') {
     return (
@@ -570,7 +574,7 @@ function Line({ line }: { line: SessionLine }) {
       </div>
     );
   }
-  if (line.kind === 'own') return <div className="flex items-center gap-2 text-[11.5px] text-ink-500"><span className="h-px flex-1 bg-ink-200" />Claude carried on by itself<span className="h-px flex-1 bg-ink-200" /></div>;
+  if (line.kind === 'own') return <div className="flex items-center gap-2 text-[11.5px] text-ink-500"><span className="h-px flex-1 bg-ink-200" />{agent} carried on by itself<span className="h-px flex-1 bg-ink-200" /></div>;
   if (line.kind === 'task') {
     const mark = { running: '◌', completed: '✓', failed: '✕', stopped: '■' }[line.state];
     return (
@@ -591,15 +595,15 @@ const ago = (iso: string) => {
   return m < 60 ? `${Math.max(m, 1)} min` : m < 48 * 60 ? `${Math.round(m / 60)} h` : `${Math.round(m / 1440)} days`;
 };
 
-/** Pick one of your Claude Code sessions on a runner's computer; the runner lists them when asked (board 39). */
+/** Pick one of your Claude Code or Codex sessions on a runner's computer; the runner lists them when asked (board 39). */
 function ContinueDialog({ runners, onClose, onPick }: {
-  runners: SessionSetup['runners']; onClose: () => void; onPick: (runnerId: string, row: ClaudeSessionRow) => void;
+  runners: SessionSetup['runners']; onClose: () => void; onPick: (runnerId: string, row: PastSession) => void;
 }) {
   const [runnerId, setRunnerId] = useState(runners[0]?.id ?? '');
-  const [rows, setRows] = useState<ClaudeSessionRow[] | null>(null);
+  const [rows, setRows] = useState<PastSession[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState('');
-  const [picked, setPicked] = useState<ClaudeSessionRow | null>(null);
+  const [picked, setPicked] = useState<PastSession | null>(null);
 
   useEffect(() => {
     if (!runnerId) return;
@@ -609,7 +613,7 @@ function ContinueDialog({ runners, onClose, onPick }: {
     setPicked(null);
     void (async () => {
       try {
-        const requestId = await api.askClaudeSessions(runnerId);
+        const requestId = await api.askAgentSessions(runnerId);
         for (;;) {
           const r = await api.sessionRequest(requestId);
           if (!live) return;
@@ -631,12 +635,12 @@ function ContinueDialog({ runners, onClose, onPick }: {
     <Dialog open onOpenChange={o => { if (!o) onClose(); }}>
       <DialogContent className="flex max-h-[85dvh] flex-col sm:max-w-3xl">
         <DialogHeader>
-          <DialogTitle>Continue a Claude session</DialogTitle>
-          <DialogDescription>Claude Code sessions on {runnerName}: the Code tab of the Claude app, the claude command, your editor.</DialogDescription>
+          <DialogTitle>Continue an earlier session</DialogTitle>
+          <DialogDescription>Your Claude Code and Codex sessions on {runnerName}, from their apps, the terminal and your editor.</DialogDescription>
         </DialogHeader>
-        {runners.length === 0 && <p className="text-[13px] text-ink-500">No runner has checked in yet. Start a runner on the computer where you use Claude Code.</p>}
+        {runners.length === 0 && <p className="text-[13px] text-ink-500">No runner has checked in yet. Start a runner on the computer where you use Claude Code or Codex.</p>}
         <div className="flex gap-2">
-          <input aria-label="Search Claude sessions" value={filter} onChange={e => setFilter(e.target.value)} placeholder="Search titles and folders" className={`${inputClass} h-8 flex-1`} />
+          <input aria-label="Search sessions" value={filter} onChange={e => setFilter(e.target.value)} placeholder="Search titles and folders" className={`${inputClass} h-8 flex-1`} />
           {runners.length > 1 && (
             <select aria-label="Runner" value={runnerId} onChange={e => setRunnerId(e.target.value)} className={`${inputClass} h-8 w-40`}>
               {runners.map(r => <option key={r.id} value={r.id}>{r.name}</option>)}
@@ -646,18 +650,18 @@ function ContinueDialog({ runners, onClose, onPick }: {
         <ErrorText error={error} />
         <div className="min-h-0 flex-1 overflow-y-auto">
           {rows === null && !error && runners.length > 0 && <p className="py-3 text-[13px] text-ink-500">Asking {runnerName}…</p>}
-          {rows?.length === 0 && <p className="py-3 text-[13px] text-ink-500">No Claude Code sessions on {runnerName}.</p>}
+          {rows?.length === 0 && <p className="py-3 text-[13px] text-ink-500">No Claude Code or Codex sessions on {runnerName}.</p>}
           {shown.map(r => (
-            <button key={r.id} type="button" aria-pressed={picked?.id === r.id} disabled={!r.cwd} onClick={() => setPicked(r)}
+            <button key={`${r.provider}:${r.id}`} type="button" aria-pressed={picked?.id === r.id} disabled={!r.cwd} onClick={() => setPicked(r)}
               className={`grid w-full grid-cols-[1fr_auto] gap-x-3 rounded-md px-2.5 py-2 text-left disabled:opacity-50 ${picked?.id === r.id ? 'bg-brand/10' : 'hover:bg-ink-50'}`}>
-              <span className="truncate text-[13px] font-medium text-ink-900">{r.title}</span>
+              <span className="flex min-w-0 items-baseline gap-1.5"><span className="truncate text-[13px] font-medium text-ink-900">{r.title}</span><span className="shrink-0 text-[11px] text-ink-500">{agentName(r.provider)}</span></span>
               <span className="text-right text-[11.5px] text-ink-500">{ago(r.lastModified)}{r.size !== null && ` · ${size(r.size)}`}</span>
               <span className="truncate font-mono text-[11.5px] text-ink-500">{r.cwd ?? 'no folder'}{r.branch && ` · ${r.branch}`}</span>
             </button>
           ))}
         </div>
         <div className="flex items-center gap-2 border-t border-ink-200 pt-3">
-          <span className="text-[12px] text-ink-500">Runner Next continues a copy: the session stays in Claude as it was, and both can go on.</span>
+          <span className="text-[12px] text-ink-500">Runner Next continues a copy: the session stays where it was, and both can go on.</span>
           <Button className="ml-auto" tone="ghost" onClick={onClose}>Cancel</Button>
           <Button tone="primary" disabled={!picked} onClick={() => picked && onPick(runnerId, picked)}>Continue here</Button>
         </div>

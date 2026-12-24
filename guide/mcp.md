@@ -21,7 +21,7 @@ Any client that speaks Streamable HTTP and can send an `Authorization` header wo
 |---|---|
 | `repo_list` | Registered repositories: id, name, path, default branch, environments and each one's apps. |
 | `repo_create` | Register a checkout on the runner machine: path, setup, checks, code host. Then add the id to the runner's `repoIds` and restart it. |
-| `job_create` | Open a ticket as a job: `ticketKey`, `repoId`, optional `ticketText` (extra notes for a Jira ticket; the whole task for a key Jira does not have), `templateId`, `provider`, `model`, `phaseModels`, `skills`, `autopilot`, `environment`, `baseBranch`, `attachmentIds` (files from `job_upload` without a `jobId`, which every phase's agent reads with the ticket). |
+| `job_create` | Start a job: `repoId`, and `ticketKey` (a key, or a link to a Jira, Asana, Notion, Linear or GitHub issue) or `ticketText` (the whole task without a ticket, extra notes with one). Optional: `name` (for a job whose ticket has no number, default the next free `TASK-n`), `alsoCovers`, `templateId`, `provider`, `model`, `phaseModels`, `skills`, `autopilot`, `environment`, `baseBranch`, `attachmentIds` (files from `job_upload` without a `jobId`, which every phase's agent reads with the ticket). |
 | `job_list` | Jobs with status, phase, spend and PR link; filter by status or repo. |
 | `job_get` | One job: state (with `prState`: open, merged or abandoned), `allowedActions`, `gateSubject`, `workingCopy` (kept or removed), pending question, plan summary, phase runs. |
 | `job_wait` | Wait until a job reaches a status (default: any that needs someone), up to 5 minutes per call. |
@@ -74,7 +74,7 @@ the code, drop what only works in a chat session, such as committing or waiting 
 
 ## Servers the agents can reach
 
-The Connectors page on the web UI (and `mcp_server_list`) shows what Claude and Codex get in a job and in the chat.
+**Settings, Connectors** in the web UI (and `mcp_server_list`) shows what Claude and Codex get in a job and in the chat.
 Built in, and not editable: the Runner Next tools (submit the plan or review, ask the operator) in every phase, and
 the browser in a browser check. Servers added there or with `mcp_server_save` are off until they pass a test or
 someone turns them on; each change is kept as a revision with who made it, shown on the page.
@@ -119,11 +119,11 @@ A test, a scan and an import are asked of one runner and wait for it up to 90 se
 
 - `transport`: `stdio` (`command`, `args`), which the agent CLI starts on the runner outside the agent's sandbox, or
   `http` (`url`, `headers`), reached from the runner's machine. Both work with Claude and Codex.
-- `env`: names, never values. Each runner takes the value from the secret saved under that name on its card on the
-  Runners page, or else from the variable of that name in its own environment; a saved secret wins. A stdio server
+- `env`: names, never values. Each runner takes the value from the secret saved under that name in
+  **Settings, This computer**, or else from the variable of that name in its own environment; a saved secret wins. A stdio server
   gets them in its own environment; an http header may use `${NAME}`. The agent, an attached terminal and the
   browser check never get them. A runner with neither stops the phase with `mcp_env_missing`, and the job says
-  which: `FIGMA_API_KEY (for figma) is not set on runner my-mac`, with a link to the Runners page. Save the secret
+  which: `FIGMA_API_KEY (for figma) is not set on runner my-mac`, with a link to that section. Save the secret
   there, then Retry.
 - `phases`: any of `analysis`, `implementation`, `fix` (implementation sent back after verification or review),
   `review` and `discussion` (the chat, at any time; every phase gets these too, since a message sent while it runs
@@ -137,8 +137,8 @@ do not get added servers.
 
 ### Secrets on a runner
 
-A secret is a named value kept on one runner and given only to the added servers that name it. Set it on the
-Runners page: a name and a value in the runner's Secrets section. A second runner needs its own. There is no tool
+A secret is a named value kept on one runner and given only to the added servers that name it. Set it in
+**Settings, This computer**: a name and a value in the runner's Secrets section. A second runner needs its own. There is no tool
 that sets or reads a value, because a value typed into a chat stays in its transcript; `runner_secret_list` shows
 names and status.
 

@@ -119,6 +119,11 @@ describe('the keychain store, against a fake security command', () => {
     expect(await store.get('FIGMA_API_KEY')).toBeNull();
   });
 
+  it.skipIf(process.platform === 'win32')('a security command that ends before it reads its input gives its exit code, and does not end the process', async () => {
+    // More than a pipe holds, so the write is still going when the command ends.
+    expect(await spawnSecurity('/usr/bin/false')(['-i'], 'x'.repeat(1_000_000))).toEqual({ code: 1, stdout: '' });
+  });
+
   it('refuses a runner name it cannot write on a command line', async () => {
     const fake = fakeSecurity();
     await expect(new KeychainSecretStore('my "mac"', fake.run).set('A', 'b')).rejects.toThrow(/runner's name/);

@@ -358,7 +358,7 @@ describe('verification in the chat (plan 54)', () => {
     expect(failed).toContain('line 11\n');
     expect(failed).not.toContain('line 10\n');
     expect(failed).toContain('line 30\n```');
-    expect(failed).toContain('The full output is on the Evidence tab.');
+    expect(failed).toContain('The full output is in Proof.');
     const slow = { ...failing('e2e', 'still going') };
     slow.checks[1] = { ...slow.checks[1]!, timedOut: true };
     expect(verificationSummary(slow)).toContain('`e2e` timed out. Its last lines:');

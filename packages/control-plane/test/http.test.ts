@@ -68,7 +68,7 @@ describe('operator http api', () => {
     const { id } = await createJob(s, { ticketText: '# Credit balance search needs both dates\n\nThe search sends one date.' });
     s.store.putArtifact(id, null, { kind: 'diff', content: JSON.stringify({ additions: 61, deletions: 3, files: [{}, {}, {}] }) });
     const cards = async () => (await s.app.inject({ method: 'GET', url: '/jobs', headers: s.user })).json().cards;
-    expect((await cards())[id]).toEqual({ title: 'Credit balance search needs both dates', now: null, diff: { files: 3, additions: 61, deletions: 3 } });
+    expect((await cards())[id]).toEqual({ title: 'Credit balance search needs both dates', now: null, diff: { files: 3, additions: 61, deletions: 3 }, terminal: null, movedAt: s.store.eventsAfter(id, 0, 1000).at(-1)!.event.at });
 
     const claim = s.dispatcher.claimNext('runner-1', ['repo-1'])!;
     const actor = { kind: 'runner' as const, id: 'runner-1' };
@@ -184,7 +184,7 @@ describe('operator http api', () => {
     const art = await s.app.inject({ method: 'GET', url: `/artifacts/${latest.artifactId}`, headers: s.user });
     expect(art.json()).toMatchObject({ kind: 'plan', revision: 2, content: two });
     const list = await s.app.inject({ method: 'GET', url: `/jobs/${id}/artifacts`, headers: s.user });
-    expect(list.json().artifacts.map((a: any) => `${a.kind}@${a.revision}`)).toEqual(['plan@1', 'plan@2']);
+    expect(list.json().artifacts.map((a: any) => `${a.kind}@${a.revision}`)).toEqual(['plan@1', 'plan@2', 'ticket@1']);
   });
 
   it('stream replays events after Last-Event-ID', async () => {

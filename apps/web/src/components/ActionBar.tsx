@@ -1,15 +1,15 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import type { ActionName } from '@runner-next/core';
-import type { Command } from '../lib/api';
+import { api, type Command } from '../lib/api';
 import type { ProofItem } from '../lib/proof';
 import { Button, Chevron, Field, Select, inputClass } from './ui';
 import { Popover, PopoverContent, PopoverTrigger } from './shadcn/popover';
 
 export const GATE_LABEL: Record<string, string> = { plan: 'Approve plan', push_gate: 'Approve push' };
-export const GATE_ASK: Record<string, string> = { plan: 'Plan ready · waiting for your approval', push_gate: 'Ready to push · waiting for you' };
+export const GATE_ASK: Record<string, string> = { plan: 'read the plan and approve it', push_gate: 'the change is ready to push' };
 export const GATE_HINT: Record<string, string> = {
-  plan: 'Want changes? Tell the agent in the chat below; it revises the plan and you approve the new revision.',
-  push_gate: 'Want changes? Use Send back to fix in the chat below.',
+  plan: 'Want changes? Tell the agent in the chat; it revises the plan and you approve the new revision.',
+  push_gate: 'Want changes? Use Send back to fix in the chat.',
 };
 
 /** Rejecting stops the job, so it sits behind a menu and a confirm; changes are asked for in the chat instead. */
@@ -38,14 +38,16 @@ export function RejectMenu({ onReject }: { onReject: () => void }) {
   );
 }
 
-/** At the plan approval: one more Jira ticket, read in full; the agent revises the plan to cover it (plan 64). */
+/** At the plan approval: one more ticket, read in full; the agent revises the plan to cover it (plan 64). */
 export function AddTicketMenu({ onAdd }: { onAdd: (key: string) => Promise<void> }) {
   const [open, setOpen] = useState(false);
   const [key, setKey] = useState('');
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  const [connected, setConnected] = useState(false);
+  useEffect(() => { api.ticketTools().then(v => setConnected(v.tools.some(t => t.connected))).catch(() => {}); }, []);
   async function add() {
-    const k = key.trim().toUpperCase();
+    const k = key.trim();
     if (!k) return;
     setBusy(true);
     setProblem(null);
@@ -59,15 +61,17 @@ export function AddTicketMenu({ onAdd }: { onAdd: (key: string) => Promise<void>
       setBusy(false);
     }
   }
+  // A ticket is read from its tool, so with none connected there is nothing to add from.
+  if (!connected) return null;
   return (
     <Popover open={open} onOpenChange={o => { setOpen(o); if (!o) setProblem(null); }}>
       <PopoverTrigger className="inline-flex h-8 items-center rounded-md border border-ink-300 bg-white px-3 text-[13px] font-medium text-ink-900 outline-none hover:bg-ink-50 focus-visible:ring-2 focus-visible:ring-brand">
         Add a ticket
       </PopoverTrigger>
       <PopoverContent align="end" className="w-80 space-y-2 p-3 text-[13px]">
-        <p className="text-ink-700">A ticket the plan missed. It is read from Jira in full, and the agent revises the plan to cover it, with all its acceptance criteria. You approve the new plan.</p>
+        <p className="text-ink-700">A ticket the plan missed. It is read from its tool in full, and the agent revises the plan to cover it, with all its acceptance criteria. You approve the new plan.</p>
         <form className="flex gap-2" onSubmit={e => { e.preventDefault(); void add(); }}>
-          <input aria-label="Jira key" className={`${inputClass} h-8 min-w-0 flex-1 font-mono`} value={key} onChange={e => setKey(e.target.value)} placeholder="ABC-124" />
+          <input aria-label="Ticket link or key" className={`${inputClass} h-8 min-w-0 flex-1 font-mono`} value={key} onChange={e => setKey(e.target.value)} placeholder="https://… or ABC-124" />
           <Button tone="primary" type="submit" disabled={busy || !key.trim()}>Add to the plan</Button>
         </form>
         {problem && <p role="alert" className="text-xs text-rose-700">{problem}</p>}
@@ -119,7 +123,7 @@ export function ActionBar({ allowed, gate, gateSubject, phases, send, addTicket,
         <div role="status" className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5">
           <span className="size-2 shrink-0 rounded-full bg-amber-500" />
           <div className="min-w-0 flex-1 basis-52">
-            <p className="text-[13px] font-semibold text-ink-900">{GATE_ASK[gate] ?? 'Waiting for your decision'}</p>
+            <p className="text-[13px] font-semibold text-ink-900">Your turn: {GATE_ASK[gate]}</p>
             {summary.length > 0 ? <ProofLine items={summary} /> : <p className="font-mono text-xs text-ink-500">{gateSubject}</p>}
             <p className="text-xs text-ink-500">{GATE_HINT[gate] ?? ''}</p>
           </div>
@@ -139,7 +143,7 @@ export function ActionBar({ allowed, gate, gateSubject, phases, send, addTicket,
       <div className="flex flex-wrap items-center gap-1.5">
         {can('pause') && <Button onClick={() => send({ type: 'pause' })}>Pause</Button>}
         {can('resume') && <Button tone="primary" onClick={() => send({ type: 'resume' })}>Resume</Button>}
-        {can('retry') && <Button tone="primary" onClick={() => send({ type: 'retry' })}>Retry</Button>}
+        {can('retry') && <Button tone={can('answer') ? 'plain' : 'primary'} onClick={() => send({ type: 'retry' })}>Retry</Button>}
         {can('attach') && <Button onClick={() => send({ type: 'attach' })}>Attach terminal</Button>}
         {can('detach') && <Button tone="primary" onClick={() => send({ type: 'detach' })}>Detach terminal</Button>}
         {can('rewind') && (

@@ -14,6 +14,9 @@ export type TerminalFrame =
   | { t: 'i'; d: string } | { t: 'r'; cols: number; rows: number } | { t: 'redraw' }
   | { t: 'hello'; driver: boolean; live: boolean } | { t: 'closed' };
 
+/** Whose terminal a job has open, since when, and when it last printed anything. */
+export interface TerminalTimes { agent: string; openedAt: string; lastOutputAt: string | null }
+
 const SCROLLBACK = 256 * 1024;
 export const TERMINAL_PROTOCOL = 'rn.terminal';
 const BEARER_PREFIX = 'rn.bearer.';
@@ -41,11 +44,16 @@ export class TerminalHub {
   private readonly runners = new Map<JobId, WebSocket>();
   private readonly viewers = new Map<JobId, Set<{ ws: WebSocket; actorId: string }>>();
   private readonly scrollback = new Map<JobId, string>();
+  private readonly opened = new Map<JobId, TerminalTimes>();
 
   constructor(private readonly store: EventStore) {}
 
   live(jobId: JobId): boolean {
     return this.runners.has(jobId);
+  }
+
+  times(jobId: JobId): TerminalTimes | null {
+    return this.opened.get(jobId) ?? null;
   }
 
   /** The operator who attached types; a check session the system started has no one operator, so anyone signed in may. */
@@ -58,14 +66,17 @@ export class TerminalHub {
     for (const v of this.viewers.get(jobId) ?? []) send(v.ws, f);
   }
 
-  addRunner(jobId: JobId, ws: WebSocket): void {
+  addRunner(jobId: JobId, ws: WebSocket, agent: string): void {
     this.runners.get(jobId)?.close(4409, 'replaced');
     this.runners.set(jobId, ws);
     this.scrollback.set(jobId, '');
+    const times: TerminalTimes = { agent, openedAt: new Date().toISOString(), lastOutputAt: null };
+    this.opened.set(jobId, times);
     for (const v of this.viewers.get(jobId) ?? []) send(v.ws, { t: 'hello', driver: this.drives(jobId, v.actorId), live: true });
     ws.on('message', raw => {
       const f = parse(raw);
       if (f?.t === 'o') {
+        times.lastOutputAt = new Date().toISOString();
         const buf = (this.scrollback.get(jobId) ?? '') + f.d;
         this.scrollback.set(jobId, buf.length > SCROLLBACK ? buf.slice(buf.length - SCROLLBACK) : buf);
         this.broadcast(jobId, f);
@@ -74,6 +85,7 @@ export class TerminalHub {
     ws.on('close', () => {
       if (this.runners.get(jobId) !== ws) return;
       this.runners.delete(jobId);
+      this.opened.delete(jobId);
       this.broadcast(jobId, { t: 'closed' });
     });
   }
@@ -105,14 +117,14 @@ export class TerminalHub {
 export function registerTerminalRoutes(app: FastifyInstance, deps: { hub: TerminalHub; leases: LeaseStore; store: EventStore }): void {
   void app.register(websocket, { options: { handleProtocols: (protocols: Set<string>) => protocols.has(TERMINAL_PROTOCOL) ? TERMINAL_PROTOCOL : false } });
   void app.register(async scope => {
-    scope.get<{ Params: { id: string }; Querystring: { generation?: string } }>('/runner/jobs/:id/terminal', { websocket: true, config: { role: 'runner' } }, (socket, req) => {
+    scope.get<{ Params: { id: string }; Querystring: { generation?: string; agent?: string } }>('/runner/jobs/:id/terminal', { websocket: true, config: { role: 'runner' } }, (socket, req) => {
       const jobId = req.params.id as JobId;
       const lease = deps.leases.get(jobId);
       if (!lease || lease.holderId !== req.actor.id || lease.generation !== Number(req.query.generation)) {
         socket.close(4409, 'stale_lease');
         return;
       }
-      deps.hub.addRunner(jobId, socket);
+      deps.hub.addRunner(jobId, socket, req.query.agent ?? 'claude');
     });
     scope.get<{ Params: { id: string } }>('/jobs/:id/terminal', { websocket: true }, (socket, req) => {
       const jobId = req.params.id as JobId;

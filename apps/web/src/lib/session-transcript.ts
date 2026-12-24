@@ -5,10 +5,10 @@ export type SessionLine =
   | { kind: 'agent'; key: string; text: string }
   | { kind: 'tool'; key: string; tool: string; label: string; summary: string; ok: boolean | null }
   | { kind: 'task'; key: string; what: 'agent' | 'command'; description: string; state: 'running' | 'completed' | 'failed' | 'stopped'; summary?: string }
-  /** Claude carried on by itself, as when an agent it started reported back. */
+  /** The agent carried on by itself, as when an agent it started reported back. */
   | { kind: 'own'; key: string }
   | { kind: 'ended'; key: string; tone: 'stopped' | 'error'; text: string }
-  /** The Claude session this one continues (board 39): its words, still coming while `messages` is null. */
+  /** The agent's own session this one continues (board 39): its words, still coming while `messages` is null. */
   | { kind: 'history'; key: string; messages: SessionHistoryMessage[] | null; total: number; error?: string }
   | { kind: 'continued'; key: string; at: string };
 
@@ -74,7 +74,7 @@ export function sessionTranscript(events: SessionEvent[]): SessionLine[] {
   return lines;
 }
 
-/** A tool step, or a command Claude ran in the background; an agent is never a step. */
+/** A tool step, or a command the agent ran in the background; an agent is never a step. */
 export type StepLine = Extract<SessionLine, { kind: 'tool' }> | Extract<SessionLine, { kind: 'task' }>;
 /** Steps in a row, shown as one row that opens (the page only; the events are unchanged). */
 export type ChatItem = SessionLine | { kind: 'steps'; key: string; lines: StepLine[] };
@@ -84,7 +84,7 @@ export const stepLabel = (l: StepLine) => (l.kind === 'tool' ? l.label : 'Comman
 export const stepText = (l: StepLine) => (l.kind === 'tool' ? l.summary : l.description);
 export const stepFailed = (l: StepLine) => (l.kind === 'tool' ? l.ok === false : l.state === 'failed');
 
-/** A job made from the chat gets its card where Claude made it, so its step is never folded. */
+/** A job made from the chat gets its card where the agent made it, so its step is never folded. */
 const JOB_CREATE = 'mcp__runner-next__job_create';
 
 export function foldSteps(lines: SessionLine[]): ChatItem[] {

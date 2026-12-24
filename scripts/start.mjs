@@ -112,5 +112,5 @@ if (args.open) {
   say(`Runner Next is running at ${webUrl}. Ctrl-C stops it.`);
 } else say(`Runner Next is running at ${webUrl}. To sign a browser in: npm run open`);
 if (JSON.parse(readFileSync(setup.runnerConfig, 'utf8')).repoIds?.length === 0) {
-  say(`no repository yet: add one on the Repos page, put its id in "repoIds" in ${setup.runnerConfig}, and start again.`);
+  say(`no repository yet: add one in Settings, under Projects, put its id in "repoIds" in ${setup.runnerConfig}, and start again.`);
 }

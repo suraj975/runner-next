@@ -61,7 +61,9 @@ describe('the app browser\'s control port (plan 53)', () => {
     const page = await fetch(`${base}/waiting/m-42`);
     expect(page.status).toBe(200);
     expect(page.headers.get('content-type')).toMatch(/text\/html/);
-    expect(await page.text()).toMatch(/Waiting for the agent/);
+    const text = await page.text();
+    expect(text).toMatch(/Waiting for the agent/);
+    expect(text).toMatch(/setInterval/);
     expect((await fetch(`${base}/waiting/<script>`)).status).toBe(404);
     expect((await fetch(`${base}/tabs`)).status).toBe(404);
   });

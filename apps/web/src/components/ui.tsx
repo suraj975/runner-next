@@ -124,3 +124,13 @@ export function PageHeader({ title, children, subtitle }: { title: string; subti
     </div>
   );
 }
+
+/** A page of one box: the title and what it is for above, the box below. */
+export function Panel({ title, description, children }: { title: string; description: ReactNode; children: ReactNode }) {
+  return (
+    <section aria-label={title}>
+      <PageHeader title={title} subtitle={description} />
+      <div className="rounded-xl border border-ink-200 bg-white p-5">{children}</div>
+    </section>
+  );
+}

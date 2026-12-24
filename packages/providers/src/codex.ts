@@ -1,10 +1,11 @@
 import { execFile, spawn } from 'node:child_process';
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { join } from 'node:path';
 import { z } from 'zod';
 import { AsyncQueue } from './queue.js';
 import { withSkills } from './claude.js';
-import type { AgentEvent, AgentSession, ModelInfo, ProviderAdapter, SessionOptions, Usage } from './types.js';
+import type { AgentEvent, AgentSession, ModelInfo, PastMessage, PastSession, PhaseTool, PlainSessionOptions, ProviderAdapter, SessionOptions, Usage } from './types.js';
 
 /**
  * Codex through `codex app-server` (JSON-RPC, one JSON message per line on stdio), as T3 Code and the Codex IDE
@@ -27,6 +28,8 @@ export interface CodexOptions {
   command?: string;
   /** The runner's own Codex home (auth, sessions); never the operator's ~/.codex. */
   codexHome: string;
+  /** The person's own Codex home, ~/.codex: plain sessions use it when Codex is signed in there. */
+  ownHome?: string;
   /** Tests replace the process with a scripted app-server. */
   spawn?: SpawnCodex;
   /** The machine's platform; the allowed domains reach Codex on macOS only. */
@@ -35,7 +38,7 @@ export interface CodexOptions {
   configArgs?: string[];
 }
 
-const EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+const EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'];
 
 /** `gpt-6.1-sol:high` is a model and a reasoning effort; an empty model is Codex's default. */
 export function parseCodexModel(model: string): { model: string | null; effort: string | null } {
@@ -92,6 +95,8 @@ export function codexMcpArgs(servers: NonNullable<SessionOptions['mcpServers']>)
           '-c', `mcp_servers.${m.name}.args=${list(m.args)}`,
           ...(m.env ? ['-c', `mcp_servers.${m.name}.env=${tomlTable(m.env)}`] : []),
         ]),
+    // With approvals set to never, Codex refuses every tool not marked read-only unless its server is approved here.
+    '-c', `mcp_servers.${m.name}.default_tools_approval_mode="approve"`,
     ...(m.enabledTools ? ['-c', `mcp_servers.${m.name}.enabled_tools=${list(m.enabledTools)}`] : []),
   ]);
 }
@@ -130,6 +135,25 @@ function defaultSpawn(command: string): SpawnCodex {
 
 type Json = Record<string, any>;
 
+/** How app-server knows Runner Next; it also marks the threads Runner Next makes. */
+const CLIENT = { name: 'runner-next', title: 'Runner Next', version: '1' };
+
+/** The same servers as the config of one thread, so their keys are in no process's arguments. */
+function codexMcpConfig(servers: PlainSessionOptions['mcpServers']): Json {
+  return Object.fromEntries(servers.map(m => [m.name, {
+    ...('url' in m ? { url: m.url, ...(m.headers ? { http_headers: m.headers } : {}) } : { command: m.command, args: m.args, ...(m.env ? { env: m.env } : {}) }),
+    default_tools_approval_mode: 'approve', ...(m.enabledTools ? { enabled_tools: m.enabledTools } : {}),
+  }]));
+}
+
+/** What a thread runs with. `profile`: a job's, held to its permission profile; without it, a plain session with full access. */
+interface CodexThread {
+  cwd: string; model: string; instructions: string; tools: PhaseTool[]; resumeSessionId: string | null; fork: boolean; profile: boolean; config?: Json;
+}
+
+const errorEnd = (error: Json | null | undefined) =>
+  ({ reason: error?.codexErrorInfo === 'usageLimitExceeded' ? 'usage_limit' as const : 'error' as const, error: (error?.message as string | undefined) ?? 'codex turn failed' });
+
 class CodexSession implements AgentSession {
   sessionId: string | null = null;
   private readonly queue = new AsyncQueue<AgentEvent>();
@@ -140,30 +164,34 @@ class CodexSession implements AgentSession {
   private model: string | null;
   private effort: string | null;
   private closed = false;
+  /** The agents this session started, by their thread. */
+  private readonly agents = new Map<string, string>();
 
-  constructor(private readonly proc: CodexProcess, private readonly opts: SessionOptions) {
+  constructor(private readonly proc: CodexProcess, private readonly opts: CodexThread) {
     ({ model: this.model, effort: this.effort } = parseCodexModel(opts.model));
     proc.onLine(line => this.onLine(line));
     proc.onExit((code, error) => this.onExit(code, error));
   }
 
   async open(): Promise<void> {
-    await this.request('initialize', { clientInfo: { name: 'runner-next', title: 'Runner Next', version: '1' }, capabilities: { experimentalApi: true, requestAttestation: false } });
+    await this.request('initialize', { clientInfo: CLIENT, capabilities: { experimentalApi: true, requestAttestation: false } });
     this.proc.write(JSON.stringify({ method: 'initialized' }));
     const common = {
       cwd: this.opts.cwd,
       ...(this.model ? { model: this.model } : {}),
       approvalPolicy: 'never',
-      developerInstructions: withSkills(this.opts),
+      developerInstructions: this.opts.instructions,
+      ...(this.opts.profile ? {} : { sandbox: 'danger-full-access' }),
+      ...(this.opts.config ? { config: this.opts.config } : {}),
     };
     const res = this.opts.resumeSessionId
-      ? await this.request('thread/resume', { threadId: this.opts.resumeSessionId, ...common, excludeTurns: true })
+      ? this.opts.fork ? await this.request('thread/fork', { threadId: this.opts.resumeSessionId, ...common, excludeTurns: true }) : await this.request('thread/resume', { threadId: this.opts.resumeSessionId, ...common, excludeTurns: true })
       : await this.request('thread/start', {
           ...common, ephemeral: false,
           dynamicTools: this.opts.tools.map(t => ({ type: 'function', name: t.name, description: t.description, inputSchema: z.toJSONSchema(t.schema) })),
         });
     // Fail closed: without the profile the thread could read the denied paths.
-    if (res.activePermissionProfile?.id !== PROFILE) {
+    if (this.opts.profile && res.activePermissionProfile?.id !== PROFILE) {
       throw new Error(`codex thread runs under permission profile ${res.activePermissionProfile?.id ?? 'none'}, not ${PROFILE}`);
     }
     this.sessionId = res.thread.id as string;
@@ -249,9 +277,18 @@ class CodexSession implements AgentSession {
   }
 
   private onNotification(method: string, p: Json): void {
+    // An agent the session started works in a thread of its own; only its end is shown.
+    if (p.threadId && this.sessionId && p.threadId !== this.sessionId) {
+      if (method === 'turn/completed') this.agentEnded(p.threadId, p.turn?.status === 'failed' ? 'failed' : p.turn?.status === 'interrupted' ? 'stopped' : 'completed');
+      return;
+    }
     switch (method) {
+      case 'turn/started':
+        this.turnId = p.turn?.id ?? this.turnId;
+        break;
       case 'item/started':
       case 'item/completed': {
+        if (method === 'item/completed') this.agentItem(p.item);
         for (const ev of itemEvents(p.item, method === 'item/started' ? 'started' : 'completed')) this.queue.push(ev);
         break;
       }
@@ -265,11 +302,35 @@ class CodexSession implements AgentSession {
         const usage: Usage | null = u ? { usd: null, inputTokens: u.inputTokens ?? 0, outputTokens: (u.outputTokens ?? 0) + (u.reasoningOutputTokens ?? 0), cachedTokens: u.cachedInputTokens ?? 0, model: this.model ?? 'codex-default' } : null;
         this.lastUsage = null;
         if (turn.status === 'interrupted') this.queue.push({ type: 'turn_end', reason: 'interrupted', usage });
-        else if (turn.status === 'failed') this.queue.push({ type: 'turn_end', reason: 'error', usage, error: turn.error?.message ?? 'codex turn failed' });
+        else if (turn.status === 'failed') this.queue.push({ type: 'turn_end', usage, ...errorEnd(turn.error) });
         else this.queue.push({ type: 'turn_end', reason: 'completed', usage });
         break;
       }
     }
+  }
+
+  /** Codex says it in one of two items, by the version of its agents tool. */
+  private agentItem(item: Json | undefined): void {
+    if (item?.type === 'subAgentActivity') {
+      if (item.kind === 'started') this.agentStarted(item.agentThreadId, String(item.agentPath ?? '').split('/').pop()!);
+      else if (item.kind === 'interrupted') this.agentEnded(item.agentThreadId, 'stopped');
+      else if (item.kind === 'completed') this.agentEnded(item.agentThreadId, 'completed');
+    } else if (item?.type === 'collabAgentToolCall' && item.tool === 'spawnAgent') {
+      for (const id of item.receiverThreadIds ?? []) this.agentStarted(id, String(item.prompt ?? '').split('\n')[0]!.slice(0, 200));
+    }
+  }
+
+  private agentStarted(id: string, what: string): void {
+    const description = what || 'Agent';
+    this.agents.set(id, description);
+    this.queue.push({ type: 'task', id, what: 'agent', description, state: 'running' });
+  }
+
+  private agentEnded(id: string, state: 'completed' | 'failed' | 'stopped'): void {
+    const description = this.agents.get(id);
+    if (description === undefined) return;
+    this.agents.delete(id);
+    this.queue.push({ type: 'task', id, what: 'agent', description, state });
   }
 
   private onExit(code: number | null, error?: Error): void {
@@ -293,6 +354,7 @@ export function itemEvents(item: Json, when: 'started' | 'completed'): AgentEven
       case 'fileChange': return { name: 'Edit', input: { file_path: item.changes?.[0]?.path ?? '', paths: (item.changes ?? []).map((c: Json) => c.path) } };
       case 'mcpToolCall': return { name: `mcp__${item.server}__${item.tool}`, input: item.arguments };
       case 'dynamicToolCall': return { name: item.tool, input: item.arguments };
+      case 'imageView': return { name: 'Read', input: { file_path: item.path } };
       case 'webSearch': return { name: 'WebSearch', input: { query: item.query } };
       default: return null;
     }
@@ -306,6 +368,27 @@ export function itemEvents(item: Json, when: 'started' | 'completed'): AgentEven
     : item.type === 'dynamicToolCall' ? item.success !== false
     : true;
   return [{ type: 'tool_result', id: item.id, ok }];
+}
+
+/** The person's own words: the Codex app and editor put what they had open before them, under this heading. */
+function asked(text: string): string {
+  const mark = '## My request for Codex:';
+  const i = text.lastIndexOf(mark);
+  return (i < 0 ? text : text.slice(i + mark.length)).trim();
+}
+
+export function codexHistory(turns: Json[], max: number): { messages: PastMessage[]; total: number } {
+  const all: PastMessage[] = [];
+  for (const turn of turns) {
+    const time = (s: unknown) => typeof s === 'number' ? new Date(s * 1000).toISOString() : null;
+    for (const item of turn.items ?? []) {
+      const text = item.type === 'agentMessage' ? String(item.text ?? '').trim()
+        : item.type === 'userMessage' ? asked((item.content ?? []).filter((c: Json) => c.type === 'text').map((c: Json) => c.text).join('\n')) : '';
+      if (!text || text.startsWith('<')) continue;
+      all.push(item.type === 'userMessage' ? { role: 'you', text: text.slice(0, 8000), at: time(turn.startedAt) } : { role: 'codex', text: text.slice(0, 8000), at: time(turn.completedAt) });
+    }
+  }
+  return { messages: all.slice(-max), total: all.length };
 }
 
 export class CodexAdapter implements ProviderAdapter {
@@ -338,7 +421,20 @@ export class CodexAdapter implements ProviderAdapter {
   }
 
   async start(opts: SessionOptions): Promise<AgentSession> {
-    const session = new CodexSession(this.spawnCodex({ ...opts.env, CODEX_HOME: this.options.codexHome }, [...codexPermissionArgs(opts, this.platform), ...codexMcpArgs(opts.mcpServers ?? [])]), opts);
+    const session = new CodexSession(this.spawnCodex({ ...opts.env, CODEX_HOME: this.options.codexHome }, [...codexPermissionArgs(opts, this.platform), ...codexMcpArgs(opts.mcpServers ?? [])]), {
+      cwd: opts.cwd, model: opts.model, instructions: withSkills(opts), tools: opts.tools, resumeSessionId: opts.resumeSessionId, fork: false, profile: true,
+    });
+    return this.opened(session);
+  }
+
+  async startPlain(opts: PlainSessionOptions): Promise<AgentSession> {
+    return this.opened(new CodexSession(this.spawnCodex({ ...opts.env, CODEX_HOME: this.plainHome() }, []), {
+      cwd: opts.cwd, model: opts.model, instructions: opts.appendSystemPrompt, tools: [], resumeSessionId: opts.resumeSessionId, fork: opts.forkSession ?? false, profile: false,
+      ...(opts.mcpServers.length ? { config: { mcp_servers: codexMcpConfig(opts.mcpServers) } } : {}),
+    }));
+  }
+
+  private async opened(session: CodexSession): Promise<AgentSession> {
     try {
       await session.open();
     } catch (e) {
@@ -346,6 +442,44 @@ export class CodexAdapter implements ProviderAdapter {
       throw e;
     }
     return session;
+  }
+
+  private plainHome(): string {
+    const own = this.options.ownHome;
+    return own && existsSync(join(own, 'auth.json')) ? own : this.options.codexHome;
+  }
+
+  /** One short-lived app-server for a question no model answers. */
+  private async ask<T>(home: string, question: (rpc: CodexRpc) => Promise<T>): Promise<T> {
+    const rpc = new CodexRpc(this.spawnCodex({ ...process.env as Record<string, string>, CODEX_HOME: home }, []));
+    try {
+      await rpc.request('initialize', { clientInfo: CLIENT, capabilities: { experimentalApi: true, requestAttestation: false } });
+      rpc.notify('initialized');
+      return await question(rpc);
+    } finally {
+      rpc.close();
+    }
+  }
+
+  /** The ones from Codex's own app, editor and terminal; its agents and Runner Next's own threads are left out. */
+  pastSessions(): Promise<PastSession[]> {
+    return this.ask(this.plainHome(), async rpc => {
+      const rows: Json[] = [];
+      let cursor: string | null = null;
+      do {
+        const page: Json = await rpc.request('thread/list', { limit: 100, sortKey: 'updated_at', sourceKinds: ['cli', 'vscode'], ...(cursor ? { cursor } : {}) });
+        rows.push(...(page.data ?? []).filter((t: Json) => t.originator !== CLIENT.name));
+        cursor = page.nextCursor ?? null;
+      } while (cursor && rows.length < 200);
+      return rows.map(t => ({
+        provider: 'codex' as const, id: t.id, title: (t.name || asked(t.preview ?? '').split('\n')[0] || t.id).slice(0, 200), cwd: t.cwd ?? null, branch: t.gitInfo?.branch ?? null,
+        lastModified: new Date(t.updatedAt * 1000).toISOString(), size: null,
+      }));
+    });
+  }
+
+  pastMessages(id: string): Promise<{ messages: PastMessage[]; total: number }> {
+    return this.ask(this.plainHome(), async rpc => codexHistory((await rpc.request('thread/read', { threadId: id, includeTurns: true })).thread?.turns ?? [], 300));
   }
 
   /**
@@ -368,7 +502,7 @@ export class CodexAdapter implements ProviderAdapter {
       const curl = (host: string, path: string) => rpc.request('command/exec', { command: ['/usr/bin/curl', '-s', '-m', '10', '-o', '/dev/null', `http://${host}:${port}${path}`], cwd: '/' });
       await Promise.race([
         (async () => {
-          await rpc.request('initialize', { clientInfo: { name: 'runner-next', title: 'Runner Next', version: '1' }, capabilities: { experimentalApi: true, requestAttestation: false } });
+          await rpc.request('initialize', { clientInfo: CLIENT, capabilities: { experimentalApi: true, requestAttestation: false } });
           rpc.notify('initialized');
           await curl(CHECK_ALLOWED_HOST, '/allowed');
           await curl(CHECK_OTHER_HOST, '/other');
@@ -387,11 +521,22 @@ export class CodexAdapter implements ProviderAdapter {
     return { ok: true };
   }
 
-  async models(): Promise<ModelInfo[]> {
-    const rpc = new CodexRpc(this.spawnCodex({ ...process.env as Record<string, string>, CODEX_HOME: this.options.codexHome }, []));
-    try {
-      await rpc.request('initialize', { clientInfo: { name: 'runner-next', title: 'Runner Next', version: '1' }, capabilities: { experimentalApi: true, requestAttestation: false } });
-      rpc.notify('initialized');
+  private cli(args: string[], timeout: number): Promise<string> {
+    return new Promise((resolve, reject) => {
+      execFile(this.command, args, { timeout }, (err, stdout, stderr) => err ? reject(new Error((stderr || stdout || err.message).trim())) : resolve(stdout));
+    });
+  }
+
+  async version(): Promise<string | null> {
+    return /\d+\.\d+\.\d+/.exec(await this.cli(['--version'], 10_000).catch(() => ''))?.[0] ?? null;
+  }
+
+  async update(): Promise<void> {
+    await this.cli(['update'], 4 * 60_000);
+  }
+
+  models(): Promise<ModelInfo[]> {
+    return this.ask(this.options.codexHome, async rpc => {
       const rows: Json[] = [];
       let cursor: string | null = null;
       do {
@@ -403,9 +548,7 @@ export class CodexAdapter implements ProviderAdapter {
         id: m.id, label: m.displayName ?? m.id, description: m.description ?? '',
         efforts: (m.supportedReasoningEfforts ?? []).map((e: Json) => e.reasoningEffort), isDefault: m.isDefault === true,
       }));
-    } finally {
-      rpc.close();
-    }
+    });
   }
 }
 
@@ -426,7 +569,7 @@ export async function codexCommandExec(o: {
   try {
     const result = await Promise.race([
       (async () => {
-        await rpc.request('initialize', { clientInfo: { name: 'runner-next', title: 'Runner Next', version: '1' }, capabilities: { experimentalApi: true, requestAttestation: false } });
+        await rpc.request('initialize', { clientInfo: CLIENT, capabilities: { experimentalApi: true, requestAttestation: false } });
         rpc.notify('initialized');
         return rpc.request('command/exec', {
           permissionProfile: PROFILE, command: o.argv, cwd: o.cwd, ...(o.env ? { env: o.env } : {}),

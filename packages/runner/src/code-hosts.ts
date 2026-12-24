@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { redact, PR_COMMENTS_MAX, PR_COMMENT_BODY_MAX, type PrComment, type RepoProfile } from '@runner-next/core';
 import { LocalCodeHost, type CodeHost } from './push.js';
+import { branchOf, fetchOrigin, SIGN_IN_FAILED } from './git.js';
 
 export type CodeHostErrorCode =
   | 'bad_remote' | 'no_credential' | 'unauthorized' | 'no_access' | 'unreachable' | 'api_error'
@@ -182,6 +183,20 @@ abstract class HttpCodeHost {
 
   async push(a: { worktree: string; branch: string }): Promise<void> {
     await gitPush(a.worktree, { pushUrl: this.o.pushUrl, branch: a.branch, auth: this.pushAuth });
+  }
+
+  /** The token goes only to the remote it is for; an origin elsewhere uses git's own saved sign-in. */
+  async fetch(a: { repoPath: string; ref: string }): Promise<void> {
+    const auth = authArgs({ pushUrl: this.o.pushUrl, auth: this.pushAuth });
+    if (auth.length === 0 || await git(a.repoPath, ['config', '--get', 'remote.origin.url']) !== this.o.pushUrl) return fetchOrigin(a.repoPath, a.ref);
+    try {
+      // No credential helper: a refused token would make git delete the person's own saved password.
+      await remoteGit(a.repoPath, [...auth, '-c', 'credential.helper=', 'fetch', '--quiet', 'origin', a.ref], this.pushAuth);
+    } catch (e) {
+      const why = e instanceof Error ? e.message : String(e);
+      if (SIGN_IN_FAILED.test(why)) throw new CodeHostError('unauthorized', `the token for ${this.o.target.provider} was refused when fetching ${branchOf(a.ref)}\n${why}`);
+      throw e;
+    }
   }
 
   async remoteHead(a: { worktree: string; branch: string }): Promise<string | null> {

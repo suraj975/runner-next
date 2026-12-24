@@ -67,6 +67,22 @@ describe('terminal relay', () => {
     expect(await alice.next('closed')).toEqual({ t: 'closed' });
   });
 
+  it('the job list says when an open terminal last printed, so the page can tell starting from working', async () => {
+    const { base, id, generation } = await attachedJob();
+    const terminal = async () => (await s.app.inject({ url: '/jobs', headers: { authorization: `Bearer ${s.userToken}` } })).json().cards[id].terminal;
+    expect(await terminal()).toBeNull();
+    const runner = await open(`${base}/runner/jobs/${id}/terminal?generation=${generation}`, { token: s.runnerToken });
+    const viewer = await open(`${base}/jobs/${id}/terminal`, { protocols: ['rn.terminal', `rn.bearer.${s.userToken}`] });
+    await viewer.next('hello');
+    expect(await terminal()).toEqual({ agent: 'claude', openedAt: expect.any(String), lastOutputAt: null });
+    runner.ws.send(JSON.stringify({ t: 'o', d: 'hello' }));
+    await viewer.next('o');
+    expect(Date.parse((await terminal()).lastOutputAt)).toBeGreaterThan(Date.now() - 60_000);
+    runner.ws.close();
+    await viewer.next('closed');
+    expect(await terminal()).toBeNull();
+  });
+
   it('a check session the system started takes keys from any signed-in operator', async () => {
     const { base, id, generation } = await attachedJob();
     s.dispatcher.operator(id, { type: 'detach' }, { kind: 'user', id: 'alice' });

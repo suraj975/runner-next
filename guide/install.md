@@ -35,11 +35,11 @@ npm start
 - **Secrets** (Jira, GitHub, Azure DevOps, the test login) go in `control-plane.env` and `runner.env` at the repo
   root, from the examples in `examples/`; `npm start` passes them on when the files exist. `npm run env:check`
   says which are set, without showing a value.
-- **Another device:** Settings, then Sign in another device, makes a link for it.
+- **Another device:** Settings, Access and links, then Sign in another device, makes a link for it.
 - **Ctrl-C** stops all three. Closing the lid pauses them and they carry on when the machine wakes; after a
   restart, run `npm start` again. Jobs, history and sign-ins are kept: a job belongs to its repository, and its
   history records your name, not a token.
-- **A repository:** add it on the Repos page, then put its id in `repoIds` in `~/.runner-next/runner.json` and
+- **A repository:** add it in Settings, under Projects, then put its id in `repoIds` in `~/.runner-next/runner.json` and
   start again.
 
 ### Start it at login
@@ -140,7 +140,7 @@ webhooks) go in an env file passed with `--env-file`, see [configuration.md](con
 ## 3. Register a repository
 
 A repository's profile lives in the control plane, never in the repository. The quickest way is the web UI's
-**Repos** page (step 5). With the API:
+**Settings, Projects** (step 5). With the API:
 
 ```bash
 curl -s -X POST localhost:4100/repos -H "authorization: Bearer $USER_TOKEN" -H 'content-type: application/json' -d '{"id":"my-app","name":"My app","profile":{"path":"/home/me/src/my-app","defaultBase":"main","setup":["npm ci"],"verify":[{"name":"test","command":"npm test"}]}}'
@@ -177,7 +177,8 @@ node --env-file=runner.env packages/runner/dist/main.js --config runner.config.j
 The runner says which repositories it polls for. It works in `<dataDir>/jobs/<jobId>/worktree` on a branch
 `runner/<ticket>-<id>`, and stops cleanly on Ctrl-C.
 
-To use Codex as well, add `"providers": {"claude": true, "codex": true}` and restart the runner.
+To use Codex as well, add `"providers": {"claude": true, "codex": true}` and restart the runner. Other makers' models
+(DeepSeek, Kimi, Ollama and more) are connected later in the browser, under Settings, Models and sign-in.
 
 ## 5. Open the web UI
 
@@ -186,7 +187,7 @@ npm run dev -w apps/web
 ```
 
 Open http://localhost:5173 and enter the control plane URL (`http://127.0.0.1:4100`) and your user token. The
-**Runners** page shows whether Claude and Codex are signed in on each runner, with a **Sign in** button that
+**Settings, Models and sign-in** shows whether Claude and Codex are signed in on each runner, with a **Sign in** button that
 runs the agent's own login there.
 
 To open the UI from another device on your network, start the control plane with `"host": "0.0.0.0"` in its
@@ -194,20 +195,20 @@ config and run the UI with `--host 0.0.0.0`. Anyone with a user token can do eve
 
 ## 6. Your first job
 
-On **New job**: a ticket key (a Jira key, or your own such as `TASK-1`), a description (for a task that is not
-in Jira, what needs to be done), the repository and the pipeline. The job runs analysis and stops at
+On **New job**: write what needs to be done, or start with a ticket's key or link once its tool is
+connected; pick the project and press **Start job**. The job runs analysis and stops at
 **Plan approval**. Read the plan, answer its decisions, approve. It then implements, runs your checks, reviews,
 and stops at **Push approval**. Approve, and the runner commits and pushes (or, with the default `local` code
 host, keeps the branch in your checkout).
 
-[using.md](using.md) explains the job page; [configuration.md](configuration.md) explains Jira and pull requests.
+[using.md](using.md) explains the job page; [configuration.md](configuration.md) explains ticket tools and pull requests.
 
 If something does not work, open an issue at <https://github.com/suraj975/runner-next/issues> with what you did, what happened, your system and Node
 version, and the error line. The repository is public: leave out tokens, passwords, company names and private code.
 
 ## Optional
 
-- **Jira**: fetch tickets by key. See configuration.md, "Jira".
+- **Ticket tools**: start jobs from Jira, Asana, Notion, Linear or GitHub Issues. See configuration.md, "Ticket tools".
 - **Pull requests** on GitHub or Azure DevOps: set `codeHost` in the repo profile and a token in `runner.env`.
 - **MCP**: let another agent create and approve jobs. See [mcp.md](mcp.md).
 - **Alerts** to Slack or any webhook when a job needs you.

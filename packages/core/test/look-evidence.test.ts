@@ -32,8 +32,8 @@ function looked(settled: typeof SETTLED | [] = SETTLED, id = 'q1'): JobState {
 }
 
 describe('a look in Chrome added to the browser evidence (plan 68)', () => {
-  it('the reducer version is 18, so stored jobs gain each look\'s settled criteria and the check\'s commit', () => {
-    expect(REDUCER_VERSION).toBe(18);
+  it('the reducer version is 19, so stored jobs gain each look\'s settled criteria, the check\'s commit and why a start failed', () => {
+    expect(REDUCER_VERSION).toBe(19);
   });
 
   it('keeps the criteria a look settled, not yet in the evidence', () => {

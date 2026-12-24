@@ -1,8 +1,9 @@
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import * as pty from 'node-pty';
 import WebSocket from 'ws';
-import { claudeCommand, codexPermissionArgs, parseCodexModel, toClaudeCliArgs } from '@runner-next/providers';
-import type { JobState, ProviderName, RepoProfile } from '@runner-next/core';
+import { claudeCommand, codexMcpArgs, codexPermissionArgs, parseCodexModel, toClaudeCliArgs } from '@runner-next/providers';
+import { isMaker, type JobState, type ProviderName, type RepoProfile } from '@runner-next/core';
 import type { ControlPlaneClient } from './client.js';
 import type { RunnerConfig } from './config.js';
 import { encodeHookConfig } from './policy-hook.js';
@@ -58,6 +59,9 @@ function browserPermissions(c: NonNullable<TerminalRequest['uiCheck']>, tools: s
   return args;
 }
 
+const CHECK_ROLE = 'You are checking a running app against acceptance criteria for Runner Next. You never change code. You report through job_submit_ui_check, or through job_ui_check_blocked when you cannot check.';
+const QUESTION_ROLE = 'You open a page in the browser for Runner Next and do what one question asks of it: look, or act as a person using the page would. You answer through job_answer_browser_question, or job_browser_question_blocked when you cannot.';
+
 const UI_CHECK_TOOLS = ['mcp__runner-next__job_get', 'mcp__runner-next__job_artifact', 'mcp__runner-next__job_submit_ui_check', 'mcp__runner-next__job_ui_check_blocked'];
 
 /** How a session in the app browser signs in: by the login's names, which the proxy replaces. */
@@ -110,6 +114,9 @@ export function uiCheckBrief(a: { ticketKey: string; jobId: string; apps: Array<
   ].join('\n');
 }
 
+/** Another maker's session has no claude.ai sign-in, which a remote-controlled one needs. */
+const remote = (r: TerminalRequest, name: string): string[] => isMaker(r.provider) ? [] : ['--remote-control', name];
+
 /** A fresh Claude session in the operator's Chrome or the app browser, allowed only the job's read tools, the check tool and the browser. */
 export function claudeUiCheck(r: TerminalRequest): TerminalSpec {
   if (!r.uiCheck) throw new Error('a UI check session needs its MCP config and brief');
@@ -118,10 +125,10 @@ export function claudeUiCheck(r: TerminalRequest): TerminalSpec {
     file: claudeCommand(r.env, process.platform),
     args: [
       '--setting-sources', '', '--strict-mcp-config', '--mcp-config', r.uiCheck.mcpConfigPath,
-      ...(browser === 'chrome' ? ['--chrome'] : []), '--remote-control', `${r.job.ticketKey} UI check`,
+      ...(browser === 'chrome' ? ['--chrome'] : []), ...remote(r, `${r.job.ticketKey} UI check`),
       ...browserPermissions(r.uiCheck, UI_CHECK_TOOLS),
       '--model', r.model,
-      '--append-system-prompt', 'You are checking a running app against acceptance criteria for Runner Next. You never change code. You report through job_submit_ui_check, or through job_ui_check_blocked when you cannot check.',
+      '--append-system-prompt', CHECK_ROLE,
       r.uiCheck.brief,
     ],
     env: win()?.withoutSecrets(r.env) ?? r.env,
@@ -138,14 +145,50 @@ export function claudeBrowserQuestion(r: TerminalRequest): TerminalSpec {
     file: claudeCommand(r.env, process.platform),
     args: [
       '--setting-sources', '', '--strict-mcp-config', '--mcp-config', r.uiCheck.mcpConfigPath,
-      ...(browser === 'chrome' ? ['--chrome', '--remote-control', `${r.job.ticketKey} Chrome question`] : ['--remote-control', `${r.job.ticketKey} browser question`]),
+      ...(browser === 'chrome' ? ['--chrome', ...remote(r, `${r.job.ticketKey} Chrome question`)] : remote(r, `${r.job.ticketKey} browser question`)),
       ...browserPermissions(r.uiCheck, BROWSER_QUESTION_TOOLS),
       '--model', r.model,
-      '--append-system-prompt', 'You open a page in the browser for Runner Next and do what one question asks of it: look, or act as a person using the page would. You answer through job_answer_browser_question, or job_browser_question_blocked when you cannot.',
+      '--append-system-prompt', QUESTION_ROLE,
       r.uiCheck.brief,
     ],
     env: win()?.withoutSecrets(r.env) ?? r.env,
   };
+}
+
+const CHECK_TOKEN = 'RUNNER_NEXT_CHECK_TOKEN';
+/** What Codex has besides the browser that this work does not need. Its picture viewer stays: it is how it sees a saved screenshot. */
+const CODEX_OFF = ['shell_tool', 'unified_exec', 'apps', 'plugins', 'image_generation'];
+
+/**
+ * The same work by Codex in the app browser (plan 73): `codex exec`, which asks nothing and ends when it is done. The
+ * job's key goes in the environment, not in the arguments, where every program on the computer could read it.
+ */
+export function codexBrowser(r: TerminalRequest): TerminalSpec {
+  if (!r.uiCheck) throw new Error('a browser session needs its MCP config and brief');
+  const { model, effort } = parseCodexModel(r.model);
+  const { mcpServers } = JSON.parse(readFileSync(r.uiCheck.mcpConfigPath, 'utf8')) as { mcpServers: { 'runner-next': { url: string; headers: { Authorization: string } }; browser: { command: string; args: string[] } } };
+  const [role, tools] = r.purpose === 'ui_check' ? [CHECK_ROLE, UI_CHECK_TOOLS] as const : [QUESTION_ROLE, BROWSER_QUESTION_TOOLS] as const;
+  return {
+    file: 'codex',
+    args: [
+      'exec', '--skip-git-repo-check', '--ephemeral', '--no-subagents', '--web-search', 'disabled', ...CODEX_OFF.flatMap(f => ['--disable', f]),
+      ...codexPermissionArgs({ access: 'read', writablePaths: [], deniedReadPaths: r.deniedReadPaths, allowedDomains: [] }), '-c', 'approval_policy="never"',
+      ...codexMcpArgs([
+        { name: 'runner-next', url: mcpServers['runner-next'].url, enabledTools: tools.map(t => t.replace('mcp__runner-next__', '')) },
+        { name: 'browser', ...mcpServers.browser },
+      ]),
+      '-c', `mcp_servers.runner-next.bearer_token_env_var="${CHECK_TOKEN}"`,
+      '-c', `developer_instructions=${JSON.stringify(`${role} To see a screenshot you saved, open it with view_image.`)}`,
+      ...(effort ? ['--effort', effort] : []), ...(model ? ['--model', model] : []),
+      '--cd', r.cwd ?? r.worktree, r.uiCheck.brief,
+    ],
+    env: { ...r.env, [CHECK_TOKEN]: mcpServers['runner-next'].headers.Authorization.replace(/^Bearer /, '') },
+  };
+}
+
+/** The session for a browser check or a browser question, by the agent that does it. */
+export function browserTerminal(r: TerminalRequest): TerminalSpec {
+  return r.provider === 'codex' ? codexBrowser(r) : claudeTerminal(r);
 }
 
 const HOOK_SCRIPT = fileURLToPath(new URL('./policy-hook.js', import.meta.url));
@@ -199,6 +242,12 @@ export function claudeTerminal(r: TerminalRequest): TerminalSpec {
   };
 }
 
+/** `stalled`: silent for `idleMs`; `not_started`: nothing at all printed within `startMs`. */
+export type TerminalEnd = 'detached' | 'exited' | 'stalled' | 'not_started';
+
+/** How long a Claude session the runner opens by itself may take to print its first line. */
+export const START_LIMIT_MS = 2 * 60_000;
+
 export interface TerminalDeps {
   cfg: RunnerConfig;
   client: ControlPlaneClient;
@@ -224,7 +273,7 @@ export function redraw(term: { cols: number; rows: number; resize(cols: number, 
  * relaying it through the control plane, which accepts keys only from the attached operator.
  * With `idleMs`, a terminal that writes nothing for that long is ended as `stalled`.
  */
-export async function runTerminal(d: TerminalDeps, r: TerminalRequest & { generation: number; idleMs?: number }): Promise<'detached' | 'exited' | 'stalled'> {
+export async function runTerminal(d: TerminalDeps, r: TerminalRequest & { generation: number; idleMs?: number; startMs?: number }): Promise<TerminalEnd> {
   const spec = d.spec(r);
   const spawnTerminal = win()?.spawnTerminal ?? pty.spawn;
   const term = spawnTerminal(spec.file, spec.args, { name: 'xterm-256color', cols: 120, rows: 32, cwd: r.cwd ?? r.worktree, env: spec.env });
@@ -232,7 +281,7 @@ export async function runTerminal(d: TerminalDeps, r: TerminalRequest & { genera
   const exit = new Promise<void>(resolve => term.onExit(e => { exited = e.exitCode; resolve(); }));
   const pending: string[] = [];
   let ws: WebSocket | null = null;
-  const url = `${d.cfg.controlPlaneUrl.replace(/^http/, 'ws')}/runner/jobs/${r.job.id}/terminal?generation=${r.generation}`;
+  const url = `${d.cfg.controlPlaneUrl.replace(/^http/, 'ws')}/runner/jobs/${r.job.id}/terminal?generation=${r.generation}&agent=${r.provider}`;
   const connect = () => {
     const sock = new WebSocket(url, { headers: { authorization: `Bearer ${d.cfg.token}` } });
     sock.on('open', () => { for (const chunk of pending.splice(0)) sock.send(JSON.stringify({ t: 'o', d: chunk })); });
@@ -254,11 +303,12 @@ export async function runTerminal(d: TerminalDeps, r: TerminalRequest & { genera
     else pending.push(chunk);
   };
   let lastOutput = Date.now();
-  term.onData(chunk => { lastOutput = Date.now(); out(chunk); });
+  let printed = false;
+  term.onData(chunk => { lastOutput = Date.now(); printed = true; out(chunk); });
   connect();
   d.log(`job ${r.job.id}: terminal attached by ${r.job.terminal?.by ?? '?'} (${spec.file})`);
 
-  let result: 'detached' | 'exited' | 'stalled' = 'detached';
+  let result: TerminalEnd = 'detached';
   for (;;) {
     await Promise.race([exit, sleep(Math.max(20, d.cfg.pollSeconds * 1000))]);
     if (exited !== null) {
@@ -266,6 +316,10 @@ export async function runTerminal(d: TerminalDeps, r: TerminalRequest & { genera
       break;
     }
     if (d.signal?.aborted) break;
+    if (r.startMs && !printed && Date.now() - lastOutput >= r.startMs) {
+      result = 'not_started';
+      break;
+    }
     if (r.idleMs && Date.now() - lastOutput >= r.idleMs) {
       result = 'stalled';
       break;

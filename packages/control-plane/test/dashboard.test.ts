@@ -46,7 +46,7 @@ describe('the dashboard (plan 67, board 44)', () => {
     const res = await get('?days=30&tz=-240');
     expect(res.statusCode).toBe(200);
     const d = res.json();
-    expect(d.tokens).toEqual({ input: 300, output: 6500, cached: 15000, usd: 6.5 });
+    expect(d.tokens).toEqual({ input: 300, output: 6500, cached: 15000, usd: 6.5, unpriced: 0 });
     expect(d.models).toEqual(['Opus', 'Sonnet']);
     expect(d.daily).toHaveLength(30);
     expect(d.daily.at(-1)).toEqual({ day: '2026-12-21', output: { Opus: 3500 }, usd: 3.5, finished: 0 });
@@ -73,5 +73,17 @@ describe('the dashboard (plan 67, board 44)', () => {
     await seeded();
     const res = await get('?days=12');
     expect(res.statusCode).toBe(400);
+  });
+
+  it('names each OpenAI model and each maker\'s, and says how much of the work has no price (plan 73)', async () => {
+    const { a } = await seeded();
+    const add = (provider: string, model: string, out: number) => s.db.prepare("INSERT INTO costs (job_id, phase_run_id, provider, model, usd, input_tokens, output_tokens, cached_tokens, source, created_at) VALUES (?, 'r1', ?, ?, 0, 10, ?, 0, 'estimated', '2026-12-21T09:00:00.000Z')").run(a, provider, model, out);
+    add('codex', 'gpt-6.3-astra:high', 9000);
+    add('codex', 'gpt-6.2-sol', 800);
+    add('kimi', 'kimi-k3[1m]', 700);
+    const d = (await get('?days=30')).json();
+    expect(d.models).toEqual(['GPT-6.3 Astra', 'Opus', 'Sonnet', 'GPT-6.2 Sol', 'kimi-k3']);
+    expect([...d.everyModel].sort()).toEqual([...d.models].sort());
+    expect(d.tokens).toMatchObject({ output: 17000, usd: 6.5, unpriced: 10500 });
   });
 });

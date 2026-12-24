@@ -23,10 +23,15 @@ describe('parseRoute', () => {
 
   it('the other pages parse as before', () => {
     expect(parseRoute('#/jobs/a%20b')).toEqual({ page: 'job', id: 'a b' });
-    expect(parseRoute('#/repos')).toEqual({ page: 'repos' });
-    expect(parseRoute('#/settings')).toEqual({ page: 'settings' });
     expect(parseRoute('#/nowhere')).toEqual({ page: 'board', q: '' });
-    expect(parseRoute('#/mcp-servers')).toEqual({ page: 'mcp' });
+  });
+
+  it('Settings has sections with their own links, and the pages they replaced open them (plan 74)', () => {
+    expect(parseRoute('#/settings')).toEqual({ page: 'settings', section: null });
+    expect(parseRoute('#/settings/code-host')).toEqual({ page: 'settings', section: 'code-host' });
+    expect(parseRoute('#/settings/nowhere')).toEqual({ page: 'settings', section: null });
+    expect(['repos', 'skills', 'lessons', 'mcp-servers', 'runners'].map(p => parseRoute(`#/${p}`))).toEqual(
+      ['projects', 'skills', 'lessons', 'connectors', 'computer'].map(section => ({ page: 'settings', section })));
   });
 
   it('a job key and a changed file of a job have their own links (plan 51)', () => {

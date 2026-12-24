@@ -142,7 +142,7 @@ describe('end to end with a scripted fake runner', () => {
 
   it('a second runner takes over after lease expiry and the first runner is rejected', async () => {
     env = await boot();
-    const id = (await env.op('POST', '/jobs', { ticketKey: 'ABC-2', repoId: 'repo-1', templateId: 'standard' })).body.job.id;
+    const id = (await env.op('POST', '/jobs', { ticketKey: 'ABC-2', repoId: 'repo-1', templateId: 'standard', ticketText: 'Fix it' })).body.job.id;
     const ra = new FakeRunner(env.a);
     await ra.claim();
     await ra.report(null, [{ type: 'preflight.passed', baseCommit: 'base', branch: 'b' }]);

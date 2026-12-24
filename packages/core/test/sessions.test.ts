@@ -170,21 +170,39 @@ describe('skills you untick and continuing a Claude session (board 39)', () => {
   });
 
   it('continues a Claude session in its folder, on its runner, with its title, before the first message only', () => {
-    const go: [SessionCommand, typeof user] = [{ type: 'continue', claudeSessionId: 'c-9', path: '/work/app', runnerId: 'r1', title: 'Fix the export' }, user];
+    const go: [SessionCommand, typeof user] = [{ type: 'continue', provider: 'claude', agentSessionId: 'c-9', path: '/work/app', runnerId: 'r1', title: 'Fix the export' }, user];
     const s = reduceSession(run(create, go));
-    expect(s).toMatchObject({ place: { kind: 'folder', path: '/work/app' }, runnerId: 'r1', title: 'Fix the export', continues: { claudeSessionId: 'c-9' } });
+    expect(s).toMatchObject({ place: { kind: 'folder', path: '/work/app' }, runnerId: 'r1', title: 'Fix the export', continues: { agentSessionId: 'c-9' } });
     expect(reduceSession(run(create, go, [{ type: 'send', text: 'go on' }, user])).title).toBe('Fix the export');
     refused(() => decideSession(reduceSession(run(create, [{ type: 'send', text: 'hi' }, user])), go[0], { now: at, actor: user }), 'session_place_locked');
     refused(() => decideSession(reduceSession(run(create)), { ...go[0], path: 'work/app' } as SessionCommand, { now: at, actor: user }), 'session_folder_relative');
   });
 
   it('takes the earlier conversation from the session\'s own runner only, once', () => {
-    const go: [SessionCommand, typeof user] = [{ type: 'continue', claudeSessionId: 'c-9', path: '/work/app', runnerId: 'r1', title: 'Fix' }, user];
+    const go: [SessionCommand, typeof user] = [{ type: 'continue', provider: 'claude', agentSessionId: 'c-9', path: '/work/app', runnerId: 'r1', title: 'Fix' }, user];
     const history: SessionCommand = { type: 'importHistory', messages: [{ role: 'you', text: 'Why?', at: null }, { role: 'claude', text: 'Because.', at: null }], total: 2 };
     const events = run(create, go, [history, runner]);
     expect(events.at(-1)).toMatchObject({ type: 'history.imported', total: 2 });
     refused(() => decideSession(reduceSession(events), history, { now: at, actor: runner }), 'session_history_taken');
     refused(() => decideSession(reduceSession(run(create, go)), history, { now: at, actor: { kind: 'runner', id: 'r2' } }), 'session_busy');
     refused(() => decideSession(reduceSession(run(create)), history, { now: at, actor: runner }), 'session_not_continued');
+  });
+});
+
+describe('the agent of a session (plan 73)', () => {
+  it('is Claude unless said, changes before the first message, and starts on its own default model', () => {
+    expect(reduceSession(run(create)).provider).toBe('claude');
+    expect(reduceSession(run([{ type: 'create', sessionId: 's1', provider: 'codex', model: 'gpt-6.3-astra' }, user]))).toMatchObject({ provider: 'codex', model: 'gpt-6.3-astra' });
+    expect(reduceSession(run(create, [{ type: 'configure', provider: 'codex' }, user]))).toMatchObject({ provider: 'codex', model: '' });
+    expect(reduceSession(run(create, [{ type: 'configure', provider: 'codex', model: 'gpt-6-sol' }, user]))).toMatchObject({ provider: 'codex', model: 'gpt-6-sol' });
+  });
+
+  it('is fixed after the first message; its model still changes', () => {
+    const s = reduceSession(run(create, [{ type: 'send', text: 'hi' }, user]));
+    refused(() => decideSession(s, { type: 'configure', provider: 'codex' }, { now: at, actor: user }), 'session_agent_locked');
+    expect(reduceSession(run(create, [{ type: 'send', text: 'hi' }, user], [{ type: 'configure', provider: 'claude', model: 'sonnet' }, user])).model).toBe('sonnet');
+    const continued = reduceSession(run(create, [{ type: 'continue', provider: 'codex', agentSessionId: 'x', path: '/work/app', runnerId: 'r1', title: 'T' }, user]));
+    expect(continued.provider).toBe('codex');
+    refused(() => decideSession(continued, { type: 'configure', provider: 'claude' }, { now: at, actor: user }), 'session_agent_locked');
   });
 });

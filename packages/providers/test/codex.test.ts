@@ -114,6 +114,7 @@ describe('codexMcpArgs', () => {
   it('gives app-server each extra MCP server as config overrides', () => {
     expect(codexMcpArgs([{ name: 'browser', command: '/usr/bin/node', args: ['/r/browser-mcp.js', '--headless'] }])).toEqual([
       '-c', 'mcp_servers.browser.command="/usr/bin/node"', '-c', 'mcp_servers.browser.args=["/r/browser-mcp.js", "--headless"]',
+      '-c', 'mcp_servers.browser.default_tools_approval_mode="approve"',
     ]);
   });
 
@@ -122,14 +123,14 @@ describe('codexMcpArgs', () => {
       { name: 'jira', command: 'npx', args: [], env: { JIRA_TOKEN: 't"1' } },
       { name: 'docs', url: 'https://docs.example.com/mcp', headers: { Authorization: 'Bearer x' } },
     ])).toEqual([
-      '-c', 'mcp_servers.jira.command="npx"', '-c', 'mcp_servers.jira.args=[]', '-c', 'mcp_servers.jira.env={"JIRA_TOKEN" = "t\\"1"}',
-      '-c', 'mcp_servers.docs.url="https://docs.example.com/mcp"', '-c', 'mcp_servers.docs.http_headers={"Authorization" = "Bearer x"}',
+      '-c', 'mcp_servers.jira.command="npx"', '-c', 'mcp_servers.jira.args=[]', '-c', 'mcp_servers.jira.env={"JIRA_TOKEN" = "t\\"1"}', '-c', 'mcp_servers.jira.default_tools_approval_mode="approve"',
+      '-c', 'mcp_servers.docs.url="https://docs.example.com/mcp"', '-c', 'mcp_servers.docs.http_headers={"Authorization" = "Bearer x"}', '-c', 'mcp_servers.docs.default_tools_approval_mode="approve"',
     ]);
   });
 
   it('limits a server to the tools it may use with enabled_tools (plan 58)', () => {
     expect(codexMcpArgs([{ name: 'jira', url: 'https://mcp.example.com/mcp', enabledTools: ['getIssue', 'search'] }])).toEqual([
-      '-c', 'mcp_servers.jira.url="https://mcp.example.com/mcp"', '-c', 'mcp_servers.jira.enabled_tools=["getIssue", "search"]',
+      '-c', 'mcp_servers.jira.url="https://mcp.example.com/mcp"', '-c', 'mcp_servers.jira.default_tools_approval_mode="approve"', '-c', 'mcp_servers.jira.enabled_tools=["getIssue", "search"]',
     ]);
     expect(codexMcpArgs([{ name: 'x', command: 'npx', args: [], enabledTools: [] }]).slice(-2)).toEqual(['-c', 'mcp_servers.x.enabled_tools=[]']);
   });
@@ -138,6 +139,7 @@ describe('codexMcpArgs', () => {
 describe('parseCodexModel', () => {
   it('splits an effort suffix and leaves an empty model to Codex', () => {
     expect(parseCodexModel('gpt-6.1-sol:high')).toEqual({ model: 'gpt-6.1-sol', effort: 'high' });
+    expect(parseCodexModel('gpt-6.3-astra:ultra')).toEqual({ model: 'gpt-6.3-astra', effort: 'ultra' });
     expect(parseCodexModel('gpt-6.1-sol')).toEqual({ model: 'gpt-6.1-sol', effort: null });
     expect(parseCodexModel('')).toEqual({ model: null, effort: null });
   });

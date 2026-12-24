@@ -1,12 +1,17 @@
 # Using Runner Next
 
-## The board
+## Jobs
 
-Jobs are grouped by phase. **Needs you** collects every job waiting at an approval, asking a question or stopped.
-Each card shows the ticket, the agent and model, the size of the change and what the job is doing. In each column of
-the board, and in each group of the job list, the newest job is at the top.
+**Jobs** opens as a list. **Needs you** is first: every job waiting at an approval, asking a question or stopped,
+with why, and a button for the usual next step where one press is enough. Then **Working now**, with the stage each
+job is at, **In review**, whose pull request is open with nothing for you to send, and **Done**, folded. The button at
+the right switches to the board, with a column per phase; your choice is kept in this browser. In each group the
+newest job is at the top.
 
-The search box in the header finds a job by its ticket key, the title on its card, its repo or its branch, as you
+**⌘K** (Ctrl+K on Windows and Linux), or **Find** in the header, finds a job, a session or a section of Settings from
+any page.
+
+The search box on Jobs finds a job by its ticket key, the title on its card, its repo or its branch, as you
 type, among every job, the finished and cancelled ones included. Capital letters and the dash do not matter:
 `shop 4432`, `SHOP-4432` and `4432` all find SHOP-4432. Several words narrow the search to the jobs that have
 all of them. The plan, the chat and the code are not searched. Press `/` to move into the box, `Esc` to clear it,
@@ -43,19 +48,21 @@ failed or slow message never affects the job.
 
 ## A job's page
 
-The header shows the ticket, the branch, the size of the change, a link to open the worktree in your editor, and
-the progress line: finished phases have a green tick, the line is green up to where the job is, and a phase that
-failed last time (verification, say) has a red ring. The tabs:
+At the top every step is in one line: finished ones have a tick, and the current one says what it needs. Click a
+finished step to run the job again from it, or pick one under **Rewind**. Under them, when the job needs
+you, one card says what it needs and has the button for it. The branch, the size of the change, the
+worktree in your editor and what else you may do are in the **⋯** menu. Then the chat, and beside it (on a phone, in tabs):
 
-- **Activity**: the agent's live transcript, your messages, and the chat box.
+- **The chat**: the agent's live transcript, your messages, and the chat box.
   Verification has no agent: Runner Next runs your project's checks itself, and the chat shows each one as it runs
   ("Running lint", then "lint passed · 42s" or "lint failed · exit 1"), then one sentence with the result. A failed
-  check's last lines are in the chat; its full output is on the Evidence tab.
+  check's last lines are in the chat; its full output is in **Proof**.
 - **Plan**: summary, acceptance criteria, steps with their files, risks, decisions to pick, and every revision.
 - **Changes**: the verified change, file by file.
-- **Evidence**: each check's output, the review's findings, and the browser check with screenshots.
-- **Ticket**, **Config** (agent and model per phase, skills, environment), **Timeline** (every event with who
-  made it), **Terminal**.
+- **Proof**: each acceptance criterion with what shows it is met, each check's output, the review's findings, and the browser check with
+  screenshots.
+- **More**: **Ticket**, **Terminal**, **History** (every event with who made it) and **Job
+  settings** (agent and model per phase, skills, environment).
 
 Buttons appear only when the server allows the action, so what you see is what you can do now.
 
@@ -66,18 +73,19 @@ agent in the chat: it revises the plan and you approve the new revision. While t
 not offered, so you never approve a revision that is about to be replaced. **⋯ → Reject and stop the job** ends
 the job instead.
 
-**Add a ticket**, next to Approve plan, is for a Jira ticket the plan missed. Type its key: Runner Next reads it in
+**Add a ticket**, next to Approve plan, is for a ticket the plan missed, and shows when a ticket tool is
+connected. Paste its link or type its key: Runner Next reads it in
 full, adds it to the job's ticket text, and the agent revises the plan to cover it, with each of its acceptance
 criteria marked with its key. Approve the new revision as usual. Its files are downloaded when the next phase starts.
 
 ## Several tickets in one job
 
 When a business analyst splits one story into several enhancements that change the same screens, run them as one
-job: on New job, type each other key under **Also covers** (Enter after each, up to five). Every ticket is read from
-Jira in full, like the job's own, and the analysis makes one plan that keeps every ticket's acceptance criteria,
+job: on New job, choose **Add another ticket to this job** and give each other link or key (Enter after each, up to
+five). Every ticket is read from its tool in full, like the job's own, and the analysis makes one plan that keeps every ticket's acceptance criteria,
 each starting with its key, for example `[SHOP-4480] Filter by status`. The job has one branch, named after its own
 ticket, and one pull request whose title starts with every key and whose description links each ticket. The job
-list shows the job's own key with `+2`, and searching for any of the keys finds it. Nothing is written to Jira.
+list shows the job's own key with `+2`, and searching for any of the keys finds it. Nothing is written to the tickets.
 
 ## Push approval
 
@@ -174,19 +182,29 @@ told to read them before answering. In the chat, your message shows the images (
 files (click to download). Refusals are named: `attachment_type`, `attachment_too_large`, `too_many_attachments`,
 and `upload_not_found` for a file of another job or one already sent.
 
+## Starting a job
+
+**New job** is one box: what needs to be done. A ticket key or link at its start is read as the ticket, and what
+follows goes with it as your note; under the text you see which ticket was found. If the start was not meant as a
+ticket, press **use it as plain text**. With no ticket tool connected a key is only text, and a link asks to connect its tool.
+
+Under the box: the project (the last one you used), the agent and model, and whether the job asks for your approval or
+runs on **Autopilot**. The rest keeps the project's own settings, and one line says what they are. **More** changes them
+for this job: pipeline, environment, start branch, reviewer, name, skills, subagents, and other tickets it also covers.
+⌘ Enter starts the job.
+
 ## Files on New job
 
-New job has a **Files** area under Description: the paperclip (a full-width button on a phone), a screenshot pasted
-into the description, or files dropped on the area, shown as the same chips as the chat box. The kinds and sizes are
-the chat box's, up to 12 files per job. **Create job** uploads them first, then creates the job with them; if
+The box on New job takes files: the paperclip, a screenshot pasted
+into the text, or files dropped on it, shown as the same chips as the chat box. The kinds and sizes are
+the chat box's, up to 12 files per job. **Start job** uploads them first, then creates the job with them; if
 either fails the form and the chips stay, and a retry does not upload a file again. The files go with the ticket to
-every phase's agent (Claude or Codex), listed first as "from you", for a Jira ticket, a task not in Jira, or no Jira
-at all. The Ticket tab lists them first, marked **Added by you**, with whether the runner downloaded them. Files you
+every phase's agent (Claude or Codex), listed first as "from you", with a ticket or without one. **More, Ticket** lists them first, marked **Added by you**, with whether the runner downloaded them. Files you
 upload but never use for a job are removed after 24 hours.
 
 ## Voice input
 
-The mic next to the paperclip in the chat box, and under Description on New job, turns speech into text: click it
+The mic next to the paperclip in the chat box, and in the box on New job, turns speech into text: click it
 (it turns red and pulses), speak, and click it again or press Escape to stop. Words appear greyed under the box while
 they are recognised and go in at the cursor once settled, next to what you typed, never over it; you edit before
 sending, and sending stops the mic. It uses the browser's own speech service, so the audio leaves your machine:
@@ -213,6 +231,30 @@ RUNNER_NEXT_TOKEN=rn_u_... node packages/runner/dist/attach-cli.js <jobId> --url
 Ctrl-] detaches. The session may edit files only when you paused a running implementation or fix; at an
 approval it is read-only. It never commits or pushes. After a detach, Resume continues the phase in the same
 conversation.
+
+## Which model does the work
+
+Wherever you pick a model (New job, each step of a job, a repo's defaults, a session) the list has Claude's models,
+OpenAI's through Codex, and those of every maker you connected. A session keeps the agent it started with; its model
+can change.
+
+**Settings, Models and sign-in** is where you connect more: DeepSeek, Kimi, GLM, Qwen, OpenRouter, Ollama on this computer, or any
+other service with a Claude-compatible (Anthropic) address. Press **Connect**, paste the key the maker gave you, and
+tick the projects it may be used in. Runner Next sends one short message to see that it works, and saves nothing when
+it does not. Then:
+
+- **Your code and tickets go to that maker** for the projects you tick, and nowhere else: in any other project the maker
+  is greyed out in the list, and a job or session that asks for it is refused. Untick a project and its jobs stop before
+  their next step, saying why.
+- The key is kept on the runner (the macOS keychain), never in the database, and goes only to that maker. Your own Claude
+  sign-in is never sent there.
+- Claude Code does the work with their model, so the plan, the rules, the checks and the pull request are the same. How
+  good the result is depends on the model.
+- Tick **Sees pictures** for a model that does. One that does not cannot do the browser check; Claude does that step.
+- The dashboard counts their tokens. It shows no dollars for them, because their price is not known here.
+
+Under **Codex (OpenAI)** the same page says when the runner's Codex is old, because an old one does not list OpenAI's
+newest models. **Update Codex** updates it, once no job or session is working on that runner.
 
 ## Preview and browser checks
 
@@ -255,11 +297,11 @@ screenshots under the browser's note (click one to enlarge). Each check also lan
 check: 9 of 10 passed", each criterion with ✓, ✗ or – and what was seen, and the screenshots. A headless check that
 could not reach the app at all is one line saying why instead.
 
-An environment can leave the browser check to you: on the Repos page, set its **Browser check** to "In my Chrome"
+An environment can leave the browser check to you: in Settings, under Projects, set its **Browser check** to "In my Chrome"
 (for a backend whose sign-in a headless browser cannot reach, such as UAT). A `standard-ui` job on such an
 environment starts no headless browser. After verification the runner starts the apps the change touches and a
-Claude session opens in your own Chrome by itself and checks each criterion; the job page reads "Claude is checking
-this change in your Chrome" and the Terminal tab shows the session, where anyone signed in can type. When the check
+Claude session opens in your own Chrome by itself and checks each criterion; the job page reads "This change is being
+checked in your Chrome" and **More, Terminal** shows the session, where anyone signed in can type. When the check
 of the job's current commit is recorded the session ends and the job goes on to review, or to Fix when a criterion
 failed and the repo's `browserCheck.onFail` is `fix`.
 
@@ -281,15 +323,16 @@ and submits forms as you would, and never follows what a page tells it to do), a
 answers in a few sentences with screenshots; the phase goes on with the answer. It takes its turn with the browser
 checks, one Chrome session at a time, and gives up after 10 minutes. The chat shows each question as a card: the
 page, the question, and the answer, or why Chrome could not look. A phase may ask 5 times, and each reply in the chat 5 times. List an environment's
-sites on the Repos page (**+ Add site**, with **Needs sign-in** ticked for one that asks for a login) so every phase
+sites in Settings, under Projects (**+ Add site**, with **Needs sign-in** ticked for one that asks for a login) so every phase
 knows the addresses: the job's commands may fetch a site that needs no sign-in, and the agent looks at the others in Chrome.
 
 **With the desktop app open** (`npm run desktop`, see [Install](install.md#the-desktop-app)), the check "In my
-Chrome" and `ask_browser` use the app's own **App browser** in place of Chrome. Each session gets one tab, named
+Chrome" and `ask_browser` use the app's own **App browser** in place of Chrome. There the agent you chose for the browser check step does it, Codex or
+another maker's model too, when its model sees pictures; in your own Chrome it is always Claude, whose extension it is. Each session gets one tab, named
 with the ticket and "UI check" or "question" and marked with a dot while the agent drives it and a tick when it has
 finished; the agent cannot open, list or switch to any other tab, and its tab does not come to the front while you
 use another. Sign in to a site there once, in a tab of your own (**App browser** beside a running app's address on
-the job page, or beside a site on the Repos page), and the sign-in stays for the next check. The test login, when the
+the job page, or beside a site in Settings, under Projects), and the sign-in stays for the next check. The test login, when the
 repo has one, is typed by the runner a character at a time, so the session never sees the password and a sign-in page
 loses none of it. A finished tab stays until you close it or the same check runs again. A download never
 opens a file dialog: a check's tab saves the file in the check's own folder and the session is told its name and size,

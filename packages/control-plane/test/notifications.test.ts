@@ -327,7 +327,7 @@ describe('a chat message', () => {
     expect(s.sent.map(x => x.url).sort()).toEqual([hook('ALICE'), hook('CAROL')]);
 
     s.sent.length = 0;
-    const stopped = (await asBob('POST', '/jobs', { ticketKey: 'ABC-2', repoId: 'repo-1', templateId: 'standard' })).json().job.id as JobId;
+    const stopped = (await asBob('POST', '/jobs', { ticketKey: 'ABC-2', repoId: 'repo-1', templateId: 'standard', ticketText: 'Fix it' })).json().job.id as JobId;
     runnerOf(stopped).report(null, [{ type: 'preflight.failed', check: 'node', output: 'v20' }]);
     await s.notifications.settled();
     expect(s.sent.map(x => x.url).sort()).toEqual([hook('BOB'), hook('CAROL'), hook('DAVE')]);

@@ -78,7 +78,7 @@ function Icon({ d, className = 'size-3.5' }: { d: string; className?: string }) 
   return <svg viewBox="0 0 24 24" className={`${className} shrink-0`} fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d={d} /></svg>;
 }
 
-function elapsed(since: string, now: number): string {
+export function elapsed(since: string, now: number): string {
   const s = Math.max(0, Math.floor((now - Date.parse(since)) / 1000));
   return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`;
 }
@@ -100,7 +100,7 @@ function WorkLine({ work }: { work: { label: string; since: string; tool?: strin
   );
 }
 
-function Spinner() {
+export function Spinner() {
   return <span aria-label="running" className="inline-block size-3 shrink-0 animate-spin rounded-full border-[1.5px] border-ink-300 border-t-blue-500" />;
 }
 
@@ -263,7 +263,7 @@ function FixOfferChip({ change, kind, offer }: { change: string; kind: 'fix' | '
   );
 }
 
-function BlockView({ block, offer, questions, lookEvidence, loadUpload, loadArtifact, loadFile }: { block: Block; offer: FixOffer | null; questions: BrowserQuestion[]; lookEvidence: LookEvidence | undefined; loadUpload: LoadUpload; loadArtifact: LoadArtifact; loadFile: LoadFile }) {
+function BlockView({ block, offer, waitsFor, questions, lookEvidence, loadUpload, loadArtifact, loadFile }: { block: Block; offer: FixOffer | null; waitsFor: 'Retry' | 'Resume' | null; questions: BrowserQuestion[]; lookEvidence: LookEvidence | undefined; loadUpload: LoadUpload; loadArtifact: LoadArtifact; loadFile: LoadFile }) {
   switch (block.kind) {
     case 'browser_question': {
       const found = questions.filter(q => q.phaseRunId === block.phaseRunId && q.url === block.url && q.question === block.question)[block.nth] ?? null;
@@ -301,7 +301,7 @@ function BlockView({ block, offer, questions, lookEvidence, loadUpload, loadArti
           {m.jobId && m.attachments && <MessageFiles jobId={m.jobId} files={m.attachments} load={loadUpload} />}
           {m.body && <p className="whitespace-pre-wrap break-words text-sm leading-[22px] text-ink-900"><LinkedText text={m.body} /></p>}
           <p className={`mt-1 text-xs ${m.delivered ? 'text-ink-500' : 'text-amber-700'}`}>
-            {m.by} · {time(m.at)} · {m.delivered ? 'delivered to the agent' : 'waiting: the agent gets it at its next step, or when the job next runs'}
+            {m.by} · {time(m.at)} · {m.delivered ? 'delivered to the agent' : waitsFor ? `waiting: the agent gets it when you press ${waitsFor}` : 'waiting: the agent gets it at its next step, or when the job next runs'}
           </p>
         </div>
       );
@@ -345,7 +345,7 @@ function BlockView({ block, offer, questions, lookEvidence, loadUpload, loadArti
  * The live transcript, read like the Claude Code and Codex apps: the agent's prose, the operator's messages as cards, and
  * each run of tool calls folded into one quiet line. It scrolls on its own and follows new output unless the reader scrolled up.
  */
-export function ActivityStream({ items, messages = [], checks = NO_CHECKS, questions = NO_QUESTIONS, lookEvidence, phaseLabel, stoppedBy, work = null, fixOffer = null, className = 'max-h-[32rem]', loadUpload = uploadObjectUrl,
+export function ActivityStream({ items, messages = [], checks = NO_CHECKS, questions = NO_QUESTIONS, lookEvidence, phaseLabel, stoppedBy, work = null, messageWaitsFor = null, fixOffer = null, className = 'max-h-[32rem]', loadUpload = uploadObjectUrl,
   loadArtifact = loadArtifactContent, loadFile = fileObjectUrl }: {
   items: ActivityItem[]; messages?: OperatorMessage[]; phaseLabel?: (phaseRunId: string) => string;
   /** Browser checks, each shown as a card where it happened (see browserChecks). */
@@ -362,6 +362,8 @@ export function ActivityStream({ items, messages = [], checks = NO_CHECKS, quest
   stoppedBy?: (phaseRunId: string | null) => Stop | null;
   /** What the agent is doing now (see workState), with the tool in use while a phase runs. */
   work?: { label: string; since: string; tool?: string | null } | null;
+  /** The button an undelivered message waits for, when no agent can take it now (see messageWaitsFor). */
+  messageWaitsFor?: 'Retry' | 'Resume' | null;
   /** Send to fix for the agent's newest offer (plan 46); null while Send back to fix is not allowed. */
   fixOffer?: FixOffer | null;
   className?: string;
@@ -406,7 +408,7 @@ export function ActivityStream({ items, messages = [], checks = NO_CHECKS, quest
       <div className="mx-auto max-w-[800px]">
         {blocks.length === 0
           ? <p className="py-10 text-center text-sm text-ink-500">No agent activity yet.</p>
-          : <div className="space-y-3.5 py-3">{blocks.map(b => <BlockView key={b.key} block={b} offer={b.key === live ? fixOffer : null} questions={questions} lookEvidence={lookEvidence} loadUpload={loadUpload} loadArtifact={loadArtifact} loadFile={loadFile} />)}</div>}
+          : <div className="space-y-3.5 py-3">{blocks.map(b => <BlockView key={b.key} block={b} waitsFor={messageWaitsFor} offer={b.key === live ? fixOffer : null} questions={questions} lookEvidence={lookEvidence} loadUpload={loadUpload} loadArtifact={loadArtifact} loadFile={loadFile} />)}</div>}
         {work && <WorkLine work={work} />}
       </div>
     </div>

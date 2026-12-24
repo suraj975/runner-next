@@ -23,6 +23,7 @@ import { RunnerSecrets } from '../src/secrets.js';
 import { Notifications } from '../src/notifications.js';
 import type { SecretStore } from '@runner-next/providers/secret-store';
 import type { Tracker, TrackerSource } from '../src/jira/tracker.js';
+import { TicketTools } from '../src/tickets/tools.js';
 import { JiraConnection } from '../src/jira/connection.js';
 
 /** A secret store in memory, for a control plane under test; the real ones are the keychain and a file. */
@@ -58,10 +59,11 @@ export function testServer(opts: { now?: () => string; tracker?: Tracker; fetch?
   const config = parseConfig({ dataDir: '/tmp/rn-test', ...opts.config });
   const jira = new JiraConnection({ db, config: config.jira, secrets: secretStore, env: opts.env ?? {}, fetch: opts.fetch ?? recordingFetch, clock });
   const tracker: TrackerSource = opts.tracker ? { current: async () => opts.tracker! } : jira;
+  const tickets = new TicketTools({ jira: tracker, jiraUrl: () => jira.baseUrl(), secrets: secretStore, fetch: opts.fetch ?? recordingFetch });
   const secrets = new RunnerSecrets(db, clock);
-  const app = buildServer({ dispatcher, store, tokens, bus, config, newId: randomUUID, leases, db, tracker, jira, secrets, notifications });
+  const app = buildServer({ dispatcher, store, tokens, bus, config, newId: randomUUID, leases, db, tickets, jira, secrets, notifications });
   registerRunnerRoutes(app, {
-    dispatcher, store, leases, tokens, bus, clock, config, db, tracker, secrets,
+    dispatcher, store, leases, tokens, bus, clock, config, db, tickets, secrets, fetch: opts.fetch ?? recordingFetch,
     onHello: jiraFollowers({ jira, servers: new McpServerStore(db), secrets, store, clock }).greeted,
   });
   new RepoStore(db).create({ id: 'repo-1', name: 'repo-1', profile: { path: '/tmp/repo-1', verify: [{ name: 'test', command: 'true' }] } });
@@ -74,6 +76,6 @@ export function testServer(opts: { now?: () => string; tracker?: Tracker; fetch?
 export type TestServer = ReturnType<typeof testServer>;
 
 export async function createJob(s: TestServer, body: Record<string, unknown> = {}) {
-  const res = await s.app.inject({ method: 'POST', url: '/jobs', headers: s.user, payload: { ticketKey: 'ABC-1', repoId: 'repo-1', templateId: 'standard', ...body } });
+  const res = await s.app.inject({ method: 'POST', url: '/jobs', headers: s.user, payload: { ticketKey: 'ABC-1', repoId: 'repo-1', templateId: 'standard', ticketText: 'Fix the header', ...body } });
   return { res, id: res.json().job?.id as JobId };
 }

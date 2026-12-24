@@ -1,17 +1,15 @@
-import { agentFor, getPhase, templateFor, previousAgentPhase, TERMINAL, type JobState } from '@runner-next/core';
+import { agentFor, agentName, getPhase, templateFor, previousAgentPhase, TERMINAL, type JobState } from '@runner-next/core';
 import type { StoredEvent } from './api';
 import { TITLES } from './board';
 
 export interface WorkState { label: string; since: string }
 
-const NAMES: Record<string, string> = { claude: 'Claude', codex: 'Codex', pi: 'Pi' };
-
 /** The agent of the phase in progress, or at a gate the agent of the phase before it, which replies to messages there. */
-function agentName(job: JobState): string {
+function agentOf(job: JobState): string {
   const t = templateFor(job);
   const phaseId = job.phase && getPhase(t, job.phase).kind === 'agent' ? job.phase
     : (job.gate ? previousAgentPhase(t, job.gate) : null) ?? t.phases.find(p => p.kind === 'agent')!.id;
-  return NAMES[agentFor(job, getPhase(t, phaseId)).provider] ?? 'The agent';
+  return agentName(agentFor(job, getPhase(t, phaseId)).provider);
 }
 
 /**
@@ -20,7 +18,7 @@ function agentName(job: JobState): string {
  */
 export function workState(job: JobState, events: StoredEvent[]): WorkState | null {
   if (TERMINAL.has(job.status)) return null;
-  const agent = agentName(job);
+  const agent = agentOf(job);
   const last = (type: string) => [...events].reverse().find(e => e.event.type === type);
   if (job.status === 'running' && job.phase && getPhase(templateFor(job), job.phase).kind === 'agent') {
     const started = [...events].reverse().find(e => e.event.type === 'phase.started' && (e.event as { phaseId: string }).phaseId === job.phase);
@@ -35,8 +33,22 @@ export function workState(job: JobState, events: StoredEvent[]): WorkState | nul
   const turn = last('turn.started');
   const ended = last('turn.ended');
   if (turn && (!ended || ended.seq < turn.seq)) return { label: `${agent} is replying`, since: turn.event.at };
+  return messageWaitsFor(job, events) ? null : sending(events, agent);
+}
+
+function sending(events: StoredEvent[], agent: string): WorkState | null {
+  const waiting = undelivered(events);
+  return waiting ? { label: `Sending your message to ${agent}…`, since: waiting.event.at } : null;
+}
+
+function undelivered(events: StoredEvent[]): StoredEvent | undefined {
   const delivered = new Set(events.flatMap(e => e.event.type === 'message.delivered' ? [(e.event as { messageId: string }).messageId] : []));
-  const waiting = events.find(e => e.event.type === 'message.queued' && !delivered.has((e.event as { messageId: string }).messageId));
-  if (waiting) return { label: `Sending your message to ${agent}…`, since: waiting.event.at };
-  return null;
+  return events.find(e => e.event.type === 'message.queued' && !delivered.has((e.event as { messageId: string }).messageId));
+}
+
+/** The button a message not yet delivered waits for, when no agent can take it before: Resume, or Retry before the first session. */
+export function messageWaitsFor(job: Pick<JobState, 'status'>, events: StoredEvent[]): 'Retry' | 'Resume' | null {
+  if (!undelivered(events)) return null;
+  if (job.status === 'paused') return 'Resume';
+  return job.status === 'needs_input' && !events.some(e => e.event.type === 'phase.session_bound') ? 'Retry' : null;
 }

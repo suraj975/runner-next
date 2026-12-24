@@ -73,7 +73,7 @@ export function JobSidebar({ jobs, cards, currentId, folded = false, onUnfold }:
       </div>
       {matches.length === 0 && query.trim()
         ? <p className="px-2 py-2 text-[13px] break-words text-ink-500">No job matches “{query.trim()}”</p>
-        : <JobList jobs={matches} cards={cards} currentId={currentId} query={query} dense />}
+        : <JobList jobs={matches} cards={cards} currentId={currentId} query={query} />}
     </aside>
   );
 }

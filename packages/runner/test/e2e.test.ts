@@ -141,6 +141,33 @@ async function events(env: Env, id: string): Promise<Json[]> {
 }
 
 describe('runner end to end with the fake provider', { timeout: 120000 }, () => {
+  it('runs a job on a connected maker, and stops it with the reason once its project is unticked', async () => {
+    env = await boot();
+    const service = createServer((_, res) => { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ type: 'message' })); });
+    await new Promise<void>(r => service.listen(0, '127.0.0.1', r));
+    stops.push(async () => { service.close(); });
+    const connect = (repoIds: string[]) => env!.op('PUT', '/makers/custom', { baseUrl: `http://127.0.0.1:${(service.address() as { port: number }).port}`, label: 'My server', models: [{ id: 'm1', label: 'M1', images: false }], repoIds });
+    expect((await connect(['repo-1'])).status).toBe(200);
+    const mine = new FakeAdapter(script(), { name: 'custom' });
+    const r = env.runner(new FakeAdapter(script()));
+    let told = 0;
+    r.deps.makerAdapter = () => { told++; return mine; };
+    const id = await createJob(env, { config: { provider: 'custom', model: 'm1' } });
+    const j = await waitFor(env, id, at('waiting', 'plan'), 'the plan by the maker\'s model');
+    expect(mine.sessions).toHaveLength(1);
+    await connect([]);
+    await expect.poll(() => told, { timeout: 15000 }).toBe(2);
+    await env.op('POST', `/jobs/${id}/commands`, { type: 'message', body: 'why b.txt?' });
+    const said = async () => JSON.stringify((await env!.op('GET', `/jobs/${id}/activity`)).body);
+    await expect.poll(said, { timeout: 15000 }).toContain('My server may not be used in this project');
+    // A plan cannot be approved while an answer is still being recorded.
+    await waitFor(env, id, x => x.job.replying === false, 'the answer to end');
+    expect((await env.op('POST', `/jobs/${id}/commands`, { type: 'decideGate', gate: 'plan', decision: 'approve', subject: j.gateSubject })).status).toBe(200);
+    await waitFor(env, id, at('needs_input'), 'the job to stop');
+    expect((await events(env, id)).filter(e => e.type === 'preflight.failed').at(-1)).toMatchObject({ check: 'provider:custom', output: expect.stringContaining('My server may not be used in this project') });
+    expect(mine.sessions).toHaveLength(1);
+  });
+
   it('a server added and turned on in the MCP servers page reaches the analysis session with its variable; a missing one fails the phase', async () => {
     env = await boot();
     const server = { transport: 'stdio', command: 'jira-mcp', args: [], env: ['JIRA_MCP_TOKEN'], phases: ['analysis'], providers: ['claude'], enabled: true };
@@ -1358,6 +1385,35 @@ describe('runner end to end with the fake provider', { timeout: 120000 }, () => 
     expect(args).toEqual(expect.arrayContaining(['--browserUrl', 'http://127.0.0.1:9333', '--attach', 'm-42', '--origins', `http://localhost:${port}`]));
     expect(calls).toEqual(['POST /tabs Bearer t0k', 'POST /tabs/tab-1/done Bearer t0k']);
     expect(existsSync(join(request.uiCheck.mcpConfigPath, '..', 'secrets.env'))).toBe(false);
+  });
+
+  it('the agent chosen for the browser check step does it in the app browser (plan 73)', async () => {
+    env = await boot();
+    const port = await freePort();
+    await operatorEnvironment(env, port);
+    const fake = fakeCheckSession();
+    const calls: string[] = [];
+    const app = createServer((q, res) => { calls.push(`${q.method} ${q.url} ${q.headers.authorization}`); res.end(JSON.stringify({ tabId: 'tab-1', marker: 'm-42' })); });
+    await new Promise<void>(resolve => app.listen(0, '127.0.0.1', resolve));
+    const controlPort = (app.address() as { port: number }).port;
+    let request: Json = {};
+    let config: Json = {};
+    env.runner(new FakeAdapter(script()), {
+      more: [new FakeAdapter(script(), { name: 'codex' })],
+      appBrowser: () => ({ cdpPort: 9333, controlPort, token: 't0k' }),
+      terminal: req => {
+        request = req;
+        config = JSON.parse(readFileSync(req.uiCheck!.mcpConfigPath, 'utf8'));
+        return { file: process.execPath, args: [fake.file, req.uiCheck!.mcpConfigPath, req.job.id, 'submit', fake.log, fake.go], env: req.env };
+      },
+    });
+    const id = await createJob(env, { templateId: 'standard-ui', config: { phaseModels: { ui_check: 'codex:gpt-6.3-astra:high' } } });
+    await approveGate(env, id, 'plan');
+    await waitFor(env, id, at('waiting', 'push_gate'), 'push gate', 45000);
+    app.close();
+    expect(request).toMatchObject({ provider: 'codex', model: 'gpt-6.3-astra:high', uiCheck: { browser: 'app' } });
+    expect(request.env.CODEX_HOME).toMatch(/codex/);
+    expect(config.mcpServers.browser).toBeDefined();
   });
 
   it('two jobs whose Chrome check is due run one after the other, and the second says which job it waits for', async () => {

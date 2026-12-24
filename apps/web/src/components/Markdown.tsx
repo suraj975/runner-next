@@ -1,4 +1,4 @@
-import { useContext, useState, type ReactNode } from 'react';
+import { memo, useContext, useState, type ReactNode } from 'react';
 import { Diagram } from './Diagram';
 import { commitHref, LinksContext, splitRefs, type Links, type Part } from '../lib/links';
 
@@ -240,7 +240,7 @@ function blocks(L: Links | null, lines: string[], tight = false): ReactNode[] {
 const URL_RE = /https?:\/\/[^\s<>()]+/g;
 
 /** Text as a person typed it: no formatting, but the addresses, tickets and pull requests it names are links. */
-export function LinkedText({ text }: { text: string }) {
+export const LinkedText = memo(function LinkedText({ text }: { text: string }) {
   const L = useContext(LinksContext);
   const out: ReactNode[] = [];
   let last = 0;
@@ -253,10 +253,13 @@ export function LinkedText({ text }: { text: string }) {
   }
   if (last < text.length) out.push(...plain(L, text.slice(last), text.length));
   return <>{out}</>;
-}
+});
 
-/** Markdown as agents write replies: paragraphs, headings, nested lists, task lists, quotes, rules, pipe tables and fenced code. */
-export function Markdown({ text }: { text: string }) {
+/**
+ * Markdown as agents write replies: paragraphs, headings, nested lists, task lists, quotes, rules, pipe tables and fenced code.
+ * Kept while its text and links are the same: a long chat has hundreds, and reading them all again holds up typing.
+ */
+export const Markdown = memo(function Markdown({ text }: { text: string }) {
   const L = useContext(LinksContext);
   return <div className="space-y-2">{blocks(L, text.split('\n'))}</div>;
-}
+});

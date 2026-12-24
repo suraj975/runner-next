@@ -1,5 +1,5 @@
 import { redact, PR_COMMENT_BODY_MAX, type JobState, type PrComment, type PrReplyResult, type RepoProfile } from '@runner-next/core';
-import { changedFiles, headSha, isAncestor, porcelainStatus } from './git.js';
+import { changedFiles, fetchOrigin, headSha, isAncestor, porcelainStatus } from './git.js';
 import { underForbidden } from './verify.js';
 
 export interface CodeHost {
@@ -7,6 +7,8 @@ export interface CodeHost {
   /** Checks the credential and write access before any agent turn; throws CodeHostError. */
   verify(): Promise<void>;
   push(a: { worktree: string; branch: string }): Promise<void>;
+  /** Brings one ref from origin into the person's repository, signed in as the push is. */
+  fetch(a: { repoPath: string; ref: string }): Promise<void>;
   /** The branch's head on the code host, fetched into the worktree's repository; null when the branch is not there. */
   remoteHead(a: { worktree: string; branch: string }): Promise<string | null>;
   openPullRequest(a: { branch: string; base: string; title: string; body: string }): Promise<{ url: string }>;
@@ -24,6 +26,9 @@ export class LocalCodeHost implements CodeHost {
   readonly type = 'local';
   async verify(): Promise<void> {}
   async push(): Promise<void> {}
+  async fetch(a: { repoPath: string; ref: string }): Promise<void> {
+    await fetchOrigin(a.repoPath, a.ref);
+  }
   async remoteHead(): Promise<null> {
     return null;
   }

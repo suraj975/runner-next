@@ -8,7 +8,7 @@ afterEach(() => { delete (window as unknown as { runnerDesktop?: unknown }).runn
 describe('the desktop app\'s bridge (plan 53)', () => {
   it('is absent in a web browser, where the board\'s words stay exactly as written', () => {
     expect(desktop()).toBeNull();
-    for (const text of ['Run and check in Chrome', 'Claude is checking this change in your Chrome', 'Chrome is not connected']) expect(inAppWords(text)).toBe(text);
+    for (const text of ['Run and check in Chrome', 'This change is being checked in your Chrome', 'Chrome is not connected']) expect(inAppWords(text)).toBe(text);
   });
 
   it('inside the app, a check is said to run in the app browser, since that is where it runs', () => {
@@ -19,7 +19,7 @@ describe('the desktop app\'s bridge (plan 53)', () => {
       ['Check both in Chrome', 'Check both in the app browser'],
       ['Check it in your Chrome', 'Check it in the app browser'],
       ['Waiting for you · check it in your Chrome', 'Waiting for you · check it in the app browser'],
-      ['Claude is checking this change in your Chrome', 'Claude is checking this change in the app browser'],
+      ['This change is being checked in your Chrome', 'This change is being checked in the app browser'],
       ['The check in your Chrome starts by itself', 'The check in the app browser starts by itself'],
       ['Run the app and check it in your own Chrome; the job goes on when the check is recorded.', 'Run the app and check it in the app browser; the job goes on when the check is recorded.'],
       ['Starts a Claude session that tests each acceptance criterion in your own Chrome, using the Claude in Chrome extension and your Chrome profile. It cannot change code.',
@@ -30,7 +30,7 @@ describe('the desktop app\'s bridge (plan 53)', () => {
       ['Chrome needs a sign-in', 'The app browser needs a sign-in'],
       ['Sign in to the app in Chrome, then press Run and check in Chrome.', 'Sign in to the app in the app browser, then press Run and check in the app browser.'],
       ['Waiting for Chrome: one Chrome session runs at a time.', 'Waiting for the app browser: one session runs at a time.'],
-      ['Chrome is looking. You can watch it in your Chrome.', 'Claude is looking. You can watch it in the app browser.'],
+      ['Chrome is looking. You can watch it in your Chrome.', 'An agent is looking. You can watch it in the app browser.'],
       ['Looked in Chrome at', 'Looked in the app browser at'],
       ['In my Chrome', 'In the app browser'],
       ['checked in my Chrome', 'checked in the app browser'],

@@ -1,4 +1,5 @@
 import type { z } from 'zod';
+import type { ProviderName } from '@runner-next/core';
 
 export interface Usage { usd: number | null; inputTokens: number; outputTokens: number; cachedTokens: number; model: string }
 
@@ -60,8 +61,8 @@ export interface SessionOptions {
 }
 
 /**
- * A plain session (plan 66): Claude as the person runs it themself, with their own settings, CLAUDE.md, skills and MCP
- * servers, no sandbox and no tool lists. `chrome` turns on Claude in Chrome.
+ * A plain session (plan 66): the agent as the person runs it themself, with their own settings, instructions, skills
+ * and MCP servers, no sandbox and no tool lists. `chrome` turns on Claude in Chrome, which only Claude has.
  */
 export interface PlainSessionOptions {
   cwd: string;
@@ -70,11 +71,11 @@ export interface PlainSessionOptions {
   env: Record<string, string>;
   mcpServers: McpServerSpec[];
   chrome: boolean;
-  /** Added to Claude Code's own system prompt: where it runs and how the person sees it. */
+  /** Added to the agent's own system prompt: where it runs and how the person sees it. */
   appendSystemPrompt: string;
-  /** Resume `resumeSessionId` as a copy: the first turn of a session that continues a Claude session (board 39). */
+  /** Resume `resumeSessionId` as a copy: the first turn of a session that continues an earlier one (board 39). */
   forkSession?: boolean;
-  /** Flag settings, over the person's own: what the session turned off of their skills, plugins and CLAUDE.md. */
+  /** Claude's flag settings, over the person's own: what the session turned off of their skills, plugins and CLAUDE.md. */
   settings?: PlainSessionSettings;
 }
 
@@ -84,11 +85,11 @@ export interface PlainSessionSettings {
   claudeMdExcludes?: string[];
 }
 
-/** A message of a Claude session, as text. */
-export interface ClaudeHistoryMessage { role: 'you' | 'claude'; text: string; at: string | null }
+/** A message of an agent's own session, as text. */
+export interface PastMessage { role: 'you' | 'claude' | 'codex'; text: string; at: string | null }
 
-/** A Claude Code session on the runner's computer, as the list to continue one shows it. */
-export interface ClaudeSessionRow { id: string; title: string; cwd: string | null; branch: string | null; lastModified: string; size: number | null }
+/** A session the person had with an agent on the runner's computer, as the list to continue one shows it. */
+export interface PastSession { provider: 'claude' | 'codex'; id: string; title: string; cwd: string | null; branch: string | null; lastModified: string; size: number | null }
 
 export interface AgentSession {
   readonly sessionId: string | null;
@@ -105,17 +106,27 @@ export interface AgentSession {
 export interface ModelInfo { id: string; label: string; description: string; efforts: string[]; isDefault: boolean }
 
 export interface ProviderAdapter {
-  readonly name: 'claude' | 'codex' | 'pi';
+  readonly name: ProviderName;
   capabilities(): { steer: 'native' | 'restart'; hooks: boolean; domainAllowlist: boolean; reportsUsd: boolean };
   available(): Promise<{ ok: true } | { ok: false; reason: string }>;
   start(opts: SessionOptions): Promise<AgentSession>;
   /** An agent that can run a plain session; the others cannot be picked for one. */
   startPlain?(opts: PlainSessionOptions): Promise<AgentSession>;
+  /** The sessions the person had with this agent outside Runner Next, the last used first. */
+  pastSessions?(): Promise<PastSession[]>;
+  /** The last words of one of them. */
+  pastMessages?(id: string, dir: string): Promise<{ messages: PastMessage[]; total: number }>;
   /**
    * Whether this agent's sandbox holds commands to the allowed domains on this machine, asked without a model. An agent
    * without it always does. When it fails, the runner gives the agent no domains, so its network stays off.
    */
   networkCheck?(): Promise<{ ok: true } | { ok: false; reason: string }>;
+  /** The environment its own terminal runs in, for an agent that needs more than the runner's (another maker's models). */
+  terminalEnv?(env: Record<string, string>, model: string): Promise<Record<string, string>>;
   /** The models this agent offers the signed-in account; throws when it cannot say. */
   models(): Promise<ModelInfo[]>;
+  /** The version of an agent that is installed on its own and lists only the models it knows (Codex); null when it cannot say. */
+  version?(): Promise<string | null>;
+  /** Brings that agent up to date. */
+  update?(): Promise<void>;
 }

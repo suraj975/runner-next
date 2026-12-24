@@ -29,6 +29,14 @@ describe('operator messages in the activity stream', () => {
   });
 });
 
+describe('a message a stopped job cannot take', () => {
+  it('names the button it waits for', () => {
+    const messages = operatorMessages([ev(1, '2026-12-23T10:03:00Z', { type: 'message.queued', messageId: 'm1', body: 'the cause' })]);
+    render(<ActivityStream items={[]} messages={messages} messageWaitsFor="Retry" />);
+    expect(screen.getByText(/waiting: the agent gets it when you press Retry/)).toBeTruthy();
+  });
+});
+
 describe('a message sent back to fix', () => {
   it('carries a Sent back to fix tag, and the timeline says the job went to Fix', () => {
     const events = [

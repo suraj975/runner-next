@@ -83,7 +83,7 @@ export function LinkRules() {
   };
 
   return (
-    <Card title="Links" description="Text that opens an address, in the chat, the Ticket tab and the timeline. Jira tickets, pull requests, commits and branches link by themselves; add the rest here. When two rules match the same text, the higher one wins."
+    <Card title="Links" description="Text that opens an address, in the chat, the ticket and the history. Jira tickets, pull requests, commits and branches link by themselves; add the rest here. When two rules match the same text, the higher one wins."
       actions={editing === null ? <Button onClick={() => { setError(null); setEditing('new'); }}>Add a link rule</Button> : undefined}>
       {rules && list.length === 0 && editing === null && (
         <p className="rounded-lg border border-dashed border-ink-300 px-3.5 py-3 text-[13px] text-ink-500">No link rules. An incident number, a wiki page or a document name stays text until you add one.</p>

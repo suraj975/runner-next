@@ -5,8 +5,25 @@ import { ErrorText, PageHeader } from '../components/ui';
 
 const PERIODS = [{ days: 7, label: '7 days' }, { days: 30, label: '30 days' }, { days: 90, label: '90 days' }, { days: 0, label: 'All' }] as const;
 /** Each model keeps its colour whatever the period shows: colour follows the model, not its rank. */
-const MODEL_COLOR: Record<string, string> = { Opus: 'var(--color-chart-1)', Fable: 'var(--color-chart-2)', Sonnet: 'var(--color-chart-3)', Codex: 'var(--color-chart-4)' };
-const modelColor = (m: string) => MODEL_COLOR[m] ?? 'var(--color-ink-400)';
+const CLAUDE = ['Opus', 'Fable', 'Sonnet'];
+const OTHERS = 5;
+
+interface Series { label: string; color: string; of: (output: Record<string, number>) => number }
+
+/**
+ * The models of the period, in the order of their colours. Three colours are Claude's; the other five go to the models
+ * first used last, each new one taking the colour of the one it pushes out. Models without a colour are drawn together.
+ */
+export function modelSeries(d: Pick<Dashboard, 'models' | 'everyModel'>): Series[] {
+  const others = d.everyModel.filter(m => !CLAUDE.includes(m));
+  const slot = new Map([...CLAUDE.map((m, i) => [m, i + 1] as const), ...others.map((m, i) => [m, CLAUDE.length + 1 + (i % OTHERS)] as const).slice(-OTHERS)]);
+  const own = d.models.filter(m => slot.has(m)).sort((a, b) => slot.get(a)! - slot.get(b)!);
+  const rest = d.models.filter(m => !slot.has(m));
+  return [
+    ...own.map(m => ({ label: m, color: `var(--color-chart-${slot.get(m)})`, of: (o: Record<string, number>) => o[m] ?? 0 })),
+    ...(rest.length ? [{ label: rest.length === 1 ? rest[0]! : `${rest.length} others`, color: 'var(--color-ink-400)', of: (o: Record<string, number>) => rest.reduce((n, m) => n + (o[m] ?? 0), 0) }] : []),
+  ];
+}
 const STAGE_NAMES: Record<string, string> = { ...TITLES, chat: 'Chat and other asks' };
 /** Named in full so Tailwind keeps them. */
 const HEAT = ['var(--color-heat-1)', 'var(--color-heat-2)', 'var(--color-heat-3)', 'var(--color-heat-4)', 'var(--color-heat-5)'];
@@ -69,7 +86,7 @@ function Body({ d }: { d: Dashboard }) {
           <p className="mt-1 text-4xl font-semibold tracking-tight text-ink-900">{tokens(d.tokens.output)}</p>
           <p className="mt-1 text-xs text-ink-500">{tokens(d.tokens.input)} in · {tokens(d.tokens.cached)} read from cache · {dollars(d.tokens.usd)} at API prices</p>
           <Spark values={d.daily.map(x => Object.values(x.output).reduce((a, b) => a + b, 0))} />
-          <p className="mt-2 text-[11px] text-ink-400">On a subscription the dollars are not paid; they measure the work.</p>
+          <p className="mt-2 text-[11px] text-ink-400">On a subscription the dollars are not paid; they measure the work.{d.tokens.unpriced > 0 && ` ${tokens(d.tokens.unpriced)} of these tokens are from models with no known price, and are not in the dollars.`}</p>
         </Card>
         <Tile label="Jobs finished" value={String(d.jobs.done)} note={`of ${d.jobs.started} started · ${d.jobs.cancelled} cancelled`} />
         <Tile label="Pull requests merged" value={String(d.jobs.merged)} note={`of ${d.jobs.withPr} opened`} />
@@ -80,7 +97,7 @@ function Body({ d }: { d: Dashboard }) {
       <Card>
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <Label>Output tokens per day, by model</Label>
-          <Legend items={d.models.map(m => ({ label: m, color: modelColor(m) }))} />
+          <Legend items={modelSeries(d)} />
         </div>
         <DailyBars d={d} />
       </Card>
@@ -199,6 +216,7 @@ function Spark({ values }: { values: number[] }) {
 
 function DailyBars({ d }: { d: Dashboard }) {
   const [hover, setHover] = useState<number | null>(null);
+  const series = modelSeries(d);
   const totals = d.daily.map(x => Object.values(x.output).reduce((a, b) => a + b, 0));
   const max = Math.max(1, ...totals);
   const H = 160, W = 100 / d.daily.length;
@@ -214,10 +232,10 @@ function DailyBars({ d }: { d: Dashboard }) {
           return (
             <g key={x.day} data-day={x.day} onMouseEnter={() => setHover(i)}>
               <rect x={i * W} y="0" width={W} height={H} fill={hover === i ? 'var(--color-ink-100)' : 'transparent'} />
-              {d.models.filter(m => x.output[m]).map(m => {
-                const h = (x.output[m]! / max) * (H - 4);
+              {series.filter(s => s.of(x.output)).map(s => {
+                const h = (s.of(x.output) / max) * (H - 4);
                 y -= h;
-                return <rect key={m} x={i * W + W * 0.15} y={y} width={W * 0.7} height={Math.max(h - 0.6, 0.5)} fill={modelColor(m)} />;
+                return <rect key={s.label} x={i * W + W * 0.15} y={y} width={W * 0.7} height={Math.max(h - 0.6, 0.5)} fill={s.color} />;
               })}
             </g>
           );
@@ -230,8 +248,8 @@ function DailyBars({ d }: { d: Dashboard }) {
         <div role="tooltip" className="pointer-events-none absolute top-0 z-10 rounded-md border border-ink-200 bg-white px-3 py-2 text-xs shadow-md"
           style={{ left: `min(calc(${((hover! + 0.5) / d.daily.length) * 100}% + 8px), calc(100% - 11rem))` }}>
           <p className="font-semibold text-ink-900">{new Date(`${shown.day}T12:00:00Z`).toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' })}</p>
-          {d.models.filter(m => shown.output[m]).map(m => (
-            <p key={m} className="flex items-center gap-1.5 text-ink-600"><span className="h-2 w-2 rounded-sm" style={{ background: modelColor(m) }} />{m} {tokens(shown.output[m]!)}</p>
+          {series.filter(s => s.of(shown.output)).map(s => (
+            <p key={s.label} className="flex items-center gap-1.5 text-ink-600"><span className="h-2 w-2 rounded-sm" style={{ background: s.color }} />{s.label} {tokens(s.of(shown.output))}</p>
           ))}
           <p className="text-ink-600">{dollars(shown.usd)} · {shown.finished} job{shown.finished === 1 ? '' : 's'} finished</p>
         </div>

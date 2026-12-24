@@ -13,7 +13,7 @@ describe('the links a job page builds from (plan 46)', () => {
   it('has none before Jira is connected or a runner reports the repo', async () => {
     s = testServer();
     const { id } = await createJob(s, { ticketKey: 'EST-3811', ticketText: 'a task' });
-    expect(await links(id)).toEqual({ jira: null, projects: [], code: null, rules: [], jobProjects: ['EST'] });
+    expect(await links(id)).toEqual({ jira: null, projects: [], code: null, rules: [], jobProjects: ['EST'], tickets: {} });
   });
 
   it('has the Jira site, the projects of tickets read from Jira, and the repo address a runner reported', async () => {
@@ -23,7 +23,7 @@ describe('the links a job page builds from (plan 46)', () => {
     expect((await hello({ 'repo-1': { provider: 'azure-devops', web: 'https://dev.azure.com/acme/Refunds/_git/admin' } })).statusCode).toBe(200);
     expect(await links(id)).toEqual({
       jira: 'https://acme.atlassian.net', projects: [],
-      code: { provider: 'azure-devops', web: 'https://dev.azure.com/acme/Refunds/_git/admin' }, rules: [], jobProjects: ['EST'],
+      code: { provider: 'azure-devops', web: 'https://dev.azure.com/acme/Refunds/_git/admin' }, rules: [], jobProjects: ['EST'], tickets: {},
     });
   });
 

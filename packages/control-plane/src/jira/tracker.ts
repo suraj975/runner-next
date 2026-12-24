@@ -7,6 +7,8 @@ export interface TicketComment { author: string; created: string; body: string }
 export interface TicketChild { key: string; summary: string; type: string; status: string; description: string; acceptanceCriteria: string; comments: TicketComment[] }
 
 export interface TicketContext {
+  /** The tool it was read from; absent for Jira (plan 72). */
+  tool?: 'asana' | 'notion' | 'linear' | 'github';
   key: string; url: string; summary: string; type: string; status: string; priority: string; labels: string[];
   featureType: string | null; description: string; acceptanceCriteria: string;
   comments: TicketComment[];
@@ -24,7 +26,7 @@ export interface TicketContext {
   also?: TicketRef[];
 }
 
-export interface TicketRef { key: string; url: string; summary: string }
+export interface TicketRef { key: string; url: string; summary: string; tool?: TicketContext['tool'] }
 
 
 export interface Tracker {
@@ -255,7 +257,7 @@ export function renderTicket(t: TicketContext): string {
   const out: string[] = [
     `# ${t.key}: ${t.summary}`,
     '',
-    `${t.type} · ${t.status} · priority ${t.priority || 'none'}${t.labels.length ? ` · labels ${t.labels.join(', ')}` : ''} · ${t.url}`,
+    [t.type, t.status, t.priority ? `priority ${t.priority}` : t.tool ? '' : 'priority none', t.labels.length ? `labels ${t.labels.join(', ')}` : '', t.url].filter(Boolean).join(' · '),
   ];
   if (t.featureType) out.push(`Feature type: ${t.featureType}`);
   const section = (title: string, body: string) => { if (body.trim()) out.push('', `## ${title}`, '', body.trim()); };

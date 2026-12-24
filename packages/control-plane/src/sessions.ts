@@ -1,10 +1,11 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import {
-  checkSkillsOff, decideSession, reduceSession, SessionActivitySchema, SessionError, SessionPlaceSchema, SkillsOffSchema,
-  type Actor, type SessionCommand, type SessionEvent, type SessionEventBody, type SessionState,
+  checkSkillsOff, CONTINUABLE, decideSession, PROVIDERS, reduceSession, SessionActivitySchema, SessionError, SessionPlaceSchema, SkillsOffSchema,
+  type Actor, type ContinuableAgent, type SessionCommand, type SessionEvent, type SessionEventBody, type SessionState,
 } from '@runner-next/core';
 import type { Db } from './db.js';
+import type { MakerStore } from './makers.js';
 import type { RepoStore } from './repos.js';
 import { openSse } from './sse.js';
 import { HttpError, type TokenStore } from './auth.js';
@@ -128,7 +129,7 @@ export class SessionStore {
 const Text = z.string().max(100_000);
 const UserCommand = z.discriminatedUnion('type', [
   z.object({
-    type: z.literal('configure'), place: SessionPlaceSchema.optional(), model: z.string().max(200).optional(), access: z.enum(['full', 'ask']).optional(),
+    type: z.literal('configure'), place: SessionPlaceSchema.optional(), provider: z.enum(PROVIDERS).optional(), model: z.string().max(200).optional(), access: z.enum(['full', 'ask']).optional(),
     skillsOff: SkillsOffSchema.optional(),
   }).strict(),
   z.object({ type: z.literal('rename'), title: z.string().max(200) }).strict(),
@@ -147,7 +148,7 @@ const RunnerCommand = z.discriminatedUnion('type', [
 
 /** What a runner is given for one session: what to run and where, or that it should stop. */
 export interface SessionWork {
-  id: string; place: SessionState['place']; repoPath: string | null; model: string; providerSessionId: string | null;
+  id: string; place: SessionState['place']; repoPath: string | null; provider: SessionState['provider']; model: string; providerSessionId: string | null;
   messages: SessionState['pending']; stop: boolean;
   /** The Jira site of Settings: a session reaches Jira's REST API there when the connector refuses. */
   jiraUrl: string | null;
@@ -155,25 +156,25 @@ export interface SessionWork {
   continues: SessionState['continues'];
 }
 
-/** What a page asks a runner about its Claude Code sessions (board 39). */
+/** What a page asks a runner about the sessions its agents had outside Runner Next (board 39). */
 export type SessionAsk =
-  | { kind: 'claudeSessions' }
-  | { kind: 'claudeHistory'; sessionId: string; claudeSessionId: string; cwd: string };
+  | { kind: 'agentSessions' }
+  | { kind: 'agentHistory'; provider: ContinuableAgent; sessionId: string; agentSessionId: string; cwd: string };
 
-const ClaudeRow = z.object({
-  id: z.string().min(1).max(200), title: z.string().max(400), cwd: z.string().max(2000).nullable(), branch: z.string().max(400).nullable(),
+const AgentSessionRow = z.object({
+  provider: z.enum(CONTINUABLE), id: z.string().min(1).max(200), title: z.string().max(400), cwd: z.string().max(2000).nullable(), branch: z.string().max(400).nullable(),
   lastModified: z.string().max(40), size: z.number().int().nonnegative().nullable(),
 }).strict();
-const HistoryMessage = z.object({ role: z.enum(['you', 'claude']), text: z.string().max(8000), at: z.string().max(40).nullable() }).strict();
+const HistoryMessage = z.object({ role: z.enum(['you', ...CONTINUABLE]), text: z.string().max(8000), at: z.string().max(40).nullable() }).strict();
 const SessionAnswer = z.union([
   z.object({ answer: z.discriminatedUnion('kind', [
-    z.object({ kind: z.literal('claudeSessions'), sessions: z.array(ClaudeRow).max(500) }).strict(),
-    z.object({ kind: z.literal('claudeHistory'), messages: z.array(HistoryMessage).max(300), total: z.number().int().nonnegative() }).strict(),
+    z.object({ kind: z.literal('agentSessions'), sessions: z.array(AgentSessionRow).max(500) }).strict(),
+    z.object({ kind: z.literal('agentHistory'), messages: z.array(HistoryMessage).max(300), total: z.number().int().nonnegative() }).strict(),
   ]) }).strict(),
   z.object({ error: z.string().max(600) }).strict(),
 ]);
 const Continue = z.object({
-  runnerId: z.string().min(1).max(200), claudeSessionId: z.string().min(1).max(200), path: z.string().min(1).max(2000), title: z.string().max(400),
+  runnerId: z.string().min(1).max(200), provider: z.enum(CONTINUABLE).default('claude'), agentSessionId: z.string().min(1).max(200), path: z.string().min(1).max(2000), title: z.string().max(400),
 }).strict();
 
 /** A job a session made, as its card in the chat shows it. */
@@ -187,7 +188,7 @@ const TYPES: Record<string, string> = {
 const contentType = (path: string) => TYPES[path.split('.').pop()?.toLowerCase() ?? ''] ?? 'text/plain; charset=utf-8';
 
 export function registerSessionRoutes(app: FastifyInstance, deps: {
-  sessions: SessionStore; tokens: TokenStore; repos: RepoStore; newId: () => string; clock: () => string; jiraUrl: () => string | null;
+  sessions: SessionStore; tokens: TokenStore; repos: RepoStore; makers: MakerStore; newId: () => string; clock: () => string; jiraUrl: () => string | null;
   links: (repoId: string | null) => unknown; job: (jobId: string) => SessionJob | null;
   requests: RunnerRequests<SessionAsk>; runners: () => Array<{ id: string; name: string; lastSeenAt: string | null; setup: ClaudeSetup | null }>;
   uploads: UploadStore;
@@ -210,17 +211,21 @@ export function registerSessionRoutes(app: FastifyInstance, deps: {
   });
 
   app.post('/sessions', async (req, reply) => {
-    const body = z.object({ model: z.string().max(200).optional(), continue: Continue.optional() }).strict().parse(req.body ?? {});
+    const body = z.object({ provider: z.enum(PROVIDERS).optional(), model: z.string().max(200).optional(), continue: Continue.optional() }).strict().parse(req.body ?? {});
     if (body.continue) knownRunner(body.continue.runnerId);
-    const last = sessions.list(req.actor.id, false)[0] ?? sessions.list(req.actor.id, true)[0];
+    const newest = sessions.list(req.actor.id, false)[0] ?? sessions.list(req.actor.id, true)[0];
+    const last = newest && deps.makers.usable(newest.provider) ? newest : undefined;
     const id = deps.newId();
-    let session = sessions.apply(id, { type: 'create', sessionId: id, model: body.model ?? last?.model ?? '' }, req.actor, deps.clock());
+    const provider = body.continue?.provider ?? body.provider ?? (body.model === undefined ? last?.provider : undefined) ?? 'claude';
+    const model = body.model ?? (last?.provider === provider ? last.model : '');
+    deps.makers.requireAllowedAt(provider, { kind: 'none' }, deps.repos);
+    let session = sessions.apply(id, { type: 'create', sessionId: id, provider, model }, req.actor, deps.clock());
     const { skillsOff } = sessions.defaults(req.actor.id);
     if (skillsOff.length) session = sessions.apply(id, { type: 'configure', skillsOff }, req.actor, deps.clock());
     if (body.continue) {
       const c = body.continue;
       session = sessions.apply(id, { type: 'continue', ...c }, req.actor, deps.clock());
-      deps.requests.create(c.runnerId, { kind: 'claudeHistory', sessionId: id, claudeSessionId: c.claudeSessionId, cwd: c.path }, req.actor.id);
+      deps.requests.create(c.runnerId, { kind: 'agentHistory', provider: c.provider, sessionId: id, agentSessionId: c.agentSessionId, cwd: c.path }, req.actor.id);
     }
     return reply.status(201).send({ session });
   });
@@ -234,9 +239,9 @@ export function registerSessionRoutes(app: FastifyInstance, deps: {
     return sessions.defaults(req.actor.id);
   });
 
-  app.post('/sessions/claude-sessions', async req => {
+  app.post('/sessions/agent-sessions', async req => {
     const { runnerId } = z.object({ runnerId: z.string().min(1) }).strict().parse(req.body);
-    return { requestId: deps.requests.create(knownRunner(runnerId).id, { kind: 'claudeSessions' }, req.actor.id) };
+    return { requestId: deps.requests.create(knownRunner(runnerId).id, { kind: 'agentSessions' }, req.actor.id) };
   });
 
   app.get<{ Params: { id: string } }>('/session-requests/:id', async req => deps.requests.get(req.params.id, req.actor.id));
@@ -250,8 +255,10 @@ export function registerSessionRoutes(app: FastifyInstance, deps: {
   });
 
   app.post<{ Params: { id: string } }>('/sessions/:id/commands', async req => {
-    own(req.params.id, req.actor.id);
+    const held = own(req.params.id, req.actor.id);
     const command = UserCommand.parse(req.body);
+    if (command.type === 'configure' && (command.provider || command.place)) deps.makers.requireAllowedAt(command.provider ?? held.provider, command.place ?? held.place, deps.repos);
+    if (command.type === 'send') deps.makers.requireAllowedAt(held.provider, held.place, deps.repos);
     if (command.type === 'send' && command.files?.length) {
       const files = deps.uploads.forSession(req.params.id, command.files, req.actor);
       const session = sessions.apply(req.params.id, { ...command, files }, req.actor, deps.clock());
@@ -309,12 +316,12 @@ export function registerSessionRoutes(app: FastifyInstance, deps: {
     const body = SessionAnswer.parse(req.body);
     const open = deps.requests.answer(req.actor.id, req.params.id);
     if (!open) return { ok: true };
-    if (open.ask.kind === 'claudeHistory') {
-      const history = 'answer' in body && body.answer.kind === 'claudeHistory' ? body.answer : { messages: [], total: 0, error: 'error' in body ? body.error : 'The runner sent something else.' };
+    if (open.ask.kind === 'agentHistory') {
+      const history = 'answer' in body && body.answer.kind === 'agentHistory' ? body.answer : { messages: [], total: 0, error: 'error' in body ? body.error : 'The runner sent something else.' };
       sessions.apply(open.ask.sessionId, { type: 'importHistory', ...history }, req.actor, deps.clock());
     }
     open.settle('error' in body ? { status: 'failed', code: 'session_request_failed', error: body.error }
-      : { status: 'done', result: body.answer.kind === 'claudeSessions' ? { sessions: body.answer.sessions } : { total: body.answer.total } });
+      : { status: 'done', result: body.answer.kind === 'agentSessions' ? { sessions: body.answer.sessions } : { total: body.answer.total } });
     return { ok: true };
   });
 
@@ -364,7 +371,7 @@ export function registerSessionRoutes(app: FastifyInstance, deps: {
   function item(s: SessionState): SessionWork {
     const repoPath = s.place.kind === 'repo' ? deps.repos.get(s.place.repoId)?.profile.path ?? null : null;
     return {
-      id: s.id, place: s.place, repoPath, model: s.model, providerSessionId: s.providerSessionId, messages: s.pending, stop: false, jiraUrl: deps.jiraUrl(),
+      id: s.id, place: s.place, repoPath, provider: s.provider, model: s.model, providerSessionId: s.providerSessionId, messages: s.pending, stop: false, jiraUrl: deps.jiraUrl(),
       skillsOff: s.skillsOff, continues: s.continues,
     };
   }

@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { modelName } from '@runner-next/core';
 import type { Db } from './db.js';
 
 /** Plan 67, board 44: the person's work on this board, from what is already recorded. */
@@ -10,8 +11,6 @@ const Query = z.object({
   tz: z.coerce.number().int().min(-840).max(840).default(0),
 }).strict();
 
-const MODEL_NAMES: Array<[RegExp, string]> = [[/opus/i, 'Opus'], [/fable/i, 'Fable'], [/sonnet/i, 'Sonnet'], [/haiku/i, 'Haiku']];
-const modelName = (provider: string, model: string) => MODEL_NAMES.find(([re]) => re.test(model))?.[1] ?? (provider === 'codex' || model.startsWith('codex') ? 'Codex' : model || provider);
 const DAY_MS = 86_400_000;
 
 export function registerDashboardRoutes(app: FastifyInstance, deps: { db: Db; clock: () => string }): void {
@@ -29,8 +28,8 @@ export function registerDashboardRoutes(app: FastifyInstance, deps: { db: Db; cl
     const inRepo = 'job_id IN (SELECT id FROM jobs WHERE ? IS NULL OR repo_id = ?)';
     const jobsIn = 'created_at >= ? AND (? IS NULL OR repo_id = ?)';
 
-    const tokens = one<{ input: number | null; output: number | null; cached: number | null; usd: number | null }>(
-      `SELECT sum(input_tokens) input, sum(output_tokens) output, sum(cached_tokens) cached, sum(usd) usd FROM costs WHERE created_at >= ? AND ${inRepo}`, from, repo, repo);
+    const tokens = one<{ input: number | null; output: number | null; cached: number | null; usd: number | null; unpriced: number | null }>(
+      `SELECT sum(input_tokens) input, sum(output_tokens) output, sum(cached_tokens) cached, sum(usd) usd, sum(CASE WHEN source = 'estimated' THEN output_tokens END) unpriced FROM costs WHERE created_at >= ? AND ${inRepo}`, from, repo, repo);
 
     const byDay = all<{ day: string; provider: string; model: string; output: number; usd: number }>(
       `SELECT date(created_at) day, provider, model, sum(output_tokens) output, sum(usd) usd FROM costs WHERE created_at >= ? AND ${inRepo} GROUP BY 1, 2, 3`, from, repo, repo);
@@ -38,6 +37,8 @@ export function registerDashboardRoutes(app: FastifyInstance, deps: { db: Db; cl
     const totals = new Map<string, number>();
     for (const r of byDay) totals.set(modelName(r.provider, r.model), (totals.get(modelName(r.provider, r.model)) ?? 0) + r.output);
     const models = [...totals].filter(([, n]) => n > 0).sort((x, y) => y[1] - x[1]).map(([m]) => m);
+    // Every model ever used, the first first: the page gives each its own colour, whatever the period shows.
+    const everyModel = [...new Set(all<{ provider: string; model: string }>('SELECT provider, model FROM costs WHERE output_tokens > 0 GROUP BY 1, 2 ORDER BY min(created_at), 1, 2').map(r => modelName(r.provider, r.model)))];
     const span = Math.round((Date.parse(`${today}T00:00:00.000Z`) - Date.parse(from)) / DAY_MS) + 1;
     const daily = Array.from({ length: span }, (_, i) => {
       const day = new Date(Date.parse(from) + i * DAY_MS).toISOString().slice(0, 10);
@@ -89,8 +90,8 @@ export function registerDashboardRoutes(app: FastifyInstance, deps: { db: Db; cl
 
     return {
       from, to: now.toISOString(),
-      tokens: { input: tokens.input ?? 0, output: tokens.output ?? 0, cached: tokens.cached ?? 0, usd: round(tokens.usd ?? 0) },
-      models, daily,
+      tokens: { input: tokens.input ?? 0, output: tokens.output ?? 0, cached: tokens.cached ?? 0, usd: round(tokens.usd ?? 0), unpriced: tokens.unpriced ?? 0 },
+      models, everyModel, daily,
       jobs: { started: j.started, planned, withPr: j.withPr, merged: j.merged, done: j.done, cancelled: j.cancelled, open: j.started - j.done - j.cancelled, hoursToDone: j.hours === null ? null : Math.round(j.hours * 10) / 10 },
       agent: { runs: agent.runs, minutes: Math.round(agent.minutes ?? 0) },
       sessions: { count: sessions.count, turns: turns.turns, usd: round(turns.usd ?? 0) },

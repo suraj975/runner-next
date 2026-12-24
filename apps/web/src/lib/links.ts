@@ -11,6 +11,8 @@ export interface Links {
   rules?: LinkRule[];
   /** The key projects of the jobs here: a key not in Jira opens its job (plan 51). */
   jobProjects?: string[];
+  /** The addresses of this job's own tickets from tools other than Jira, by key (plan 72). */
+  tickets?: Record<string, string>;
   /** The job on this page and the files it changed, which open in its Changes tab (plan 51). */
   jobId?: string;
   files?: string[];
@@ -45,6 +47,8 @@ function refHref(m: RegExpMatchArray, l: Links): string | null {
     if (!code || (bang && code.provider !== 'azure-devops')) return null;
     return code.provider === 'github' ? `${code.web}/pull/${n}` : `${code.web}/pullrequest/${n}`;
   }
+  const own = project && l.tickets?.[`${project}-${number}`];
+  if (own) return own;
   if (project && l.jira && l.projects.includes(project)) return `${l.jira.replace(/\/$/, '')}/browse/${project}-${number}`;
   return null;
 }
@@ -91,12 +95,24 @@ function fileNames(files: string[]): Map<string, string> {
   return byName;
 }
 
+/** The names of a list of changed files and what finds them in a text, made once per list: every message asks for it. */
+const FINDERS = new WeakMap<string[], { names: Map<string, string>; re: RegExp }>();
+
+function finderFor(files: string[]) {
+  let f = FINDERS.get(files);
+  if (!f) {
+    const names = fileNames(files);
+    // Longest first, so a path wins over the file name at its end; not inside a longer path or name.
+    const re = new RegExp(`(?<![\\w/.-])(?:${[...names.keys()].sort((a, b) => b.length - a.length).map(escape).join('|')})(?!\\.?[\\w/-])`, 'g');
+    FINDERS.set(files, f = { names, re });
+  }
+  return f;
+}
+
 function fileLinks(text: string, l: Links): Array<{ index: number; text: string; href: string; internal: true }> {
   const page = l.jobId ? `#/jobs/${l.jobId}` : l.sessionId ? `#/sessions/${encodeURIComponent(l.sessionId)}` : null;
   if (!page || !l.files?.length) return [];
-  const names = fileNames(l.files);
-  // Longest first, so a path wins over the file name at its end; not inside a longer path or name.
-  const re = new RegExp(`(?<![\\w/.-])(?:${[...names.keys()].sort((a, b) => b.length - a.length).map(escape).join('|')})(?!\\.?[\\w/-])`, 'g');
+  const { names, re } = finderFor(l.files);
   return [...text.matchAll(re)].map(m => ({ index: m.index, text: m[0], href: `${page}?file=${encodeURIComponent(names.get(m[0])!)}`, internal: true as const }));
 }
 
@@ -116,8 +132,9 @@ function more(text: string, l: Links): Part[] {
   return out;
 }
 
-/** The ticket's page in Jira. */
+/** The ticket's page in its tool. */
 export function ticketHref(l: Links, key: string): string | null {
+  if (l.tickets?.[key]) return l.tickets[key];
   const parts = splitRefs(key, l);
   const p = parts[0];
   return parts.length === 1 && typeof p !== 'string' && !p!.internal ? p!.href : null;

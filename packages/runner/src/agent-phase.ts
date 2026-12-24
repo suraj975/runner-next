@@ -5,7 +5,7 @@ import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  agentFor, allowedActions, DOMAIN_CHOICES, resolveEnvironment, getPhase, lessonsForPhase, templateFor, modelFor, previousAgentPhase, skillChoices,
+  agentFor, allowedActions, cliFor, DOMAIN_CHOICES, resolveEnvironment, getPhase, lessonsForPhase, templateFor, modelFor, previousAgentPhase, skillChoices,
   type Environment, type JobId, type JobState, type McpServer, type MessageAttachment, type PhaseDef, type PhaseRunId, type RepoProfile,
 } from '@runner-next/core';
 import type { AgentEvent, AgentSession, PhaseTool, ProviderAdapter, SessionOptions, ToolDecision } from '@runner-next/providers';
@@ -312,7 +312,7 @@ async function openSession(deps: AgentPhaseDeps, a: OpenArgs): Promise<{ live: L
     ...(a.job.config.subagents ? { subagents: true } : {}),
     beforeTool: call => binding.beforeTool(call),
   };
-  const session = await deps.adapter.start(win()?.windowsSession(opts, { provider: deps.adapter.name, dataDir: deps.dataDir, check: call => binding.beforeTool(call) }) ?? opts);
+  const session = await deps.adapter.start(win()?.windowsSession(opts, { provider: cliFor(deps.adapter.name), dataDir: deps.dataDir, check: call => binding.beforeTool(call) }) ?? opts);
   const live: LiveSession = { session, iter: session.events()[Symbol.asyncIterator](), key, model: a.model, provider: deps.adapter.name, binding };
   if (a.kind === 'builder') deps.sessions.set(a.job.id, live);
   return { live, reused: false, skills };

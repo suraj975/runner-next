@@ -36,6 +36,6 @@ describe('BUILTIN_MODELS', () => {
       expect(list.filter(m => m.isDefault)).toHaveLength(1);
     }
     expect(BUILTIN_MODELS.claude.map(m => m.id)).toEqual(['fable', 'opus', 'sonnet', 'haiku']);
-    expect(BUILTIN_MODELS.codex[0]!.id).toBe('gpt-6.1-terra');
+    expect(BUILTIN_MODELS.codex.map(m => m.id)).toEqual(['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6-luna']);
   });
 });

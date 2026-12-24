@@ -44,8 +44,8 @@ In order, a later one replacing an earlier one of the same name:
 ## Templates
 
 A template is a named set of skills. A repository names one (`skillTemplate`, default `starter`); a job can pick
-another. Skills outside the template do not apply unless a job names them. Create templates on the Skills page or
-with MCP `skill_template_save`. The Repos page shows a tick per skill of the repository's template, which saves
+another. Skills outside the template do not apply unless a job names them. Create templates in Settings, under Skills and lessons, or
+with MCP `skill_template_save`. A project in Settings shows a tick per skill of the repository's template, which saves
 `skillSwitches` for that repository.
 
 Per job, `skills` adds opt-in skills by name and removes defaults with `-name`.

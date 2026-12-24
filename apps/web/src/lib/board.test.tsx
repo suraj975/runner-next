@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import type { JobState } from '@runner-next/core';
-import { jobGroup, stateLine } from './board';
+import type { JobState, Template } from '@runner-next/core';
+import { groupJobs, jobGroup, stateLine } from './board';
 
 const job = (over: Partial<JobState>) => ({ status: 'running', phase: 'implementation', gate: null, reason: null, prComments: [], prCommentRounds: [], ...over }) as JobState;
 const none = { title: null, now: null, diff: null };
@@ -30,6 +30,7 @@ describe('stateLine', () => {
   });
 
   it('a job waiting for the operator\'s browser check waits, it has not failed', () => {
+    expect(stateLine(job({ status: 'needs_input', phase: 'ui_check', reason: 'ui_check_by_operator', uiCheckAutoStart: 'due' }), none)).toEqual({ text: 'Browser check running', tone: 'run' });
     expect(stateLine(job({ status: 'needs_input', phase: 'ui_check', reason: 'ui_check_by_operator' }), none)).toEqual({ text: 'Check it in your Chrome', tone: 'wait' });
   });
 
@@ -43,5 +44,17 @@ describe('jobGroup', () => {
   it('sorts jobs into needs you, running and done', () => {
     expect(['waiting', 'needs_input', 'queued', 'running', 'paused', 'done', 'cancelled'].map(s => jobGroup(job({ status: s as JobState['status'] }))))
       .toEqual(['needs_you', 'needs_you', 'running', 'running', 'running', 'done', 'done']);
+  });
+});
+
+describe('a browser check that runs by itself (plan 71)', () => {
+  const check = (over: object) => ({ id: 'c', status: 'needs_input', phase: 'ui_check', gate: null, reason: 'ui_check_by_operator', uiCheckAutoStart: 'due', uiCheckBlocked: null, terminal: null, ...over }) as unknown as JobState;
+  it('is in progress, not among the jobs that need you, until it is yours to do', () => {
+    expect(jobGroup(check({}))).toBe('running');
+    expect(jobGroup(check({ uiCheckAutoStart: null }))).toBe('needs_you');
+    const templates = [{ id: 'standard-ui', phases: [{ id: 'ui_check', kind: 'agent' }] }] as unknown as Template[];
+    const where = (j: JobState) => groupJobs([j], templates).find(c => c.jobs.length)!.id;
+    expect(where(check({}))).toBe('ui_check');
+    expect(where(check({ uiCheckAutoStart: null }))).toBe('needs_you');
   });
 });

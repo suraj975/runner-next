@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import type { Actor } from './events.js';
 import type { MessageAttachment } from './attachments.js';
+import { agentName } from './makers.js';
+import type { ProviderName } from './schemas.js';
 
 /** Where a session works (plan 66): a folder of its own, a repo's checkout on the runner, or any folder there. */
 export type SessionPlace = { kind: 'none' } | { kind: 'repo'; repoId: string } | { kind: 'folder'; path: string };
@@ -18,8 +20,12 @@ export type SessionActivity =
 
 export type SessionAgentState = 'running' | 'completed' | 'failed' | 'stopped';
 
-/** A message of the Claude session a session continues, as text: the tool calls are left out. */
-export interface SessionHistoryMessage { role: 'you' | 'claude'; text: string; at: string | null }
+/** The agents whose own earlier sessions a session can continue. */
+export const CONTINUABLE = ['claude', 'codex'] as const;
+export type ContinuableAgent = (typeof CONTINUABLE)[number];
+
+/** A message of the agent session a session continues, as text: the tool calls are left out. */
+export interface SessionHistoryMessage { role: 'you' | ContinuableAgent; text: string; at: string | null }
 
 /** What a session has turned off of the person's Claude setup: a skill, a plugin with its hooks, or their own CLAUDE.md. */
 const SKILL_OFF = /^(skill|plugin):.+$|^claude-md$/;
@@ -48,10 +54,13 @@ export const SessionActivitySchema: z.ZodType<SessionActivity> = z.union([
 ]);
 
 type Body =
-  | { type: 'session.created'; provider: 'claude'; model: string }
-  | { type: 'session.configured'; place?: SessionPlace; model?: string; access?: SessionAccess; skillsOff?: string[] }
-  /** The session continues a Claude Code session of its runner, in that session's folder (board 39). */
-  | { type: 'session.continued'; claudeSessionId: string; path: string; runnerId: string; title: string }
+  | { type: 'session.created'; provider: ProviderName; model: string }
+  | { type: 'session.configured'; place?: SessionPlace; provider?: ProviderName; model?: string; access?: SessionAccess; skillsOff?: string[] }
+  /**
+   * The session continues one the agent had on its runner, in that session's folder (board 39). `claudeSessionId` is
+   * the agent's own id for it, stored under that name since only Claude's could be continued; no `provider` is Claude.
+   */
+  | { type: 'session.continued'; claudeSessionId: string; provider?: ContinuableAgent; path: string; runnerId: string; title: string }
   | { type: 'history.imported'; messages: SessionHistoryMessage[]; total: number; error?: string }
   | { type: 'session.renamed'; title: string }
   | { type: 'message.sent'; text: string; files?: MessageAttachment[] }
@@ -70,9 +79,9 @@ export type SessionEventBody = Body & { sessionId: string; at: string; actor: Ac
 export type SessionEvent = SessionEventBody & { seq: number };
 
 export type SessionCommand =
-  | { type: 'create'; sessionId: string; model: string }
-  | { type: 'configure'; place?: SessionPlace; model?: string; access?: SessionAccess; skillsOff?: string[] }
-  | { type: 'continue'; claudeSessionId: string; path: string; runnerId: string; title: string }
+  | { type: 'create'; sessionId: string; provider?: ProviderName; model: string }
+  | { type: 'configure'; place?: SessionPlace; provider?: ProviderName; model?: string; access?: SessionAccess; skillsOff?: string[] }
+  | { type: 'continue'; agentSessionId: string; provider: ContinuableAgent; path: string; runnerId: string; title: string }
   | { type: 'importHistory'; messages: SessionHistoryMessage[]; total: number; error?: string }
   | { type: 'rename'; title: string }
   | { type: 'send'; text: string; files?: MessageAttachment[] }
@@ -86,7 +95,8 @@ export interface SessionState {
   id: string;
   title: string;
   place: SessionPlace;
-  provider: 'claude';
+  /** The agent; fixed after the first message, since another agent cannot take over its conversation. */
+  provider: ProviderName;
   model: string;
   access: SessionAccess;
   status: SessionStatus;
@@ -111,8 +121,8 @@ export interface SessionState {
   lastSeq: number;
   /** The person's skills, plugins and CLAUDE.md this session has turned off; everything else is on. */
   skillsOff: string[];
-  /** The Claude Code session this one continues; the first turn resumes a copy of it. */
-  continues: { claudeSessionId: string } | null;
+  /** The agent's own session this one continues; the first turn resumes a copy of it. */
+  continues: { agentSessionId: string } | null;
   /** Whether the earlier conversation of the continued session has come in. */
   historyImported: boolean;
 }
@@ -120,7 +130,7 @@ export interface SessionState {
 export type SessionErrorCode =
   | 'session_not_found' | 'session_place_locked' | 'session_archived' | 'session_busy' | 'session_empty_message'
   | 'session_not_working' | 'session_nothing_waiting' | 'session_folder_relative' | 'session_access_unavailable' | 'session_exists'
-  | 'session_file_not_found' | 'session_skill_unknown' | 'session_not_continued' | 'session_history_taken';
+  | 'session_file_not_found' | 'session_skill_unknown' | 'session_not_continued' | 'session_history_taken' | 'session_agent_locked';
 
 export class SessionError extends Error {
   constructor(public code: SessionErrorCode, message: string) {
@@ -154,6 +164,8 @@ export function reduceSession(events: SessionEvent[]): SessionState {
     switch (e.type) {
       case 'session.configured':
         if (e.place) s.place = e.place;
+        // A model belongs to its agent: another agent without one starts on its own default.
+        if (e.provider && e.provider !== s.provider) { s.provider = e.provider; s.model = ''; }
         if (e.model) s.model = e.model;
         if (e.access) s.access = e.access;
         if (e.skillsOff) s.skillsOff = e.skillsOff;
@@ -163,7 +175,8 @@ export function reduceSession(events: SessionEvent[]): SessionState {
         s.runnerId = e.runnerId;
         s.title = e.title;
         titled = true;
-        s.continues = { claudeSessionId: e.claudeSessionId };
+        if (e.provider) s.provider = e.provider;
+        s.continues = { agentSessionId: e.claudeSessionId };
         break;
       case 'history.imported':
         s.historyImported = true;
@@ -221,7 +234,7 @@ export function decideSession(state: SessionState | null, c: SessionCommand, ctx
   const base = { at: ctx.now, actor: ctx.actor };
   if (c.type === 'create') {
     if (state) throw new SessionError('session_exists', `session ${c.sessionId} already exists`);
-    return [{ ...base, sessionId: c.sessionId, type: 'session.created', provider: 'claude', model: c.model }];
+    return [{ ...base, sessionId: c.sessionId, type: 'session.created', provider: c.provider ?? 'claude', model: c.model }];
   }
   if (!state) throw new SessionError('session_not_found', 'no such session');
   const ev = (body: Body): SessionEventBody[] => [{ ...base, sessionId: state.id, ...body }];
@@ -237,21 +250,23 @@ export function decideSession(state: SessionState | null, c: SessionCommand, ctx
         if (c.place.kind === 'folder' && !ABSOLUTE.test(c.place.path))
           throw new SessionError('session_folder_relative', 'give the folder as a full path on the runner machine');
       }
+      if (c.provider && c.provider !== state.provider && (state.started || state.continues))
+        throw new SessionError('session_agent_locked', `this session's conversation is with ${agentName(state.provider)}; start a new session for ${agentName(c.provider)}`);
       if (c.access === 'ask') throw new SessionError('session_access_unavailable', 'Ask first is not built yet; sessions run with full access');
       return ev({
-        type: 'session.configured', ...(c.place ? { place: c.place } : {}), ...(c.model ? { model: c.model } : {}), ...(c.access ? { access: c.access } : {}),
+        type: 'session.configured', ...(c.place ? { place: c.place } : {}), ...(c.provider ? { provider: c.provider } : {}), ...(c.model ? { model: c.model } : {}), ...(c.access ? { access: c.access } : {}),
         ...(c.skillsOff ? { skillsOff: checkSkillsOff(c.skillsOff) } : {}),
       });
     }
     case 'continue':
       if (state.archived) throw new SessionError('session_archived', 'the session is archived');
       if (state.started || state.continues)
-        throw new SessionError('session_place_locked', 'a session continues a Claude session only before its first message; start a new session for another');
+        throw new SessionError('session_place_locked', 'a session continues an earlier one only before its first message; start a new session for another');
       if (!ABSOLUTE.test(c.path)) throw new SessionError('session_folder_relative', 'give the folder as a full path on the runner machine');
-      return ev({ type: 'session.continued', claudeSessionId: c.claudeSessionId, path: c.path, runnerId: c.runnerId, title: titleFrom(c.title) || NEW_TITLE });
+      return ev({ type: 'session.continued', claudeSessionId: c.agentSessionId, ...(c.provider === 'claude' ? {} : { provider: c.provider }), path: c.path, runnerId: c.runnerId, title: titleFrom(c.title) || NEW_TITLE });
     case 'importHistory':
-      if (!state.continues) throw new SessionError('session_not_continued', 'this session does not continue a Claude session');
-      if (state.runnerId !== ctx.actor.id) throw new SessionError('session_busy', 'the Claude session is on another runner');
+      if (!state.continues) throw new SessionError('session_not_continued', 'this session does not continue an earlier one');
+      if (state.runnerId !== ctx.actor.id) throw new SessionError('session_busy', 'the session it continues is on another runner');
       if (state.historyImported) throw new SessionError('session_history_taken', 'the earlier conversation has come in already');
       return ev({ type: 'history.imported', messages: c.messages, total: c.total, ...(c.error ? { error: c.error } : {}) });
     case 'rename': {

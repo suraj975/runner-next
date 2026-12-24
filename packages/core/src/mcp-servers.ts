@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isMaker } from './makers.js';
 import { SKILL_PHASES, type SkillPhase } from './skills.js';
 
 /** The servers the runner itself gives a session; an added server may not take their names. */
@@ -77,7 +78,7 @@ export function secretNamesOf(s: Pick<McpServer, 'env'> & Partial<Pick<McpServer
 
 /** The added servers a phase gets: enabled, and chosen for that phase and that agent. */
 export function mcpServersFor(servers: McpServer[], phase: SkillPhase, provider: string): McpServer[] {
-  return servers.filter(s => s.enabled && s.phases.includes(phase) && (s.providers as readonly string[]).includes(provider));
+  return servers.filter(s => s.enabled && s.phases.includes(phase) && (s.providers as readonly string[]).includes(isMaker(provider) ? 'claude' : provider));
 }
 
 

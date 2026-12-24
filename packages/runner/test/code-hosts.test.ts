@@ -1,6 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { parseRemote, pushArgs, GitHubCodeHost, AzureDevOpsCodeHost, CodeHostError } from '../src/code-hosts.js';
 import { commitAll, createWorktree } from '../src/git.js';
@@ -118,6 +120,42 @@ describe('GitHubCodeHost', () => {
     const api = fakeApi({ [`PATCH ${GH}/repos/acme/api/pulls/7`]: () => ({ status: 200, body: {} }) });
     await host(api).updatePullRequest({ url: 'https://github.com/acme/api/pull/7', body: 'new body' });
     expect(api.calls[0]).toMatchObject({ method: 'PATCH', body: { body: 'new body' } });
+  });
+
+  it('fetches with its own token, so a job starts when git on this computer has no saved sign-in', async () => {
+    const upstream = tempRepo();
+    const bare = tempDir('rn-bare-');
+    sh(bare, 'clone', '-q', '--bare', upstream, '.');
+    sh(bare, 'update-server-info');
+    const basic = `Basic ${Buffer.from('x-access-token:ghp_good').toString('base64')}`;
+    const web = createServer((req, res) => {
+      if (req.headers.authorization?.toLowerCase() !== basic.toLowerCase()) return void res.writeHead(401, { 'www-authenticate': 'Basic realm="git"' }).end();
+      const file = join(bare, decodeURIComponent(new URL(req.url!, 'http://x').pathname));
+      if (!existsSync(file) || !statSync(file).isFile()) return void res.writeHead(404).end();
+      res.end(readFileSync(file));
+    });
+    await new Promise<void>(r => web.listen(0, '127.0.0.1', r));
+    try {
+      const clone = tempDir('rn-clone-');
+      sh(clone, 'clone', '-q', upstream, '.');
+      const pushUrl = 'https://me@git.test/api.git';
+      sh(clone, 'remote', 'set-url', 'origin', pushUrl);
+      sh(clone, 'config', `url.http://127.0.0.1:${(web.address() as AddressInfo).port}/.insteadOf`, 'https://me@git.test/api.git');
+      sh(clone, 'config', 'credential.helper', '');
+      const ref = '+refs/heads/main:refs/remotes/origin/main';
+      const host = (token: string) => new GitHubCodeHost({ target, token, pushUrl, fetchImpl: fakeApi({}).fetchImpl, apiBase: GH });
+      sh(clone, 'update-ref', '-d', 'refs/remotes/origin/main');
+      await host('ghp_good').fetch({ repoPath: clone, ref });
+      expect(sh(clone, 'rev-parse', 'origin/main')).toBe(sh(upstream, 'rev-parse', 'HEAD'));
+      const err = await host('ghp_badsecret').fetch({ repoPath: clone, ref }).catch(e => e as Error);
+      expect((err as Error).message).toMatch(/^unauthorized: the token for github was refused/);
+      expect((err as Error).message).not.toContain('ghp_badsecret');
+      // Another remote never gets the token.
+      sh(clone, 'remote', 'set-url', 'origin', `http://127.0.0.1:${(web.address() as AddressInfo).port}/`);
+      await expect(host('ghp_good').fetch({ repoPath: clone, ref })).rejects.toThrow(/^git on this computer could not sign in to fetch main\. Run git fetch in /);
+    } finally {
+      web.close();
+    }
   });
 
   it('a failed push is a named error that never contains the token', async () => {

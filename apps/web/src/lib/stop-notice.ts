@@ -1,11 +1,27 @@
 import type { JobState } from '@runner-next/core';
 
+const REFUSED_TOKEN = /^(?:unauthorized|no_credential|no_access): (.*)/;
+
+/** What the code host said about the runner's token, when that is what kept the job from starting. */
+export const refusedToken = (job: Pick<JobState, 'reason' | 'reasonDetail'>): string | null =>
+  job.reason === 'preflight_failed' ? REFUSED_TOKEN.exec(job.reasonDetail ?? '')?.[1] ?? null : null;
+
+/** What kept a job from starting, with what to do: a refused token, a machine check of the repo, or the runner's own words. */
+function startProblem(why: string): string {
+  const token = REFUSED_TOKEN.exec(why);
+  if (token) return `${token[1]}. Save a working token in Settings, under Code host, then press Retry.`;
+  if (why.startsWith('$ ')) return `the check \`${why.slice(2)}\` failed. Fix it, then press Retry. Its output is under More, in History.`;
+  if (/start a new job$/.test(why)) return `${why}.`;
+  return `${why.replace(/\.$/, '')}. ${/\. Run /.test(why) ? 'Then' : 'Fix it, then'} press Retry.`;
+}
+
 /** What the operator must do about a stop the runner reported with a detail, or null when the reason says enough. */
 export function stopNotice(job: Pick<JobState, 'status' | 'phase' | 'reason' | 'reasonDetail'>): string | null {
   if (job.status !== 'needs_input' || !job.reasonDetail || job.reason === 'ui_check_by_operator') return null;
   if (job.reason === 'branch_moved') return `The PR branch has commits from elsewhere (${job.reasonDetail.slice(0, 7)}); pull them into the job or start a new job`;
   const why = job.reasonDetail.split('\n')[0]!;
   if (job.reason === 'usage_limit') return `The agent's account hit its usage limit. Retry when it has reset. (${why})`;
+  if (job.reason === 'preflight_failed') return `The job could not start: ${startProblem(why)}`;
   return job.phase === 'ui_check' ? `The browser check could not start: ${why}` : why;
 }
 
@@ -30,7 +46,7 @@ const sentence = (s: string) => `${s.charAt(0).toUpperCase()}${s.slice(1)}${/[.!
 /** Where the check in the operator's Chrome stands while the job waits for it (plan 28); null when only the usual words apply. */
 export function operatorCheckNotice(job: Pick<JobState, 'reasonDetail' | 'terminal' | 'uiCheckAutoStart' | 'uiCheckBlocked'>): OperatorCheckNotice | null {
   if (job.terminal?.purpose === 'ui_check') {
-    return { blocked: false, title: 'Claude is checking this change in your Chrome', text: 'Watch it in the Terminal tab. The job goes on when the check is recorded.' };
+    return { blocked: false, title: 'This change is being checked in your Chrome', text: 'Watch it under More, in Terminal. The job goes on when the check is recorded.' };
   }
   if (job.uiCheckBlocked) {
     const [title, text] = BLOCKED[job.uiCheckBlocked.reason] ?? BLOCKED.no_result!;

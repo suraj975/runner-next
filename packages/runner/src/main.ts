@@ -23,7 +23,7 @@ export { codexHome };
 export function createAdapters(cfg: RunnerConfig): Record<string, ProviderAdapter> {
   return {
     ...(cfg.providers.claude ? { claude: new ClaudeAdapter() } : {}),
-    ...(cfg.providers.codex ? { codex: new CodexAdapter({ codexHome: codexHome(cfg), ...win()?.codexOptions }) } : {}),
+    ...(cfg.providers.codex ? { codex: new CodexAdapter({ codexHome: codexHome(cfg), ownHome: process.env.CODEX_HOME ?? join(homedir(), '.codex'), ...win()?.codexOptions }) } : {}),
   };
 }
 

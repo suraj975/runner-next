@@ -48,5 +48,7 @@ describe('mcpServersFor', () => {
     expect(mcpServersFor(all, 'fix', 'codex').map(s => s.name)).toEqual(['a']);
     expect(mcpServersFor(all, 'review', 'claude')).toEqual([]);
     expect(mcpServersFor(all, 'analysis', 'pi')).toEqual([]);
+    // Claude Code runs another maker's models, so it takes Claude's servers.
+    expect(mcpServersFor(all, 'analysis', 'deepseek').map(s => s.name)).toEqual(['a']);
   });
 });

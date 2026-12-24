@@ -1,37 +1,44 @@
 import type { ModelInfo, PhaseAgent, ProviderName } from '@runner-next/core';
-import { splitEffort, withEffort } from '@runner-next/core';
+import { agentName, modelName, splitEffort, withEffort } from '@runner-next/core';
 import { ChevronDownIcon } from 'lucide-react';
+import type { ReactNode } from 'react';
 import { cn } from '../lib/utils';
 import type { AgentModels } from '../lib/api';
 import {
-  DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator,
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator,
   DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger,
 } from './shadcn/dropdown-menu';
 
 export type { AgentModels };
 
-const AGENT_NAMES: Record<ProviderName, string> = { claude: 'Claude', codex: 'Codex', pi: 'Pi' };
 /** The newest models stay in view; older ones wait under "More models". */
 const TOP = 4;
 const SAME = '__same';
 
+/** What the person calls it: a service they added has the name they gave it. */
+export const agentLabel = (agents: AgentModels[], provider: ProviderName) => agents.find(a => a.provider === provider)?.label ?? agentName(provider);
+
 export function describeAgent(agents: AgentModels[], choice: PhaseAgent): string {
   const { id, effort } = splitEffort(choice.provider, choice.model);
-  const model = agents.find(a => a.provider === choice.provider)?.models.find(m => m.id === id);
-  const name = model?.label ?? (id || 'its default model');
-  return `${AGENT_NAMES[choice.provider]} · ${name}${effort ? ` · ${effort}` : ''}`;
+  const model = agents.find(a => a.provider === choice.provider)?.models.find(m => (id ? m.id === id : m.isDefault));
+  const name = model?.label ?? (choice.provider === 'codex' && id ? modelName('codex', id) : id || 'its default model');
+  return `${agentLabel(agents, choice.provider)} · ${name}${effort ? ` · ${effort}` : ''}`;
 }
 
 /**
  * Picks an agent and one of its models from the lists the runner reported. `sameAs` adds "Same as the job" (null);
  * `liveProvider` is the agent running the phase now: another agent can only take over from the next phase run.
+ * `project` is where the work happens: a maker that may not work there is shown and cannot be picked. `trigger` opens
+ * the list in place of the usual button.
  */
-export function ModelPicker({ label, agents, value, sameAs, liveProvider, onChange, className }: {
+export function ModelPicker({ label, agents, value, sameAs, liveProvider, project, trigger, onChange, className }: {
   label: string;
   agents: AgentModels[];
   value: PhaseAgent | null;
   sameAs?: PhaseAgent;
   liveProvider?: ProviderName;
+  project?: { id: string; name: string } | null;
+  trigger?: ReactNode;
   onChange: (choice: PhaseAgent | null) => void;
   className?: string;
 }) {
@@ -50,8 +57,8 @@ export function ModelPicker({ label, agents, value, sameAs, liveProvider, onChan
     onChange({ provider, model: withEffort(id, keep) });
   };
 
-  const item = (provider: ProviderName, m: ModelInfo) => (
-    <DropdownMenuRadioItem key={m.id} value={`${provider}|${m.id}`} className="items-start py-1.5">
+  const item = (provider: ProviderName, m: ModelInfo, off: boolean) => (
+    <DropdownMenuRadioItem key={m.id} value={`${provider}|${m.id}`} disabled={off} className="items-start py-1.5">
       <span className="min-w-0">
         <span className="block text-[13px] text-ink-900">
           {m.label}
@@ -64,37 +71,41 @@ export function ModelPicker({ label, agents, value, sameAs, liveProvider, onChan
 
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger aria-label={label}
+      {trigger ? <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger> : <DropdownMenuTrigger aria-label={label}
         className={cn('inline-flex h-8 max-w-full items-center gap-1.5 rounded-md border border-ink-300 bg-white px-2.5 text-[13px] text-ink-900 hover:border-ink-400 focus-visible:border-brand focus-visible:ring-2 focus-visible:ring-brand-soft focus-visible:outline-none', className)}>
         <span className="truncate">{value ? describeAgent(agents, value) : `Same as the job${sameAs ? ` · ${describeAgent(agents, sameAs)}` : ''}`}</span>
         <ChevronDownIcon className="ml-auto size-3.5 shrink-0 text-ink-500" aria-hidden />
-      </DropdownMenuTrigger>
+      </DropdownMenuTrigger>}
       <DropdownMenuContent align="start" className="max-h-[70vh] w-80 overflow-y-auto">
         <DropdownMenuRadioGroup value={selected} onValueChange={pick}>
           {sameAs && <>
             <DropdownMenuRadioItem value={SAME} className="text-[13px]">Same as the job</DropdownMenuRadioItem>
             <DropdownMenuSeparator />
           </>}
-          {agents.map((a, i) => (
-            <div key={a.provider} role="group" aria-label={AGENT_NAMES[a.provider]}>
+          {agents.map((a, i) => {
+            const off = Boolean(project && a.repoIds && !a.repoIds.includes(project.id));
+            return (
+            <div key={a.provider} role="group" aria-label={agentLabel(agents, a.provider)}>
               {i > 0 && <DropdownMenuSeparator />}
               <DropdownMenuLabel className="flex items-center justify-between text-[11px] font-semibold tracking-[0.06em] text-ink-500 uppercase">
-                {AGENT_NAMES[a.provider]}
+                {agentLabel(agents, a.provider)}
+                {off && <span className="font-normal tracking-normal normal-case">not {project!.name}</span>}
                 {a.source === 'builtin' && <span className="font-normal tracking-normal normal-case" title="No runner has reported this agent's own list yet">Built-in list</span>}
               </DropdownMenuLabel>
-              {a.models.slice(0, TOP).map(m => item(a.provider, m))}
+              {a.models.slice(0, TOP).map(m => item(a.provider, m, off))}
               {a.models.length > TOP && (
                 <DropdownMenuSub>
                   <DropdownMenuSubTrigger className="pl-8 text-[13px] text-ink-600">More models</DropdownMenuSubTrigger>
                   <DropdownMenuSubContent className="max-h-[60vh] w-72 overflow-y-auto">
                     <DropdownMenuRadioGroup value={selected} onValueChange={pick}>
-                      {a.models.slice(TOP).map(m => item(a.provider, m))}
+                      {a.models.slice(TOP).map(m => item(a.provider, m, off))}
                     </DropdownMenuRadioGroup>
                   </DropdownMenuSubContent>
                 </DropdownMenuSub>
               )}
             </div>
-          ))}
+            );
+          })}
         </DropdownMenuRadioGroup>
         {efforts.length > 0 && <>
           <DropdownMenuSeparator />
@@ -104,6 +115,8 @@ export function ModelPicker({ label, agents, value, sameAs, liveProvider, onChan
             {efforts.map(e => <DropdownMenuRadioItem key={e} value={e} className="text-[13px]">{e}</DropdownMenuRadioItem>)}
           </DropdownMenuRadioGroup>
         </>}
+        <DropdownMenuSeparator />
+        <DropdownMenuItem asChild className="text-[13px] text-brand-text"><a href="#/settings/models">Connect another model</a></DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   );

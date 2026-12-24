@@ -57,7 +57,7 @@ describe('Repos', () => {
     const access = await within(card).findByRole('group', { name: 'Allowed domains of Admin-App' });
     await waitFor(() => expect(within(access).getAllByRole('listitem').map(c => c.textContent)).toEqual(['pkgs.dev.azure.com', 'nodejs.org', 'registry.npmjs.org']));
     expect(access.textContent).toContain('3 domains: 2 allowed in all repos, 1 only here.');
-    expect(within(access).getByRole('link', { name: 'Edit in Settings' }).getAttribute('href')).toBe('#/settings');
+    expect(within(access).getByRole('link', { name: 'Edit in Settings' }).getAttribute('href')).toBe('#/settings/access');
 
     fireEvent.click(within(card).getByRole('button', { name: 'Edit' }));
     const block = within(screen.getByRole('region', { name: 'Edit admin-app' })).getByRole('group', { name: 'Access' });
@@ -116,13 +116,13 @@ describe('Repos', () => {
     fireEvent.keyDown(within(block).getByRole('button', { name: 'Default agent' }), { key: 'Enter' });
     fireEvent.click(screen.getByRole('menuitemradio', { name: /Opus 5\.6/ }));
     fireEvent.keyDown(within(block).getByRole('button', { name: 'Default review agent' }), { key: 'Enter' });
-    fireEvent.click(screen.getByRole('menuitemradio', { name: /GPT-6\.1 Sol/ }));
+    fireEvent.click(screen.getByRole('menuitemradio', { name: /GPT-6\.2 Sol/ }));
     fireEvent.click(within(block).getByRole('switch', { name: /^Autopilot/ }));
     fireEvent.click(within(block).getByRole('switch', { name: /^Subagents/ }));
     fireEvent.click(within(form).getByRole('button', { name: 'Save revision' }));
     await waitFor(() => expect(updateRepo).toHaveBeenCalled());
     expect((updateRepo.mock.calls[0]![1] as { profile: unknown }).profile).toMatchObject({
-      jobDefaults: { agent: 'claude:opus', review: 'codex:gpt-6.1-sol', autopilot: true, subagents: true },
+      jobDefaults: { agent: 'claude:opus', review: 'codex:gpt-6.2-sol', autopilot: true, subagents: true },
     });
   });
 

@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
 import { RUNNER_CONNECTION_SECRETS } from '@runner-next/core';
-import { api, type JiraConnection, type RunnerSecret, type RunnerView } from '../lib/api';
-import { Button, Card, ErrorText, Select, inputClass } from './ui';
+import { api, type JiraConnection, type RunnerSecret, type RunnerView, type TicketToolId, type TicketToolsView } from '../lib/api';
+import { TOOLS, TOOL_ORDER } from '../lib/ticket-tools';
+import { ConnectTool } from './ConnectTool';
+import { Button, ErrorText, Panel, Select, inputClass } from './ui';
 
 const LABEL: Record<(typeof RUNNER_CONNECTION_SECRETS)[number], { label: string; hint: string; secret: boolean }> = {
   GITHUB_TOKEN: { label: 'GitHub token', hint: 'Left unset, the runner uses your gh login.', secret: true },
@@ -16,30 +18,60 @@ function Where({ from }: { from: 'saved' | 'environment' | 'missing' | 'pending'
   return <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${tone}`}>{text}</span>;
 }
 
-/** Jira, the code host token and the test login, set here or in the env files; a value is never shown (plan 35). */
-export function Connections() {
+/** The tools a job can start from, several at once; nothing is written to them (plan 72). */
+export function TicketToolsCard() {
+  const [view, setView] = useState<TicketToolsView | null>(null);
+  const [open, setOpen] = useState<TicketToolId | null>(null);
+  const [said, setSaid] = useState<{ tool: TicketToolId; text: string } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const load = () => api.ticketTools().then(setView).catch(e => setError(String((e as Error).message ?? e)));
+  useEffect(() => { void load(); }, []);
   return (
-    <div className="space-y-4">
-      <JiraCard />
-      <RunnerSecretsCard />
-    </div>
+    <Panel title="Ticket tools" description="Where a job's ticket can come from. Connect the ones you use; you can have several. Tickets are only read.">
+      <ul className="-my-2 divide-y divide-ink-200">
+        {view && TOOL_ORDER.map(id => {
+          const connected = view.tools.find(t => t.id === id)?.connected ?? false;
+          return (
+            <li key={id} aria-label={TOOLS[id].name} className="space-y-3 py-3">
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm font-medium text-ink-900">{TOOLS[id].name}</p>
+                  <p className="text-[13px] text-ink-500">{said?.tool === id ? said.text : TOOLS[id].needs}</p>
+                </div>
+                {connected && <span className="text-[13px] font-medium text-emerald-700">Connected</span>}
+                <Button type="button" aria-expanded={open === id} aria-label={`${open === id ? 'Close' : connected ? 'Change' : 'Connect'} ${TOOLS[id].name}`} onClick={() => setOpen(open === id ? null : id)}>
+                  {open === id ? 'Close' : connected ? 'Change' : 'Connect'}
+                </Button>
+              </div>
+              {open === id && (id === 'jira' ? <JiraForm onChange={() => void load()} /> : (
+                <div className="space-y-3">
+                  <ConnectTool tool={id} action={connected ? 'Replace' : 'Connect'} onConnected={v => { setView(v); setOpen(null); setSaid({ tool: id, text: `Works: signed in as ${v.as}` }); setError(null); }} />
+                  {connected && <Button type="button" onClick={() => void api.disconnectTicketTool(id).then(v => { setView(v); setOpen(null); setSaid(null); }).catch(e => setError(String((e as Error).message ?? e)))}>Remove the token</Button>}
+                </div>
+              ))}
+            </li>
+          );
+        })}
+      </ul>
+      <p className="mt-4 text-xs leading-5 text-ink-500">Another tool: paste the ticket's text on New job.</p>
+      <ErrorText error={error} />
+    </Panel>
   );
 }
 
-function JiraCard() {
+function JiraForm({ onChange }: { onChange: () => void }) {
   const [jira, setJira] = useState<JiraConnection | null>(null);
   const [baseUrl, setBaseUrl] = useState('');
   const [email, setEmail] = useState('');
   const [token, setToken] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [tested, setTested] = useState<string | null>(null);
-  const run = (p: Promise<JiraConnection>) => p.then(j => { setJira(j); setError(null); }).catch(e => setError(String((e as Error).message ?? e)));
+  const run = (p: Promise<JiraConnection>) => p.then(j => { setJira(j); setError(null); onChange(); }).catch(e => setError(String((e as Error).message ?? e)));
   useEffect(() => {
     api.jira().then(j => { setJira(j); setBaseUrl(j.site?.baseUrl ?? ''); setEmail(j.site?.email ?? ''); }).catch(e => setError(String((e as Error).message ?? e)));
   }, []);
-  if (!jira) return <Card title="Jira"><ErrorText error={error} /></Card>;
+  if (!jira) return <ErrorText error={error} />;
   return (
-    <Card title="Jira" description="Tickets are read from Jira when a job starts from a key.">
       <div className="space-y-4">
         {jira.site?.from === 'config'
           ? <p className="text-sm text-ink-700">{jira.site.baseUrl} as {jira.site.email}, set in the control plane config file.</p>
@@ -61,11 +93,11 @@ function JiraCard() {
         </div>
         <ErrorText error={error} />
       </div>
-    </Card>
   );
 }
 
-function RunnerSecretsCard() {
+/** The code host token and the test login, set here or in the runner's env file; a value is never shown (plan 35). */
+export function CodeHostCard() {
   const [runners, setRunners] = useState<RunnerView[] | null>(null);
   const [runnerId, setRunnerId] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -73,7 +105,7 @@ function RunnerSecretsCard() {
   useEffect(() => { void load(); }, []);
   const runner = runners?.find(r => r.id === runnerId);
   return (
-    <Card title="Code host and test login" description="Kept by the runner in its own store (the macOS keychain), never in the database. A value saved here wins over the env file.">
+    <Panel title="Code host" description="The token pull requests are opened with, and a test login for the browser check. Kept by the runner in its own store (the macOS keychain), never in the database. A value saved here wins over the env file.">
       {runners !== null && runners.length === 0 && <p className="text-sm text-ink-600">No runner has connected yet. Start one, then set these here.</p>}
       {runners && runners.length > 1 && (
         <label className="mb-3 block text-xs font-medium text-ink-600">Runner
@@ -84,7 +116,7 @@ function RunnerSecretsCard() {
         <SecretRow key={name} runnerId={runner.id} name={name} secret={runner.secrets.find(s => s.name === name) ?? null} onChange={() => void load()} onError={setError} />
       ))}</div>}
       <ErrorText error={error} />
-    </Card>
+    </Panel>
   );
 }
 

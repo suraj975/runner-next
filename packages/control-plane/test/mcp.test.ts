@@ -107,7 +107,7 @@ describe('MCP server', () => {
   it('a stale gate subject is a tool error that names the code, and the current subject approves', async () => {
     s = testServer();
     const c = await connect(s.userToken);
-    const id = (await call(c, 'job_create', { ticketKey: 'BOT-2', repoId: 'repo-1' })).json.job.id;
+    const id = (await call(c, 'job_create', { ticketKey: 'BOT-2', repoId: 'repo-1', ticketText: 'x' })).json.job.id;
     toPlanGate(id);
     const got = await call(c, 'job_get', { jobId: id });
     expect(got.json).toMatchObject({ gateSubject: 'plan@1', planSummary: 'Add a greeting' });
@@ -144,7 +144,7 @@ describe('MCP server', () => {
   it('job_wait returns when the job reaches a waiting status, or on timeout with the current state', async () => {
     s = testServer();
     const c = await connect(s.userToken);
-    const id = (await call(c, 'job_create', { ticketKey: 'BOT-3', repoId: 'repo-1' })).json.job.id;
+    const id = (await call(c, 'job_create', { ticketKey: 'BOT-3', repoId: 'repo-1', ticketText: 'x' })).json.job.id;
     const quick = await call(c, 'job_wait', { jobId: id, until: ['waiting'], timeoutSeconds: 0.2 });
     expect(quick.json).toMatchObject({ reached: false, job: { status: 'queued' } });
     setTimeout(() => toPlanGate(id), 100);
@@ -155,7 +155,7 @@ describe('MCP server', () => {
   it('job_approve approves the current gate bound to its subject; pause and resume work by name', async () => {
     s = testServer();
     const c = await connect(s.userToken);
-    const id = (await call(c, 'job_create', { ticketKey: 'BOT-5', repoId: 'repo-1' })).json.job.id;
+    const id = (await call(c, 'job_create', { ticketKey: 'BOT-5', repoId: 'repo-1', ticketText: 'x' })).json.job.id;
     expect((await call(c, 'job_pause', { jobId: id })).json.job.status).toBe('paused');
     expect((await call(c, 'job_resume', { jobId: id })).json.job.status).toBe('queued');
     expect((await call(c, 'job_approve', { jobId: id, subject: 'plan@1' })).text).toMatch(/^wrong_gate: /);
@@ -180,7 +180,7 @@ describe('MCP server', () => {
   it('job_activity returns the live transcript', async () => {
     s = testServer();
     const c = await connect(s.userToken);
-    const id = (await call(c, 'job_create', { ticketKey: 'BOT-4', repoId: 'repo-1' })).json.job.id;
+    const id = (await call(c, 'job_create', { ticketKey: 'BOT-4', repoId: 'repo-1', ticketText: 'x' })).json.job.id;
     s.store.appendActivity(id, null, [{ kind: 'text', payload: { text: 'reading the router' } }], 't');
     expect((await call(c, 'job_activity', { jobId: id })).json.items).toEqual([expect.objectContaining({ kind: 'text', payload: { text: 'reading the router' } })]);
   });
@@ -188,7 +188,7 @@ describe('MCP server', () => {
   it('job_comments lists your drafts, and sendBackToFix with an unknown id is named', async () => {
     s = testServer();
     const c = await connect(s.userToken);
-    const id = (await call(c, 'job_create', { ticketKey: 'BOT-5', repoId: 'repo-1' })).json.job.id;
+    const id = (await call(c, 'job_create', { ticketKey: 'BOT-5', repoId: 'repo-1', ticketText: 'x' })).json.job.id;
     s.store.comments.create(id, { file: 'a.ts', startLine: 1, endLine: 1, commit: 'abc', quote: 'x', body: 'rename x' }, { kind: 'user', id: 'alice' }, 't');
     expect((await call(c, 'job_comments', { jobId: id })).json.comments).toEqual([expect.objectContaining({ file: 'a.ts', body: 'rename x', status: 'draft' })]);
     const r = await call(c, 'job_command', { jobId: id, command: { type: 'sendBackToFix', commentIds: ['nope'] } });
@@ -198,7 +198,7 @@ describe('MCP server', () => {
   it('updatePlan needs no message id, and before the push approval it is refused by name (plan 48)', async () => {
     s = testServer();
     const c = await connect(s.userToken);
-    const id = (await call(c, 'job_create', { ticketKey: 'BOT-6', repoId: 'repo-1' })).json.job.id;
+    const id = (await call(c, 'job_create', { ticketKey: 'BOT-6', repoId: 'repo-1', ticketText: 'x' })).json.job.id;
     const r = await call(c, 'job_command', { jobId: id, command: { type: 'updatePlan', body: 'Show the rejection reason', then: 'fix' } });
     expect(r.text).toMatch(/^not_allowed_in_status:/);
   });

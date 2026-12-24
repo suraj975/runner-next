@@ -7,6 +7,7 @@ import {
 import type { Dispatcher } from './dispatch.js';
 import type { EventStore } from './store.js';
 import type { LeaseStore } from './leases.js';
+import { MakerStore } from './makers.js';
 import { SessionStore, registerSessionRoutes, type SessionAsk } from './sessions.js';
 import { HttpError, authenticate, authenticateScoped, type TokenStore } from './auth.js';
 import { openSse, type EventBus } from './sse.js';
@@ -14,7 +15,7 @@ import { jobCard } from './cards.js';
 import type { ControlPlaneConfig } from './config.js';
 import type { Db } from './db.js';
 import { RepoStore, registerRepoRoutes } from './repos.js';
-import { addTicket, createJob, runCommand } from './operations.js';
+import { ticketAddresses, addTicket, createJob, runCommand } from './operations.js';
 import { registerMcpRoute } from './mcp.js';
 import { bearerFromProtocols, registerTerminalRoutes, TerminalHub } from './terminal.js';
 import { registerSkillRoutes, SkillLibrary } from './skills.js';
@@ -23,7 +24,7 @@ import { McpServerStore, registerMcpServerRoutes } from './mcp-servers.js';
 import { ConnectorRequests, RunnerRequests, jiraFollowers, registerConnectorRoutes } from './connectors.js';
 import { registerUiCheckRoutes } from './ui-checks.js';
 import { registerCommentRoutes } from './comments.js';
-import type { TrackerSource } from './jira/tracker.js';
+import { registerTicketRoutes, type TicketTools } from './tickets/tools.js';
 import { registerConnectionRoutes, type JiraConnection } from './jira/connection.js';
 import { registerUploadRoutes, UploadStore } from './uploads.js';
 import type { RunnerSecrets } from './secrets.js';
@@ -41,7 +42,7 @@ export interface ServerDeps {
   newId: () => string;
   leases: LeaseStore;
   db: Db;
-  tracker: TrackerSource;
+  tickets: TicketTools;
   jira: JiraConnection;
   terminals?: TerminalHub;
   secrets: RunnerSecrets;
@@ -82,7 +83,7 @@ export function requireJob(store: EventStore, id: string): JobState {
 export function buildServer(deps: ServerDeps): FastifyInstance {
   const { dispatcher, store, tokens, bus, config, newId } = deps;
   // Live streams (SSE, terminals) never end on their own; shutting down closes them rather than waiting.
-  const app = Fastify({ logger: false, bodyLimit: 4 * 1024 * 1024, forceCloseConnections: true });
+  const app = Fastify({ logger: false, bodyLimit: 4 * 1024 * 1024, forceCloseConnections: true, routerOptions: { maxParamLength: 500 } });
 
   app.decorateRequest('actor', null as never);
   app.decorateRequest('jobScope', null);
@@ -160,6 +161,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   app.post('/auth/codes', async req => ({ code: tokens.createSignInCode(req.actor.id, new Date()) }));
 
   const repos = new RepoStore(deps.db);
+  const makers = new MakerStore(deps.db);
   registerRepoRoutes(app, repos);
   const skillLibrary = new SkillLibrary(deps.db);
   const skillTemplates = new SkillTemplateStore(deps.db);
@@ -167,13 +169,15 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   registerSkillTemplateRoutes(app, { templates: skillTemplates, clock: () => new Date().toISOString() });
   const mcpServers = new McpServerStore(deps.db);
   registerMcpServerRoutes(app, { servers: mcpServers, clock: () => new Date().toISOString() });
+  registerTicketRoutes(app, { tickets: deps.tickets, store });
   registerConnectionRoutes(app, deps.jira, jiraFollowers({ jira: deps.jira, servers: mcpServers, secrets: deps.secrets, store, clock: () => new Date().toISOString() }));
   registerConnectorRoutes(app, {
     requests: new ConnectorRequests(() => new Date().toISOString()), servers: mcpServers, secrets: deps.secrets, store, jira: deps.jira, repos, clock: () => new Date().toISOString(),
   });
   registerUiCheckRoutes(app, { store, dispatcher, repos, newId, clock: () => new Date().toISOString() });
   registerCommentRoutes(app, { store, clock: () => new Date().toISOString() });
-  registerTerminalRoutes(app, { hub: deps.terminals ?? new TerminalHub(store), leases: deps.leases, store });
+  const terminals = deps.terminals ?? new TerminalHub(store);
+  registerTerminalRoutes(app, { hub: terminals, leases: deps.leases, store });
   const uploads = new UploadStore(deps.db);
   registerUploadRoutes(app, { store, uploads, newId, clock: () => new Date().toISOString() });
   registerNotificationRoutes(app, { notifications: deps.notifications });
@@ -183,32 +187,32 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   registerLinkRuleRoutes(app, { rules: linkRules, clock: () => new Date().toISOString() });
   const lessons = new Lessons(deps.db, repos, newId);
   registerLessonRoutes(app, { lessons, clock: () => new Date().toISOString() });
-  registerSessionRoutes(app, { sessions: sessionStore, tokens, repos, requests: new RunnerRequests<SessionAsk>(() => new Date().toISOString(), id => new HttpError(404, `no session request ${id}`, 'session_request_not_found')), runners: () => store.claudeSetups(), uploads, newId, clock: () => new Date().toISOString(), jiraUrl: () => deps.jira.baseUrl(),
+  registerSessionRoutes(app, { sessions: sessionStore, tokens, repos, makers, requests: new RunnerRequests<SessionAsk>(() => new Date().toISOString(), id => new HttpError(404, `no session request ${id}`, 'session_request_not_found')), runners: () => store.claudeSetups(), uploads, newId, clock: () => new Date().toISOString(), jiraUrl: () => deps.jira.baseUrl(),
     job: id => {
       const j = store.load(id as JobId);
       return j && { id: j.id, ticketKey: j.ticketKey, alsoCovers: j.alsoCovers, repoId: j.repoId, title: jobCard(store, j).title, status: j.status, phase: j.phase };
     },
     links: repoId => ({ jira: deps.jira.baseUrl(), projects: store.ticketProjects(), code: repoId ? store.repoWeb(repoId) : null, rules: linkRules.list(), jobProjects: store.jobProjects() }) });
-  const ops = { dispatcher, store, config, repos, newId, tracker: deps.tracker, uploads };
+  const ops = { dispatcher, store, config, repos, makers, newId, tickets: deps.tickets, uploads };
 
   registerMcpRoute(app, { ...ops, bus, leases: deps.leases, skillLibrary, skillTemplates, mcpServers, secrets: deps.secrets, allowedDomains, lessons, sessions: sessionStore });
 
   // The pipelines as a new job runs them, ending in the PR approval.
   app.get('/templates', async () => ({ templates: Object.keys(TEMPLATES).map(templateId => templateFor({ templateId, prGate: true })) }));
 
-  app.get('/models', async () => ({ agents: store.agentModels() }));
+  app.get('/models', async () => ({ agents: [...store.agentModels(), ...makers.agentModels()] }));
 
   app.post('/jobs', async (req, reply) => reply.status(201).send(await createJob(ops, req.body, req.actor)));
 
   app.get('/jobs', async (req) => {
     const q = z.object({ status: z.enum(JOB_STATUSES as [JobStatus, ...JobStatus[]]).optional(), repoId: z.string().optional(), ticketKey: z.string().optional() }).parse(req.query);
     const jobs = store.listJobs(q);
-    return { jobs, cards: Object.fromEntries(jobs.map(j => [j.id, jobCard(store, j)])) };
+    return { jobs, cards: Object.fromEntries(jobs.map(j => [j.id, jobCard(store, j, terminals.times(j.id))])) };
   });
 
   app.get<{ Params: { id: string } }>('/jobs/:id', async (req) => {
     const job = requireJob(store, req.params.id);
-    return { ...jobView(deps, job), fromSession: sessionStore.madeFrom(job.id, req.actor.id), links: { jira: deps.jira.baseUrl(), projects: store.ticketProjects(), code: store.repoWeb(job.repoId), rules: linkRules.list(), jobProjects: store.jobProjects() } };
+    return { ...jobView(deps, job), fromSession: sessionStore.madeFrom(job.id, req.actor.id), links: { jira: deps.jira.baseUrl(), projects: store.ticketProjects(), code: store.repoWeb(job.repoId), rules: linkRules.list(), jobProjects: store.jobProjects(), tickets: ticketAddresses(store, job.id) } };
   });
 
   app.post<{ Params: { id: string } }>('/jobs/:id/commands', async (req) => runCommand(ops, req.params.id, req.body, req.actor));

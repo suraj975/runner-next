@@ -1,5 +1,6 @@
 import { awaitsOperatorCheck, unsentPrComments, type JobState, type Template } from '@runner-next/core';
 import type { JobCard } from './api';
+import { checkRuns } from './check-progress';
 import { inAppWords } from './desktop';
 
 export interface Column { id: string; title: string; kind: 'phase' | 'gate' | 'needs_you' | 'done'; jobs: JobState[] }
@@ -36,18 +37,25 @@ export function groupJobs(jobs: JobState[], templates: Template[]): Column[] {
   const needsYou: Column = { id: NEEDS_YOU, title: 'Needs you', kind: 'needs_you', jobs: [] };
   const done: Column = { id: DONE, title: 'Done', kind: 'done', jobs: [] };
   for (const job of newestFirst(jobs)) {
-    if (job.status === 'waiting' || job.status === 'needs_input') needsYou.jobs.push(job);
-    else if (job.status === 'done' || job.status === 'cancelled') done.jobs.push(job);
-    else (byId.get(job.phase ?? '') ?? needsYou).jobs.push(job);
+    const group = jobGroup(job);
+    if (group === 'needs_you') needsYou.jobs.push(job);
+    else if (group === 'done') done.jobs.push(job);
+    else (byId.get(job.gate ?? job.phase ?? '') ?? needsYou).jobs.push(job);
   }
   return [...columns, needsYou, done];
 }
 
 export type Tone = 'wait' | 'fail' | 'run' | 'idle' | 'done';
-export type Group = 'needs_you' | 'running' | 'done';
+export type Group = 'needs_you' | 'running' | 'in_review' | 'done';
 
+/** A pull request its reviewers have: nothing to send to Fix, not merged and not abandoned. */
+const withReviewers = (job: JobState): boolean =>
+  job.status === 'waiting' && job.gate === 'pr_gate' && !!job.prUrl && !job.prUrl.startsWith('local://')
+  && (job.prState === 'open' || job.prState === null) && unsentPrComments(job).length === 0;
+
+/** A browser check that runs by itself and a pull request with its reviewers need nobody here, though the job's status says it waits. */
 export const jobGroup = (job: JobState): Group =>
-  job.status === 'waiting' || job.status === 'needs_input' ? 'needs_you' : job.status === 'done' || job.status === 'cancelled' ? 'done' : 'running';
+  checkRuns(job) ? 'running' : withReviewers(job) ? 'in_review' : job.status === 'waiting' || job.status === 'needs_input' ? 'needs_you' : job.status === 'done' || job.status === 'cancelled' ? 'done' : 'running';
 
 const VERB: Record<string, string> = { Read: 'Reading', Edit: 'Editing', MultiEdit: 'Editing', Write: 'Writing', Bash: 'Running', runner_check: 'Running', Grep: 'Searching for', Glob: 'Listing', WebFetch: 'Fetching', WebSearch: 'Searching the web for' };
 const shortTarget = (t: string) => t.startsWith('/') ? t.split('/').slice(-2).join('/') : t.length > 48 ? `${t.slice(0, 48)}…` : t;
@@ -61,8 +69,9 @@ export function stateLine(job: JobState, card: JobCard): { text: string; tone: T
     return { text: !job.prUrl || job.prUrl.startsWith('local://') ? 'Branch ready' : job.prState === 'merged' ? 'Pull request merged · mark complete' : `Pull request ${job.prState ?? 'open'}`, tone: 'wait' };
   }
   if (job.status === 'waiting') return { text: job.gate === 'push_gate' ? 'Ready to push' : job.gate === 'plan' ? 'Plan ready for approval' : `Waiting at ${human(job.gate ?? 'a gate')}`, tone: 'wait' };
+  if (checkRuns(job)) return { text: 'Browser check running', tone: 'run' };
   if (awaitsOperatorCheck(job)) return { text: inAppWords('Check it in your Chrome'), tone: 'wait' };
-  if (job.status === 'needs_input') return { text: `${TITLES[job.phase ?? ''] ?? human(job.phase ?? 'Job')}: ${human(job.reason ?? 'needs your input')}`, tone: 'fail' };
+  if (job.status === 'needs_input') return { text: `${TITLES[job.phase ?? ''] ?? human(job.phase ?? 'Job')}: ${job.reason === 'preflight_failed' ? 'could not start' : human(job.reason ?? 'needs your input')}`, tone: 'fail' };
   if (job.status === 'paused') return { text: 'Paused', tone: 'idle' };
   if (job.status === 'done') return { text: 'Done', tone: 'done' };
   if (job.status === 'cancelled') return { text: 'Cancelled', tone: 'idle' };

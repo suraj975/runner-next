@@ -1,10 +1,10 @@
 import { DesktopClosedNote } from '../components/DesktopApp';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { agentFor, awaitsOperatorCheck, templateFor, unsentPrComments, parseEntry, phaseEntry, resolveEnvironment, type ActionName, type Environment, type JobConfig, type JobState, type PhaseAgent, type PortHolder, type ProviderName } from '@runner-next/core';
+import { agentFor, agentName, awaitsOperatorCheck, templateFor, unsentPrComments, parseEntry, phaseEntry, resolveEnvironment, type ActionName, type Environment, type JobConfig, type JobState, type PhaseAgent, type PortHolder, type ProviderName } from '@runner-next/core';
 import { api, fileObjectUrl, uploadFile, uploadObjectUrl, type ActivityItem, type Command, type JobCard, type JobView, type OperatorComment, type StoredEvent } from '../lib/api';
 import { useJobs } from '../lib/useJobs';
+import { useStable } from '../lib/useStable';
 import type { Stop } from '../lib/transcript';
-import { StopNotice } from '../components/StopNotice';
 import { JobLessons } from '../components/LessonCard';
 import { operatorCheckNotice } from '../lib/stop-notice';
 import { inAppWords } from '../lib/desktop';
@@ -16,11 +16,15 @@ import { TITLES } from '../lib/board';
 import { useMedia } from '../lib/media';
 import { ActionBar, ProofLine } from '../components/ActionBar';
 import { DecisionStrip, JobTitleLine, StepRail, TicketKey } from '../components/JobBar';
+import { TurnCard } from '../components/TurnCard';
+import { turnOf } from '../lib/turn';
 import { LinksContext, type Links } from '../lib/links';
 import { replace, sessionPath } from '../lib/router';
 import { type FixOffer, ActivityStream, browserChecks, DownloadTimeline, operatorMessages, Timeline } from '../components/Activity';
 import { PlanView } from '../components/PlanView';
 import { TerminalPanel } from '../components/TerminalPanel';
+import { CheckProgress } from '../components/CheckProgress';
+import { checkRuns } from '../lib/check-progress';
 import { ChangesView, type ChangeSet, type CommentsProps } from '../components/ChangesView';
 import { EvidenceView, failuresToFixRoute } from '../components/EvidenceView';
 import { TicketView, type Downloads } from '../components/TicketView';
@@ -34,9 +38,10 @@ import { SkillsUsed } from '../components/SkillsUsed';
 import { Button, Chevron, ErrorText, Section, Switch, inputClass } from '../components/ui';
 import { Sheet as ShSheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '../components/shadcn/sheet';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/shadcn/tabs';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../components/shadcn/dropdown-menu';
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '../components/shadcn/resizable';
 import { cn } from '../lib/utils';
-import { ModelPicker } from '../components/ModelPicker';
+import { describeAgent, ModelPicker } from '../components/ModelPicker';
 import { QuestionPicker } from '../components/QuestionPicker';
 import { DomainRequest } from '../components/DomainRequest';
 import { Composer } from '../components/Composer';
@@ -44,7 +49,7 @@ import { useModels, CODEX_NO_SUBAGENTS } from '../lib/models';
 import type { AgentModels } from '../lib/api';
 import { useScrollFade } from '../lib/scroll-fade';
 import { phaseStates, type PhaseState } from '../lib/phase-states';
-import { workState } from '../lib/work-state';
+import { messageWaitsFor, workState } from '../lib/work-state';
 import { ThemePicker } from '../components/ThemePicker';
 
 const NO_PREVIEWS: JobState['previews'] = {};
@@ -232,6 +237,8 @@ export function JobPage({ id, file }: { id: string; file?: string }) {
     return r && r.state !== 'running' ? 'stopped' : null;
   }, [runs, jobStatus]);
 
+  const links = useStable<Links | null>(view?.links ? { ...view.links, branch: view.job.branch, jobId: id, files: changes?.set.files.filter(f => f.status !== 'deleted').map(f => f.path) ?? [] } : null);
+
   if (!view) return <div className="p-4"><ErrorText error={error} />{!error && <p className="text-sm text-ink-500">Loading…</p>}</div>;
   const { job, allowedActions } = view;
   const template = templateFor(job);
@@ -243,6 +250,7 @@ export function JobPage({ id, file }: { id: string; file?: string }) {
   const verification = (() => { try { return evidence.verification ? (JSON.parse(evidence.verification) as { status: string }).status : null; } catch { return null; } })();
   const working = job.status === 'running' && template.phases.find(p => p.id === job.phase)?.kind === 'agent';
   const card = cards[job.id] ?? NO_CARD;
+  const looker = agentName(card.terminal?.agent ?? '');
   const workNow = workState(job, events);
   const work = workNow && { ...workNow, tool: job.status === 'running' && card.now ? card.now.tool === 'runner_check' ? card.now.target : `${card.now.tool}${card.now.target ? ` ${card.now.target}` : ''}` : null };
   const title = card.title ?? job.ticketKey;
@@ -251,8 +259,8 @@ export function JobPage({ id, file }: { id: string; file?: string }) {
   const gateOpen = can('decideGate') && !!job.gate && !atPrGate && !!view.gateSubject;
   const summary: ProofItem[] = job.gate === 'push_gate' ? proof(evidence, job.headCommit, job.uiCheckSkippedBy)
     : job.gate === 'plan' ? [{ ok: null, text: `Plan revision ${job.planRevision}${job.planReadiness === 'needs_decision' ? ' · has decisions for you' : ''}` }] : [];
-  const status = working ? `Working · ${TITLES[job.phase ?? ''] ?? job.phase}` : job.status === 'waiting' ? `Waiting for you · ${TITLES[job.gate ?? ''] ?? job.gate ?? ''}`
-    : job.status === 'paused' ? 'Paused' : awaitsOperatorCheck(job) ? inAppWords('Waiting for you · check it in your Chrome') : job.status === 'needs_input' ? 'Stopped: needs your input' : job.status === 'done' ? 'Done' : job.status === 'cancelled' ? 'Cancelled' : job.status === 'queued' ? 'Queued for a runner' : '';
+  const status = job.pendingQuestionId ? 'Waiting for your answer' : working ? `Working · ${TITLES[job.phase ?? ''] ?? job.phase}` : job.status === 'waiting' ? `Waiting for you · ${TITLES[job.gate ?? ''] ?? job.gate ?? ''}`
+    : job.status === 'paused' ? 'Paused' : checkRuns(job) ? 'Browser check running' : awaitsOperatorCheck(job) ? inAppWords('Waiting for you · check it in your Chrome') : job.status === 'needs_input' ? job.reason === 'preflight_failed' ? 'Could not start: fix the problem above, then Retry' : 'Stopped: needs your input' : job.status === 'done' ? 'Done' : job.status === 'cancelled' ? 'Cancelled' : job.status === 'queued' ? 'Queued for a runner' : '';
 
   // Review comments get their own section, so a long review never pushes the chat out of view.
   const showComments = hasPullRequest(job) && (atPrGate || job.prCommentRounds.length > 0);
@@ -261,18 +269,19 @@ export function JobPage({ id, file }: { id: string; file?: string }) {
     { id: 'activity', label: 'Chat', icon: 'M4 5h16v11H9l-5 4z', badge: work ? <Dot tone="bg-blue-500 animate-pulse" /> : null },
     { id: 'plan', label: 'Plan', icon: 'M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01', badge: job.gate === 'plan' ? <Dot tone="bg-amber-500" /> : null },
     { id: 'changes', label: 'Changes', icon: 'M6 3v12M18 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM18 9a9 9 0 0 1-9 9', badge: changes ? <Count n={changes.set.files.length} /> : null },
-    { id: 'evidence', label: 'Evidence', icon: 'M12 3l8 4v5c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V7zM9 12l2 2 4-4', badge: verification ? <Dot tone={verification === 'pass' ? 'bg-emerald-500' : 'bg-rose-500'} /> : null },
+    { id: 'evidence', label: 'Proof', icon: 'M12 3l8 4v5c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V7zM9 12l2 2 4-4', badge: verification ? <Dot tone={verification === 'pass' ? 'bg-emerald-500' : 'bg-rose-500'} /> : null },
     ...(showComments ? [{ id: 'comments' as const, label: 'Review comments', icon: '', badge: unsentComments > 0 ? <Count n={unsentComments} /> : null }] : []),
     { id: 'ticket', label: 'Ticket', icon: '' },
     { id: 'terminal', label: 'Terminal', icon: 'M4 17l6-6-6-6M12 19h8', badge: job.terminal ? <Dot tone="bg-emerald-500" /> : null },
-    { id: 'config', label: 'Config', icon: '' },
-    { id: 'timeline', label: 'Timeline', icon: '' },
+    { id: 'timeline', label: 'History', icon: '' },
+    { id: 'config', label: 'Job settings', icon: '' },
   ];
   const sideTabs = wide ? tabs.filter(t => t.id !== 'activity') : tabs;
   const defaultTab: Tab = wide ? (job.gate === 'push_gate' ? 'evidence' : 'plan') : 'activity';
   const current: Tab = tab && sideTabs.some(t => t.id === tab) ? tab : defaultTab;
 
   const environment = resolveEnvironment(repoEnvs, job.config.environment);
+  const project = repoName ? { id: job.repoId, name: repoName } : null;
   const switchEnvironment = can('configure') ? (name: string) => { void send({ type: 'configure', config: { environment: name } }); } : undefined;
   // The environment leaves the browser check to the operator: the apps bar sits under that heading, with the skip beside it.
   const operatorCheck = awaitsOperatorCheck(job);
@@ -289,7 +298,9 @@ export function JobPage({ id, file }: { id: string; file?: string }) {
   const preview = operatorCheck ? null : apps;
   // Retry would only ask the runner again, and an operator environment answers the same; it stays for a job switched to an automatic one.
   const barActions = operatorCheck && environment?.browserCheck === 'operator' ? allowedActions.filter(a => a !== 'retry') : allowedActions;
-  const operatorBlock = operatorCheck && <OperatorCheck environment={environment?.name ?? null} notice={operatorCheckNotice(job)}>{apps ?? skip}</OperatorCheck>;
+  const operatorBlock = operatorCheck && <OperatorCheck environment={environment?.name ?? null} notice={operatorCheckNotice(job)} running={checkRuns(job)}>
+    <CheckProgress job={job} terminal={card.terminal} events={events} />{apps ?? skip}
+  </OperatorCheck>;
   // After the push the job waits here with its working copy kept; once it ends, the copy goes and the record stays.
   const outcome = atPrGate
     ? <PrGateBanner job={job} canComplete={can('decideGate') && !!view.gateSubject} canCancel={can('cancel')}
@@ -301,14 +312,23 @@ export function JobPage({ id, file }: { id: string; file?: string }) {
         {environment && <p className="px-1 text-xs text-ink-500">Apps cannot run on a finished job: they need the working copy.</p>}
       </>
     ) : null;
+  const trustedInputs = job.gate === 'push_gate' && job.trustedInputsChanged.length > 0 && (
+    <div>
+      <p>This change edits files that decide what verification proves, so it needs your approval{job.config.autoPush ? ' even on autopilot' : ''}:</p>
+      <ul className="mt-1 list-disc pl-5 font-mono text-xs text-amber-700">{job.trustedInputsChanged.map(f => <li key={f}>{f}</li>)}</ul>
+    </div>
+  );
+  const openTab = (t: Tab) => { setTab(t); focusOn(false); };
+  const turn = turnOf(job, barActions, view.gateSubject);
+  // A phone decides in its own sheet, so only a stop is a card there.
+  const turnCard = (wide || turn === 'stop') && (
+    <TurnCard job={job} jobs={jobs} allowed={barActions} gateSubject={view.gateSubject} summary={summary} send={send} addTicket={addTicket} onOpen={openTab}
+      onStopAndRetry={holder => void stopHolderAnd(holder, { type: 'retry' })}>{trustedInputs}</TurnCard>
+  );
   const attention = (
     <>
-      {job.gate === 'push_gate' && job.trustedInputsChanged.length > 0 && (
-        <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-[13px]">
-          <p className="font-medium text-ink-900">This change edits files that decide what verification proves, so it needs your approval{job.config.autoPush ? ' even on autopilot' : ''}:</p>
-          <ul className="mt-1 list-disc pl-5 font-mono text-xs text-amber-700">{job.trustedInputsChanged.map(f => <li key={f}>{f}</li>)}</ul>
-        </div>
-      )}
+      {!wide && trustedInputs && <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-[13px] text-ink-900">{trustedInputs}</div>}
+      {turnCard}
       {can('answer') && job.pendingQuestionId && pendingQuestion?.questionId === job.pendingQuestionId && pendingQuestion.domain && (
         <DomainRequest host={pendingQuestion.domain.host} question={pendingQuestion.question} repoName={repoName ?? 'this repo'}
           allow={async scope => { await api.addAllowedDomain(pendingQuestion.domain!.host, scope === 'repo' ? job.repoId : undefined); }}
@@ -322,10 +342,9 @@ export function JobPage({ id, file }: { id: string; file?: string }) {
       {unsentComments > 0 && current !== 'comments' && (
         <div role="region" aria-label="Review comments to send" className="flex items-center gap-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[13px]">
           <span className="min-w-0 flex-1 text-ink-900">{unsentComments === 1 ? '1 review comment' : `${unsentComments} review comments`} on the pull request not sent to Fix</span>
-          <Button className="h-7" onClick={() => setTab('comments')}>Review them</Button>
+          <Button className="h-7" onClick={() => openTab('comments')}>Review them</Button>
         </div>
       )}
-      <StopNotice job={job} jobs={jobs} {...(can('retry') ? { onStopAndRetry: (holder: PortHolder) => void stopHolderAnd(holder, { type: 'retry' }) } : {})} />
       {/* Read again when the job moves on, so a lesson proposed in the last phase shows. */}
       <JobLessons key={`${job.status}/${job.phase ?? ''}`} jobId={job.id} />
       <ErrorText error={error} />
@@ -335,7 +354,7 @@ export function JobPage({ id, file }: { id: string; file?: string }) {
   const pillPhase = template.phases.find(p => p.id === job.phase && p.kind === 'agent') ?? null;
   const pillValue: PhaseAgent = pillPhase ? agentFor(job, pillPhase) : { provider: job.config.provider, model: job.config.model };
   const modelPill = can('configure')
-    ? <ModelPicker label={pillPhase ? `Model for ${pillPhase.id}` : 'Model for the job'} agents={models} value={pillValue}
+    ? <ModelPicker label={pillPhase ? `Model for ${pillPhase.id}` : 'Model for the job'} agents={models} project={project} value={pillValue}
         liveProvider={job.status === 'running' && pillPhase ? pillValue.provider : undefined}
         className="h-6 rounded-full border-ink-300 bg-ink-100 px-2 text-xs text-ink-600"
         onChange={c => {
@@ -423,10 +442,10 @@ export function JobPage({ id, file }: { id: string; file?: string }) {
             uiCheck={evidence.ui_check && evidence.ui_check_id ? { artifactId: evidence.ui_check_id, content: evidence.ui_check } : null}
             environments={repoEnvs.environments.map(e => e.name)} currentEnvironment={environment?.name ?? null} onSwitchEnvironment={switchEnvironment}
             {...(sendFailuresToFix ? { onSendFailuresToFix: (body: string) => void sendFailuresToFix(body) } : {})} />
-        : <Empty>No evidence yet.</Empty>}
+        : <Empty>Nothing proven yet. The checks report here.</Empty>}
       {!environment && job.status === 'waiting' && job.gate === 'push_gate' && (
         <p className="mt-4 rounded-md border border-ink-200 bg-ink-50 p-3 text-xs text-ink-600">
-          To run this job's app and check it in a browser, add an environment to the repo on the <a className="underline" href="#/repos">Repos</a> page:
+          To run this job's app and check it in a browser, add an environment to the project in <a className="underline" href="#/settings/projects">Settings, under Projects</a>:
           its name (like UAT), and for each app your usual start command and the app's fixed port.
         </p>
       )}
@@ -434,18 +453,18 @@ export function JobPage({ id, file }: { id: string; file?: string }) {
     ticket: <TicketView context={ticket?.context ?? null} text={ticket?.text ?? null} downloads={downloads(events)} />,
     terminal: job.terminal
       ? <div className="space-y-2">
-          <p className="text-sm font-medium text-ink-900">{job.terminal.purpose === 'ui_check' ? `UI check with Claude · started by ${job.terminal.by}` : job.terminal.purpose === 'browser_question' ? inAppWords('Claude is looking at a page in your Chrome for this phase') : `Terminal · attached by ${job.terminal.by}`}</p>
+          <p className="text-sm font-medium text-ink-900">{job.terminal.purpose === 'ui_check' ? `UI check by ${looker} · started by ${job.terminal.by}` : job.terminal.purpose === 'browser_question' ? inAppWords(`${looker} is looking at a page in your Chrome for this phase`) : `Terminal · attached by ${job.terminal.by}`}</p>
           {job.terminal.purpose === 'ui_check' && (
             <p className="text-xs text-ink-600">
-              {inAppWords('Claude is checking the running apps in your Chrome (Claude in Chrome extension)')} and also shows in the Claude app as "{job.ticketKey} UI check".
-              It reports to the Evidence tab when done. <span className="font-medium">Detach terminal</span> stops it.
+              {inAppWords(`${looker} is checking the running apps in your Chrome (Claude in Chrome extension)`)}{looker === 'Claude' && ` and also shows in the Claude app as "${job.ticketKey} UI check"`}.
+              It reports to Proof when done. <span className="font-medium">Detach terminal</span> stops it.
             </p>
           )}
-          <TerminalPanel jobId={job.id} />
+          <TerminalPanel jobId={job.id} attachedAt={job.terminal ? [...events].reverse().find(e => e.event.type === 'terminal.attached')?.event.at ?? null : null} />
         </div>
       : <Empty>{can('attach') ? 'No terminal is attached. Attach terminal opens the agent session here for you to drive.' : 'No terminal is attached.'}</Empty>,
     config: can('configure')
-      ? <ConfigPanel config={job.config} revision={job.configRevision} environments={repoEnvs.environments.map(e => e.name)} environment={environment?.name ?? null} baseBranch={job.baseBranch} currentPhase={job.status === 'running' ? job.phase : null} agents={models}
+      ? <ConfigPanel config={job.config} revision={job.configRevision} environments={repoEnvs.environments.map(e => e.name)} environment={environment?.name ?? null} baseBranch={job.baseBranch} currentPhase={job.status === 'running' ? job.phase : null} agents={models} project={project}
           liveProvider={job.status === 'running' && pillPhase ? agentFor(job, pillPhase).provider : undefined}
           agentPhases={template.phases.filter(p => p.kind === 'agent').map(p => p.id)}
           onSave={config => send({ type: 'configure', config })} />
@@ -471,24 +490,23 @@ export function JobPage({ id, file }: { id: string; file?: string }) {
     <div key={k} role="tabpanel" aria-label={tabs.find(t => t.id === k)!.label} hidden={current !== k} className={wide ? 'p-4' : 'py-4'}>{panels[k]}</div>
   ));
 
-  const links: Links | null = view.links ? { ...view.links, branch: job.branch, jobId: id, files: changes?.set.files.filter(f => f.status !== 'deleted').map(f => f.path) ?? [] } : null;
   if (wide) {
     const strip = (
-      <DecisionStrip job={job} allowed={barActions} gateSubject={view.gateSubject} summary={summary} send={send} addTicket={addTicket} workingCopy={view.workingCopy}
+      <DecisionStrip job={job} allowed={barActions} gateSubject={view.gateSubject} send={send} workingCopy={view.workingCopy}
         status={status && work?.tool ? `${status} · ${work.tool}` : status} />
     );
     const chat = (
       <main className="flex h-full min-w-0 flex-col">
         <div className="border-b border-ink-200 bg-white">
-          <div className="px-6 py-1.5"><div className="mx-auto max-w-[800px]">
-            <JobTitleLine job={job} title={title} links={links} connected={connected} diff={card.diff} worktree={view.worktree} worktreeRemovedAt={view.worktreeRemovedAt}
-              editor={editor} onEditor={v => { setEditor(v); saveEditor(v); }} allowed={barActions} phases={phases} send={send} focus={focus} onFocus={focusOn} />
+          <div className="px-6 pt-3 pb-1"><div className="mx-auto max-w-[800px] space-y-2">
+            <JobTitleLine job={job} title={title} project={repoName} model={describeAgent(models, pillValue).split(' · ').slice(1).join(' · ')} links={links} connected={connected} diff={card.diff} worktree={view.worktree} worktreeRemovedAt={view.worktreeRemovedAt}
+              editor={editor} onEditor={v => { setEditor(v); saveEditor(v); }} allowed={barActions} send={send} focus={focus} onFocus={focusOn} />
             {view.fromSession && <FromSession session={view.fromSession} />}
           </div></div>
           <StepRail job={job} allowed={barActions} send={send} />
         </div>
         <div className="mx-auto box-content max-w-[800px] space-y-3 px-6 pt-3 empty:hidden">{attention}</div>
-        <ActivityStream items={activity} messages={messages} checks={checks} questions={job.browserQuestions} lookEvidence={lookEvidence} phaseLabel={phaseLabel} stoppedBy={stoppedBy} work={work} fixOffer={fixOffer} className="min-h-0 flex-1 px-6" />
+        <ActivityStream items={activity} messages={messages} checks={checks} questions={job.browserQuestions} lookEvidence={lookEvidence} phaseLabel={phaseLabel} stoppedBy={stoppedBy} work={work} messageWaitsFor={messageWaitsFor(job, events)} fixOffer={fixOffer} className="min-h-0 flex-1 px-6" />
         {composer(false, strip)}
       </main>
     );
@@ -504,10 +522,10 @@ export function JobPage({ id, file }: { id: string; file?: string }) {
             <ResizableHandle withHandle aria-label="Resize the side panel" className="bg-ink-200 hover:bg-brand data-[separator=active]:bg-brand" />
             <ResizablePanel id="side" defaultSize="36" minSize={360} maxSize="60">
               <Tabs value={current} onValueChange={v => setTab(v as Tab)} className="flex h-full flex-col gap-0 bg-white">
-                <SideTabs tabs={sideTabs} />
+                <SideTabs tabs={sideTabs} current={current} onPick={setTab} />
                 <div className="min-h-0 flex-1 overflow-y-auto">
                   {(Object.keys(panels) as Array<Exclude<Tab, 'activity'>>).map(k => (
-                    <TabsContent key={k} value={k} forceMount className="px-5 py-4 data-[state=inactive]:hidden">{panels[k]}</TabsContent>
+                    <TabsContent key={k} value={k} aria-label={tabs.find(t => t.id === k)!.label} forceMount className="px-5 py-4 data-[state=inactive]:hidden">{panels[k]}</TabsContent>
                   ))}
                 </div>
               </Tabs>
@@ -519,7 +537,7 @@ export function JobPage({ id, file }: { id: string; file?: string }) {
     );
   }
 
-  // Four sections and More: five labelled tabs do not fit a phone, so Review comments, Ticket, Terminal, Config and Timeline live in the drawer.
+  // Four sections and More: five labelled tabs do not fit a phone, so Review comments, Ticket, Terminal, History and Job settings live in the drawer.
   const bottomTabs = tabs.filter(t => ['activity', 'plan', 'changes', 'evidence'].includes(t.id));
   const inDrawer = ['comments', 'terminal', 'config', 'timeline'].includes(current);
   return (
@@ -549,12 +567,12 @@ export function JobPage({ id, file }: { id: string; file?: string }) {
             <span className="rounded-md bg-brand px-3 py-1.5 text-sm font-medium text-on-brand">Review</span>
           </button>
         )}
-        <ActionBar allowed={barActions} gate={job.gate} gateSubject={view.gateSubject} phases={phases} send={send} showGate={false} only={PHONE_MAIN_ACTIONS} />
+        <ActionBar allowed={barActions} gate={job.gate} gateSubject={view.gateSubject} phases={phases} send={send} showGate={false} only={turn === 'stop' ? PHONE_MAIN_ACTIONS.filter(a => a !== 'retry') : PHONE_MAIN_ACTIONS} />
         {attention}
       </div>
       <div className="px-4">
         <div hidden={current !== 'activity'}>
-          <ActivityStream items={activity} messages={messages} checks={checks} questions={job.browserQuestions} lookEvidence={lookEvidence} phaseLabel={phaseLabel} stoppedBy={stoppedBy} work={work} fixOffer={fixOffer} className="" />
+          <ActivityStream items={activity} messages={messages} checks={checks} questions={job.browserQuestions} lookEvidence={lookEvidence} phaseLabel={phaseLabel} stoppedBy={stoppedBy} work={work} messageWaitsFor={messageWaitsFor(job, events)} fixOffer={fixOffer} className="" />
           {current === 'activity' && composer(true)}
         </div>
         {panelArea}
@@ -591,7 +609,7 @@ export function JobPage({ id, file }: { id: string; file?: string }) {
               </section>
             )}
             <section aria-label="Sections" className="overflow-hidden rounded-xl border border-ink-200">
-              {([...(showComments ? ['comments' as const] : []), 'ticket', 'terminal', 'config', 'timeline'] as const).map(t => (
+              {([...(showComments ? ['comments' as const] : []), 'ticket', 'terminal', 'timeline', 'config'] as const).map(t => (
                 <button key={t} onClick={() => { setTab(t); setSheet(null); }} aria-current={current === t ? 'page' : undefined}
                   className={`flex min-h-12 w-full items-center gap-3 border-b border-ink-200 px-4 text-left text-[15px] last:border-b-0 ${current === t ? 'bg-brand-soft text-brand-text' : 'text-ink-900'}`}>
                   {TAB_LABELS[t]}
@@ -605,7 +623,7 @@ export function JobPage({ id, file }: { id: string; file?: string }) {
         </Sheet>
       )}
       {sheet === 'steps' && (
-        <Sheet title="Phases" onClose={() => setSheet(null)}>
+        <Sheet title="Steps" onClose={() => setSheet(null)}>
           <PhaseList job={job} />
         </Sheet>
       )}
@@ -666,18 +684,34 @@ function saveLayout(layout: Record<string, number>): void {
 /** The side panel's tabs (shadcn/Radix: arrow keys move between them), fading at an edge when more are hidden. */
 const compactInput = cn(inputClass, 'mt-1 h-8 py-1 text-[13px]');
 
-function SideTabs({ tabs }: { tabs: Array<{ id: Tab; label: string; badge?: ReactNode }> }) {
+/** What is looked at now and then sits under More, which shows the name of the open one. */
+const UNDER_MORE: Tab[] = ['ticket', 'terminal', 'timeline', 'config'];
+const tabLook = 'inline-flex h-auto flex-none items-center gap-1.5 rounded-none rounded-sm border-0 bg-transparent px-0 py-3 text-[13px] font-medium whitespace-nowrap text-ink-500 shadow-none outline-none hover:text-ink-900 focus-visible:border-0 focus-visible:ring-0 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand';
+
+function SideTabs({ tabs, current, onPick }: { tabs: Array<{ id: Tab; label: string; badge?: ReactNode }>; current: Tab; onPick: (tab: Tab) => void }) {
   const fade = useScrollFade<HTMLDivElement>();
+  const more = tabs.filter(t => UNDER_MORE.includes(t.id));
+  const open = more.find(t => t.id === current);
   return (
-    <TabsList ref={fade} variant="line" aria-label="Job sections"
-      className="fade-x h-auto w-full shrink-0 justify-start gap-4 group-data-[orientation=horizontal]/tabs:h-auto overflow-x-auto rounded-none border-b border-ink-200 bg-transparent p-0 px-5 [scrollbar-width:none]">
-      {tabs.map(t => (
-        <TabsTrigger key={t.id} value={t.id}
-          className="h-auto flex-none gap-1.5 rounded-none border-0 bg-transparent px-0 py-3 text-[13px] font-medium text-ink-500 shadow-none rounded-sm hover:text-ink-900 focus-visible:border-0 focus-visible:ring-0 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand data-[state=active]:bg-transparent data-[state=active]:text-ink-900 group-data-[orientation=horizontal]/tabs:after:bottom-0 after:bg-ink-900 dark:data-[state=active]:bg-transparent">
-          {t.label}{t.badge}
-        </TabsTrigger>
-      ))}
-    </TabsList>
+    <div className="flex shrink-0 items-stretch gap-4 border-b border-ink-200 px-5">
+      <TabsList ref={fade} variant="line" aria-label="Job sections"
+        className="fade-x h-auto min-w-0 justify-start gap-4 overflow-x-auto rounded-none bg-transparent p-0 group-data-[orientation=horizontal]/tabs:h-auto [scrollbar-width:none]">
+        {tabs.filter(t => !UNDER_MORE.includes(t.id)).map(t => (
+          <TabsTrigger key={t.id} value={t.id}
+            className={cn(tabLook, 'data-[state=active]:bg-transparent data-[state=active]:text-ink-900 group-data-[orientation=horizontal]/tabs:after:bottom-0 after:bg-brand dark:data-[state=active]:bg-transparent')}>
+            {t.label}{t.badge}
+          </TabsTrigger>
+        ))}
+      </TabsList>
+      <DropdownMenu>
+        <DropdownMenuTrigger aria-label={open ? `More: ${open.label}` : 'More'} className={cn(tabLook, 'gap-1 border-b-2 border-transparent', open && 'border-brand text-ink-900')}>
+          {open?.label ?? 'More'}{more.some(t => t.badge) && <Dot tone="bg-emerald-500" />}<Chevron className="size-3.5" />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="w-44">
+          {more.map(t => <DropdownMenuItem key={t.id} onSelect={() => onPick(t.id)} className="text-[13px]">{t.label}{t.badge}</DropdownMenuItem>)}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </div>
   );
 }
 
@@ -729,7 +763,7 @@ function ApproveSheet({ gate, subject, items, diff, onChanges, onDecide, onCance
 /** The template's phases as dots on a hairline; the current one is filled in its status colour. */
 const PHONE_MAIN_ACTIONS: ActionName[] = ['pause', 'resume', 'retry', 'detach'];
 const PHONE_DRAWER_ACTIONS: ActionName[] = ['attach', 'rewind', 'cancel'];
-const TAB_LABELS: Partial<Record<Tab, string>> = { comments: 'Review comments', ticket: 'Ticket', terminal: 'Terminal', config: 'Config', timeline: 'Timeline' };
+const TAB_LABELS: Partial<Record<Tab, string>> = { comments: 'Review comments', ticket: 'Ticket', terminal: 'Terminal', config: 'Job settings', timeline: 'History' };
 
 const TONE_DOT = { stopped: 'bg-rose-500 ring-rose-100', waiting: 'bg-amber-500 ring-amber-100', working: 'bg-blue-500 ring-blue-50' } as const;
 
@@ -805,7 +839,7 @@ function ConfigSummary({ config, revision, environment, baseBranch }: { config: 
     ['Autopilot', config.autoApprovePlan && config.autoPush ? 'on' : 'off'], ['Subagents', config.subagents ? 'on' : 'off'],
   ];
   return (
-    <Section title={`Config · revision ${revision}`}>
+    <Section title={`Job settings · revision ${revision}`}>
       <dl className="grid grid-cols-[7rem_1fr] gap-y-1 text-sm">{rows.flatMap(([k, v]) => [<dt key={k} className="text-ink-500">{k}</dt>, <dd key={`${k}v`} className="text-ink-800">{v}</dd>])}</dl>
       <p className="mt-2 text-xs text-ink-500">The job cannot be reconfigured in its current state.</p>
     </Section>
@@ -814,10 +848,10 @@ function ConfigSummary({ config, revision, environment, baseBranch }: { config: 
 
 const parseSkills = (s: string) => s.split(',').map(x => x.trim()).filter(Boolean);
 
-function ConfigPanel({ config, agentPhases, currentPhase, revision, agents, liveProvider, environments, environment, baseBranch, onSave }: {
+function ConfigPanel({ config, agentPhases, currentPhase, revision, agents, project, liveProvider, environments, environment, baseBranch, onSave }: {
   config: JobConfig; agentPhases: string[]; currentPhase: string | null; revision: number;
   environments: string[]; environment: string | null; baseBranch: string | null;
-  agents: AgentModels[]; liveProvider?: ProviderName;
+  agents: AgentModels[]; project: { id: string; name: string } | null; liveProvider?: ProviderName;
   onSave: (config: Partial<JobConfig>) => Promise<void>;
 }) {
   const autopilot = config.autoApprovePlan && config.autoPush;
@@ -835,7 +869,7 @@ function ConfigPanel({ config, agentPhases, currentPhase, revision, agents, live
   const phaseModels = Object.fromEntries(Object.entries(pm).flatMap(([p, c]) => { const e = phaseEntry(agent.provider, c); return e ? [[p, e]] : []; }));
   const label = 'block text-xs font-medium text-ink-600';
   return (
-    <Section title={`Config · revision ${revision}`}>
+    <Section title={`Job settings · revision ${revision}`}>
       <form className="space-y-4" onSubmit={async e => {
         e.preventDefault();
         await onSave({ provider: agent.provider, model: agent.model, skills: parseSkills(sk), autoApprovePlan: auto, autoPush: auto, phaseModels, subagents: sub, ...(env && env !== environment ? { environment: env } : {}) });
@@ -844,7 +878,7 @@ function ConfigPanel({ config, agentPhases, currentPhase, revision, agents, live
           <div className="grid gap-3 @sm:grid-cols-2">
             <div className={`${label} @sm:col-span-2`}>
               <span className="mb-1 block">Agent and model for the job</span>
-              <ModelPicker label="Agent and model for the job" agents={agents} value={agent} onChange={c => { if (c) setAgent(c); }} className="w-full" />
+              <ModelPicker label="Agent and model for the job" agents={agents} project={project} value={agent} onChange={c => { if (c) setAgent(c); }} className="w-full" />
             </div>
             {environments.length > 0 && (
               <label className={label}>Environment
@@ -863,7 +897,7 @@ function ConfigPanel({ config, agentPhases, currentPhase, revision, agents, live
             {agentPhases.map(p => (
               <div key={p} className="min-w-0 text-xs text-ink-500">
                 <span className="mb-1 block capitalize">{p}{p === currentPhase && <span className="ml-1.5 text-brand-text normal-case">running</span>}</span>
-                <ModelPicker label={`Agent and model for ${p}`} agents={agents} value={pm[p] ?? null} sameAs={agent}
+                <ModelPicker label={`Agent and model for ${p}`} agents={agents} project={project} value={pm[p] ?? null} sameAs={agent}
                   liveProvider={p === currentPhase ? liveProvider : undefined} className="w-full"
                   onChange={c => setPm(x => ({ ...x, [p]: c }))} />
               </div>

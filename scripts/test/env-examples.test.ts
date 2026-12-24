@@ -9,9 +9,14 @@ const SECRET_NAME = /(?:['"`]|env\.)([A-Z][A-Z0-9_]*_(?:TOKEN|PAT|PASSWORD|API_K
 // Names the code mentions that nobody puts in an env file.
 const NOT_IN_ENV_FILES: Record<string, string> = {
   GH_TOKEN: 'read only as a fallback for GITHUB_TOKEN, as the gh CLI does',
+  RUNNER_NEXT_CHECK_TOKEN: 'given by the runner to a Codex browser check, for that check alone',
   RUNNER_NEXT_TOKEN: 'typed on the command line for runner-next-attach',
   GITHUB_MCP_TOKEN: 'typed on the Connectors page and kept in the runner\'s secret store',
   SENTRY_MCP_TOKEN: 'typed on the Connectors page and kept in the runner\'s secret store',
+  ASANA_TOKEN: 'typed in Settings under Ticket tools and kept in the control plane\'s secret store',
+  NOTION_TOKEN: 'typed in Settings under Ticket tools and kept in the control plane\'s secret store',
+  LINEAR_API_KEY: 'typed in Settings under Ticket tools and kept in the control plane\'s secret store',
+  GITHUB_ISSUES_TOKEN: 'typed in Settings under Ticket tools and kept in the control plane\'s secret store',
   PERSONAL_ACCESS_TOKEN: 'the name Microsoft\'s Azure DevOps server reads; typed on the Connectors page and kept in the runner\'s secret store',
 };
 

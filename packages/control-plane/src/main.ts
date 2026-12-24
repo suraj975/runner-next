@@ -20,6 +20,7 @@ import { RunnerSecrets } from './secrets.js';
 import { createSecretStore, type SecretStore } from '@runner-next/providers/secret-store';
 import { Notifications } from './notifications.js';
 import { createNotifiers, startAlerts } from './alerts/index.js';
+import { TicketTools } from './tickets/tools.js';
 import { JiraConnection } from './jira/connection.js';
 import { PENDING_UPLOAD_TTL_MS, UploadStore } from './uploads.js';
 
@@ -66,11 +67,11 @@ export async function start(configPath: string, opts: StartOptions = {}): Promis
   });
   const tokens = new TokenStore(db);
   const jira = new JiraConnection({ db, config: config.jira, secrets: secretStore, env: opts.env ?? process.env, fetch: opts.fetch ?? fetch, clock });
-  const tracker = jira;
+  const tickets = new TicketTools({ jira, jiraUrl: () => jira.baseUrl(), secrets: secretStore, fetch: opts.fetch ?? fetch });
   const secrets = new RunnerSecrets(db, clock);
-  const app = buildServer({ dispatcher, store, tokens, bus, config, newId: randomUUID, leases, db, tracker, jira, secrets, notifications });
+  const app = buildServer({ dispatcher, store, tokens, bus, config, newId: randomUUID, leases, db, tickets, jira, secrets, notifications });
   registerRunnerRoutes(app, {
-    dispatcher, store, leases, tokens, bus, clock, config, db, tracker, secrets,
+    dispatcher, store, leases, tokens, bus, clock, config, db, tickets, secrets, fetch: opts.fetch ?? fetch,
     onHello: jiraFollowers({ jira, servers: new McpServerStore(db), secrets, store, clock }).greeted,
   });
 

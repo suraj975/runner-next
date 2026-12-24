@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { ZodError, z } from 'zod';
-import { CommandError, JOB_STATUSES, MAX_SETTLED, SKILL_AUTHORING_GUIDE, SettledCriterionSchema, UI_CHECK_SESSION_BLOCKS, skillConflicts, type Actor, type JobId, type JobState, type JobStatus } from '@runner-next/core';
+import { CommandError, JOB_STATUSES, MAX_SETTLED, PROVIDERS, SKILL_AUTHORING_GUIDE, SettledCriterionSchema, UI_CHECK_SESSION_BLOCKS, skillConflicts, type Actor, type JobId, type JobState, type JobStatus } from '@runner-next/core';
 import type { EventBus } from './sse.js';
 import type { LeaseStore } from './leases.js';
 import type { RepoStore } from './repos.js';
@@ -124,11 +124,12 @@ export function buildMcpServer(deps: McpDeps, actor: Actor, jobScope: string | n
   server.registerTool('job_create', {
     description: 'Open a ticket as a job. A runner on the repo\'s machine picks it up and runs analysis, then waits at the plan gate for approval. Returns the job.',
     inputSchema: {
-      ticketKey: z.string().min(1).describe('Ticket key, for example ABC-123'),
+      ticketKey: z.string().min(1).optional().describe('The ticket: a Jira or Linear key such as ABC-123, or a link to a Jira, Asana, Notion, Linear or GitHub issue. Leave it out for a task with no ticket and say what to do in ticketText. A key with several tools is read from Jira; give a link to say otherwise.'),
+      name: z.string().min(1).max(80).optional().describe('What to call a job with no ticket, or one from Asana or Notion, whose tasks have no short number. It names the branch. Default: the next free TASK-n.'),
       repoId: z.string().min(1).describe('A repo id from repo_list'),
-      ticketText: z.string().optional().describe('A description. With a Jira key it is extra context: the ticket (description, acceptance criteria, comments, parent, attachments) is fetched and decides what is done, and this text is added as notes. For a key Jira does not have it is the whole task, and it is required.'),
+      ticketText: z.string().optional().describe('A description. With a ticket it is extra context: the ticket (description, comments, parent, sub-tasks, files) is read and decides what is done, and this text is added as notes. With no ticket, or a key no connected tool has, it is the whole task, and it is required.'),
       templateId: z.enum(['standard', 'quick', 'standard-ui']).optional().describe('standard (analysis, plan gate, implementation, verification, review, push gate), quick (no analysis or review), or standard-ui (standard plus a headless browser check of the app after verification; the repo needs a preview). Default: the repo\'s defaultTemplate (repo_list shows it), else standard.'),
-      provider: z.enum(['claude', 'codex']).optional().describe('Agent provider. Default: the repo\'s default agent, else claude.'),
+      provider: z.enum(PROVIDERS).optional().describe('Agent provider: claude, codex, or a maker connected in Settings (deepseek, kimi, glm, qwen, openrouter, ollama, custom), which needs model too and must be ticked for the project. Default: the repo\'s default agent, else claude.'),
       model: z.string().optional(),
       phaseModels: z.record(z.string(), z.string().min(1)).optional().describe('Model per phase, for example {"review":"opus"}; other phases use model'),
       skills: z.array(z.string()).optional().describe('Skill names to add, or -name to remove a default skill'),
@@ -136,7 +137,7 @@ export function buildMcpServer(deps: McpDeps, actor: Actor, jobScope: string | n
       autopilot: z.boolean().optional().describe('Run every phase and open the PR without approvals: a ready plan and a passing review are approved by the system. A plan that needs a decision, a failing check or a blocking review still stops the job. Default: the repo\'s default, else false.'),
       environment: z.string().min(1).optional().describe('An environment of the repo (repo_list shows them, for example UAT or Dev) for the preview and the browser check. Default: the repo\'s default.'),
       baseBranch: z.string().min(1).optional().describe('Branch the job starts from and its pull request targets. Default: the repo\'s defaultBase.'),
-      alsoCovers: z.array(z.string().min(1)).max(5).optional().describe('Up to 5 more Jira keys the job covers, each read in full: one plan with every ticket\'s acceptance criteria, one branch and pull request.'),
+      alsoCovers: z.array(z.string().min(1)).max(5).optional().describe('Up to 5 more tickets the job covers, as keys or links, each read in full: one plan with every ticket\'s acceptance criteria, one branch and pull request.'),
       attachmentIds: z.array(z.string().min(1)).max(12).optional().describe('Up to 12 ids from job_upload called without a jobId: images, text files or PDF and Word documents every phase\'s agent reads with the ticket, listed first as from you. upload_not_found for an id that is not your unused upload, too_many_attachments for more than 12.'),
     },
   }, safe(async a => {
@@ -149,7 +150,7 @@ export function buildMcpServer(deps: McpDeps, actor: Actor, jobScope: string | n
     if (a.autopilot !== undefined) { config.autoApprovePlan = a.autopilot; config.autoPush = a.autopilot; }
     if (a.environment) config.environment = a.environment;
     const made = await createJob(deps, {
-      ticketKey: a.ticketKey, repoId: a.repoId, ...(a.templateId ? { templateId: a.templateId } : {}),
+      ...(a.ticketKey ? { ticketKey: a.ticketKey } : {}), ...(a.name ? { name: a.name } : {}), repoId: a.repoId, ...(a.templateId ? { templateId: a.templateId } : {}),
       ...(a.ticketText ? { ticketText: a.ticketText } : {}), ...(Object.keys(config).length ? { config } : {}),
       ...(a.baseBranch ? { baseBranch: a.baseBranch } : {}), ...(a.attachmentIds ? { attachmentIds: a.attachmentIds } : {}),
       ...(a.alsoCovers ? { alsoCovers: a.alsoCovers } : {}),
@@ -159,7 +160,7 @@ export function buildMcpServer(deps: McpDeps, actor: Actor, jobScope: string | n
   }));
 
   server.registerTool('job_add_ticket', {
-    description: 'At the plan approval, add one more Jira ticket to the job: it is read in full and the agent revises the plan to cover it, every one of its acceptance criteria included; the new plan comes back for approval.',
+    description: 'At the plan approval, add one more ticket to the job, by key or link: it is read in full and the agent revises the plan to cover it, every one of its acceptance criteria included; the new plan comes back for approval.',
     inputSchema: { jobId: z.string().min(1), ticketKey: z.string().min(1) },
   }, safe(a => addTicket(deps, a.jobId, { ticketKey: a.ticketKey }, actor)));
 
@@ -489,7 +490,7 @@ export function buildMcpServer(deps: McpDeps, actor: Actor, jobScope: string | n
     description: [
       'List each runner\'s secrets: the named values an added MCP server gets on that runner. Returns names, status (set, pending, not_delivered),',
       'where each comes from (saved, or the runner\'s environment) and the servers using it; never a value. No tool sets or reads a value: a person',
-      'types it on the Runners page, since a value typed into a chat would stay in its transcript.',
+      'types it in Settings, under This computer, since a value typed into a chat would stay in its transcript.',
     ].join(' '),
     inputSchema: {},
   }, safe(() => ({ runners: deps.store.listRunners().map(r => ({ id: r.id, name: r.name, secrets: deps.secrets.list(r) })) })));

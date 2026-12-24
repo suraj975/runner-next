@@ -8,7 +8,6 @@ in step with the codes in the control plane and core, so a new code needs a line
 
 | Code | What to do |
 |---|---|
-| `also_covers_needs_jira` | A job covers more tickets only by reading them from Jira; connect Jira in Settings, or put the other tickets' text in the description. |
 | `unauthorized` | Sign in again: the token is missing, wrong or revoked. `npm start` opens a sign-in link. |
 | `forbidden` | Use the right kind of token: a runner token cannot use the operator's routes, and the other way round. |
 | `out_of_scope` | A browser-check session may act only on its own job. |
@@ -26,10 +25,15 @@ in step with the codes in the control plane and core, so a new code needs a line
 | `stale_phase_run` | Nothing to do: a report arrived for a phase run that has already ended. |
 | `invalid_plan` | Fix the plan the message names, then submit it again. |
 | `invalid_request` | Fix the field the message names. |
-| `unknown_repo` | Register the repository first, on the Repos page. |
+| `task_missing` | The job has nothing to do. Give a ticket link or key from a connected tool, or say what to do in the description. |
+| `unknown_ticket_link` | The link is not to one ticket in Jira, Asana, Notion, Linear or GitHub Issues, or it is to another Jira site. For another tool, paste the ticket's text as the task. |
+| `ticket_tool_not_connected` | Connect the tool the message names, in Settings under Ticket tools. |
+| `ticket_tool_ambiguous` | Jira and Linear are both connected and either could have that key. Give the ticket's link, or say which in `tool`. |
+| `also_covers_needs_jira` | More tickets are read from their tool. Connect Jira or Linear in Settings, give a link, or put the other tickets' text in the description. |
+| `unknown_repo` | Register the repository first, in Settings, under Projects. |
 | `ticket_already_in_job` | That ticket is already the job's own or among the tickets it also covers. |
 | `look_settled_nothing` | That look in Chrome checked none of the browser check's criteria, so there is nothing to add to the evidence. |
-| `ticket_not_found` | Check the key: Jira has the project but not that issue. For a task that is not in Jira, use a key whose project Jira does not have, and add a description. |
+| `ticket_not_found` | Check the link or key, and that the token may see that ticket: a tool says the same for one that is not there and one it may not show. For a task without a ticket, leave the key out and add a description. |
 | `session_file_too_large` | Nothing to do on the page: a session keeps files up to 2 MB. A bigger one stays in the session's folder on the runner, and the chat says where. |
 | `unknown_environment` | Use one of the environments the message lists, or add it to the repo's profile. |
 | `artifact_not_found` | The artifact id is wrong, or belongs to another job. |
@@ -61,12 +65,27 @@ in step with the codes in the control plane and core, so a new code needs a line
 |---|---|
 | `repo_not_found` | Check the repository id. |
 | `repo_exists` | A repository with that id is registered already; change it instead. |
-| `runner_not_found` | Start the runner, or check its id on the Runners page. |
+| `runner_not_found` | Start the runner, or check its id in Settings, under This computer. |
 | `agent_not_on_runner` | Install or sign in to that agent on the runner, or pick another. |
 | `sign_in_not_found` | The agent sign-in was cancelled or finished; start it again. |
 | `sign_in_in_progress` | Finish or cancel the sign-in already running on that runner. |
 | `not_waiting_for_code` | That sign-in is not asking for a code. |
 | `not_cleanable` | Nothing to do: the job's working copy is not due for clean-up. |
+
+| `maker_not_connected` | Connect that maker in Settings, under Models and sign-in, or pick another model. |
+| `maker_not_allowed` | That maker may not be used in this project, because its code and tickets would go there. Tick the project in Settings, under Models and sign-in, or pick another model. For a session in a folder, every project in or around the folder must be ticked. |
+| `maker_refused` | The maker answered no; the message is its own reason. Check the key, the model's name and that the account has credit. Nothing was saved. |
+| `maker_unreachable` | Nothing answered at the address, or it does not speak Claude's API. Use the maker's Claude-compatible (Anthropic) address. A server on your computer must be running. |
+| `maker_address_needed` | Give an address that starts with `https://`. `http://` is taken for this computer, or when no key is sent. |
+| `maker_key_needed` | Paste the maker's key. It is asked for again when the address changes. |
+| `maker_sees_no_pictures` | The browser check needs a model that can see pictures. Pick another model for that step. |
+| `no_runner_connected` | A maker's key is kept on the runner, so start a runner first. |
+| `codex_not_on_runner` | That runner has no Codex. Install it on its machine first. |
+| `codex_update_not_found` | The update was asked for more than ten minutes ago, or the control plane restarted. Open Settings again to see which version the runner has now. |
+
+An update of Codex that fails reads `codex_in_use` (a job or a session is working on that runner: update when it has finished) or `codex_update_failed` (the message is Codex's own reason).
+
+A session refuses with `session_agent_locked` when its agent is changed after the first message: start a new session for the other agent. Its model can still change.
 
 ## Skills
 
@@ -74,7 +93,7 @@ in step with the codes in the control plane and core, so a new code needs a line
 |---|---|
 | `invalid_skill` | Fix the front matter the message names: `name`, `description` and `phases`. |
 | `skill_conflicts` | Rewrite the sentences listed so the skill fits the phase ([phases.md](phases.md)), or keep it as written on purpose. |
-| `skill_not_found` | Check the skill's name on the Skills page. |
+| `skill_not_found` | Check the skill's name in Settings, under Skills and lessons. |
 | `invalid_skill_template` | Fix the template field the message names. |
 | `skill_template_not_found` | Check the template's name. |
 | `skill_template_shipped` | A template shipped with Runner Next cannot be deleted; make your own instead. |
@@ -111,7 +130,7 @@ A test, a scan or an import on the Connectors page that fails reads `runner_did_
 | `invalid_link_rule` | Fix the link rule the message names: an https address, `{number}` or `{id}` at most once each, and only placeholders the text to look for has. |
 | `domain_exists` | That domain is already allowed there. |
 | `domain_not_found` | That domain is not on the list. |
-| `lesson_not_found` | That lesson does not exist; reload the Lessons page. |
+| `lesson_not_found` | That lesson does not exist; reload Lessons. |
 | `lesson_invalid` | A lesson needs text, at most 300 characters, and at least one phase. |
 | `lesson_exists` | The same lesson is already kept for that repo, or for every repo. |
 | `lesson_limit` | A repo keeps at most 30 lessons, counting those for every repo. Remove one first. |

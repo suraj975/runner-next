@@ -24,6 +24,13 @@ describe('stopNotice', () => {
     expect(stopNotice({ status: 'needs_input', phase: 'ui_check', reason: 'ui_check_by_operator', reasonDetail: 'the browser check of environment UAT is made by the operator' } as JobState)).toBeNull();
   });
 
+  it('a job that could not start says why and what to do', () => {
+    const stopped = (reasonDetail: string) => stopNotice({ status: 'needs_input', phase: 'analysis', reason: 'preflight_failed', reasonDetail } as JobState);
+    expect(stopped('unauthorized: Azure DevOps did not authenticate the token\nraw')).toBe('The job could not start: Azure DevOps did not authenticate the token. Save a working token in Settings, under Code host, then press Retry.');
+    expect(stopped('$ node --version\nexit 1\nv18')).toBe('The job could not start: the check `node --version` failed. Fix it, then press Retry. Its output is under More, in History.');
+    expect(stopped('dotnet is not installed on this runner')).toBe('The job could not start: dotnet is not installed on this runner. Fix it, then press Retry.');
+  });
+
   it('another failed phase shows the detail it gave; a stop without one, or a job that is not stopped, says nothing', () => {
     expect(stopNotice({ status: 'needs_input', phase: 'push', reason: 'phase_failed', reasonDetail: 'remote rejected' } as JobState)).toBe('remote rejected');
     expect(stopNotice({ status: 'needs_input', phase: 'push', reason: 'phase_failed', reasonDetail: null } as JobState)).toBeNull();
@@ -42,7 +49,7 @@ describe('operatorCheckNotice', () => {
 
   it('a running check session says where to watch it', () => {
     expect(operatorCheckNotice({ ...waiting, terminal: { by: 'browser_check', purpose: 'ui_check' } })).toEqual({
-      blocked: false, title: 'Claude is checking this change in your Chrome', text: 'Watch it in the Terminal tab. The job goes on when the check is recorded.' });
+      blocked: false, title: 'This change is being checked in your Chrome', text: 'Watch it under More, in Terminal. The job goes on when the check is recorded.' });
   });
 
   it('a blocked check says what to do, by reason, with what the session saw', () => {

@@ -23,6 +23,8 @@ export function spawnSecurity(bin = '/usr/bin/security'): SecurityCommand {
     p.stdout.setEncoding('utf8').on('data', (t: string) => { stdout += t; });
     p.on('error', reject);
     p.on('close', code => resolve({ code: code ?? 1, stdout }));
+    // The command may end before it reads its input (EPIPE). Its exit code says what happened; uncaught, this would end the process.
+    p.stdin.on('error', () => {});
     p.stdin.end(stdin ?? '');
   });
 }

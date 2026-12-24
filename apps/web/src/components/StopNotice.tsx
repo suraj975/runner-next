@@ -3,10 +3,11 @@ import { missingSecret, stopNotice } from '../lib/stop-notice';
 import { JobLink, portClash, type JobRef } from './AppsBar';
 import { Button } from './ui';
 
-const box = 'rounded-lg border border-amber-200 bg-amber-50 p-3 text-[13px] font-medium text-ink-900 [overflow-wrap:anywhere]';
+const box = '[overflow-wrap:anywhere]';
+const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
 /**
- * Why a stopped job stopped, in one line, with where to go to fix it. A browser check stopped by a port another job's
+ * Why a stopped job stopped, in one line, with where to go to fix it, inside the card that says it stopped. A browser check stopped by a port another job's
  * app holds offers Stop it and retry; a port held by a program the runner did not start names it and has no button.
  */
 export function StopNotice({ job, jobs, onStopAndRetry }: {
@@ -15,7 +16,7 @@ export function StopNotice({ job, jobs, onStopAndRetry }: {
   onStopAndRetry?: (holder: PortHolder) => void;
 }) {
   const notice = stopNotice(job);
-  if (!notice) return null;
+  if (!notice) return job.status === 'needs_input' && job.reason && job.reason !== 'ui_check_by_operator' ? <p role="alert" className={box}>{capital(job.reason.replace(/_/g, ' '))}.</p> : null;
   const port = /port (\d+) is in use/.exec(notice)?.[1];
   if (job.reason === 'preview_port_in_use' && job.reasonHolder && port) {
     const holder = job.reasonHolder;
@@ -33,9 +34,9 @@ export function StopNotice({ job, jobs, onStopAndRetry }: {
   const clash = portClash(notice);
   return (
     <p role="alert" className={box}>
-      {notice}
+      {job.reason === 'preflight_failed' ? capital(notice.replace(/^The job could not start: /, '')) : notice}
       {clash && <> Open <JobLink jobId={clash.jobId} jobs={jobs} /> to stop it, then Retry.</>}
-      {missingSecret(job) && <>. Save it on the <a className="underline" href="#/runners">Runners page</a>, then Retry.</>}
+      {missingSecret(job) && <>. Save it in <a className="underline" href="#/settings/computer">Settings, under This computer</a>, then Retry.</>}
     </p>
   );
 }

@@ -60,7 +60,7 @@ describe('creating a job from a Jira key', () => {
     expect(res.statusCode).toBe(201);
     const text = content(res.json().job.id);
     expect(text.startsWith('Rename the export button to Download')).toBe(true);
-    expect(text).toContain('MANUAL-23 is not a Jira ticket: this description is the whole task.');
+    expect(text).toContain('MANUAL-23 is not a ticket in a connected tool: this description is the whole task.');
     expect(s.store.latestArtifact(res.json().job.id, 'ticket_context')).toBeNull();
   });
 
@@ -109,9 +109,12 @@ describe('creating a job from a Jira key', () => {
     expect(s.store.listJobs({})).toEqual([]);
   });
 
-  it('without Jira configured a job is created without ticket text', async () => {
+  it('without a ticket tool, a key alone gives the agent nothing to do and is refused (plan 72)', async () => {
     s = testServer();
-    expect((await post({ ticketKey: 'ABC-7' })).statusCode).toBe(201);
+    const res = await post({ ticketKey: 'ABC-7' });
+    expect(res.statusCode).toBe(409);
+    expect(res.json().code).toBe('task_missing');
+    expect(s.store.listJobs({})).toEqual([]);
   });
 });
 

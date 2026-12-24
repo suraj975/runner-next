@@ -133,7 +133,7 @@ describe('McpServersPage', () => {
     fireEvent.change(field, { target: { value: 'JIRA_TOKEN, DOCS_TOKEN' } });
     const warning = within(form).getByRole('status');
     expect(warning.textContent).toContain('No runner has DOCS_TOKEN');
-    expect(within(warning).getByRole('link', { name: 'Runners page' }).getAttribute('href')).toBe('#/runners');
+    expect(within(warning).getByRole('link', { name: 'This computer' }).getAttribute('href')).toBe('#/settings/computer');
 
     fireEvent.change(within(form).getByLabelText('Name'), { target: { value: 'docs' } });
     fireEvent.change(within(form).getByLabelText('Command'), { target: { value: 'docs-mcp' } });

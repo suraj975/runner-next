@@ -1,11 +1,12 @@
 import { z } from 'zod';
 import type { JobId, PhaseRunId } from './ids.js';
+import { MAKERS } from './makers.js';
 
 export type JobStatus = 'queued' | 'preflight' | 'running' | 'waiting' | 'needs_input' | 'paused' | 'cancelled' | 'done';
 export const JOB_STATUSES: readonly JobStatus[] = ['queued', 'preflight', 'running', 'waiting', 'needs_input', 'paused', 'cancelled', 'done'];
 export const TERMINAL: ReadonlySet<JobStatus> = new Set<JobStatus>(['done', 'cancelled']);
 
-export const PROVIDERS = ['claude', 'codex', 'pi'] as const;
+export const PROVIDERS = ['claude', 'codex', 'pi', ...MAKERS] as const;
 export type ProviderName = typeof PROVIDERS[number];
 
 export interface JobConfig {

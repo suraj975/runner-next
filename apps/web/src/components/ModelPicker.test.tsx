@@ -53,15 +53,30 @@ describe('ModelPicker', () => {
 
   it('sets a Codex reasoning effort on the chosen model', () => {
     const onChange = vi.fn();
-    render(<ModelPicker label="Model" agents={agents} value={{ provider: 'codex', model: 'gpt-6.1-sol' }} onChange={onChange} />);
-    expect(screen.getByRole('button', { name: /Model/ }).textContent).toContain('Codex · GPT-6.1 Sol');
+    render(<ModelPicker label="Model" agents={agents} value={{ provider: 'codex', model: 'gpt-6.1-terra' }} onChange={onChange} />);
+    expect(screen.getByRole('button', { name: /Model/ }).textContent).toContain('Codex · GPT-6.1 Terra');
     open(/Model/);
     fireEvent.click(screen.getByRole('menuitemradio', { name: 'high' }));
-    expect(onChange).toHaveBeenCalledWith({ provider: 'codex', model: 'gpt-6.1-sol:high' });
+    expect(onChange).toHaveBeenCalledWith({ provider: 'codex', model: 'gpt-6.1-terra:high' });
   });
 
   it('shows a model it does not know by its id', () => {
     render(<ModelPicker label="Model" agents={agents} value={{ provider: 'claude', model: 'claude-sonnet-9' }} onChange={() => {}} />);
     expect(screen.getByRole('button', { name: /Model/ }).textContent).toContain('Claude · claude-sonnet-9');
+  });
+
+  it('shows a connected maker by its name, and does not offer it in a project where it may not work (plan 73)', () => {
+    const makers: AgentModels[] = [...agents, { provider: 'deepseek', source: 'maker', models: [{ id: 'deepseek-v4-pro', label: 'DeepSeek V4 Pro', description: 'Cannot see pictures', efforts: [], isDefault: true }], repoIds: ['shop'] },
+      { provider: 'custom', source: 'maker', label: 'Our gateway', models: [{ id: 'm1', label: 'm1', description: '', efforts: [], isDefault: true }], repoIds: [] }];
+    render(<ModelPicker label="Model" agents={makers} value={{ provider: 'custom', model: 'm1' }} project={{ id: 'admin', name: 'Admin portal' }} onChange={() => {}} />);
+    expect(screen.getByRole('button', { name: /Model/ }).textContent).toContain('Our gateway · m1');
+    open(/Model/);
+    expect(screen.getByRole('group', { name: 'DeepSeek' }).textContent).toContain('not Admin portal');
+    expect(screen.getByRole('menuitemradio', { name: /DeepSeek V4 Pro/ }).getAttribute('aria-disabled')).toBe('true');
+    cleanup();
+    render(<ModelPicker label="Model" agents={makers} value={{ provider: 'claude', model: 'opus' }} project={{ id: 'shop', name: 'Shop' }} onChange={() => {}} />);
+    open(/Model/);
+    expect(screen.getByRole('menuitemradio', { name: /DeepSeek V4 Pro/ }).getAttribute('aria-disabled')).toBeNull();
+    expect(screen.getByRole('menuitem', { name: 'Connect another model' }).getAttribute('href')).toBe('#/settings/models');
   });
 });

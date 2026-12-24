@@ -43,7 +43,7 @@ export function RunnerSecrets({ runner, onChanged }: { runner: RunnerView; onCha
     <div role="group" aria-label={`Secrets on ${runner.name}`} className="mt-5">
       <h3 className="text-[13px] font-semibold text-ink-900">Secrets</h3>
       <p className="mt-0.5 text-xs leading-5 text-ink-500">
-        Values the added <a className="underline" href="#/mcp-servers">MCP servers</a> get on this runner, by name. A value is kept on the runner only and is never shown again.
+        Values the added <a className="underline" href="#/settings/connectors">MCP servers</a> get on this runner, by name. A value is kept on the runner only and is never shown again.
       </p>
       {runner.secrets.length === 0
         ? <p className="mt-3 rounded-lg border border-dashed border-ink-300 px-3.5 py-3 text-[13px] text-ink-500">No secret saved on this runner.</p>

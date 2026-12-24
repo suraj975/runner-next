@@ -51,7 +51,7 @@ export function verificationSummary(r: VerificationResult): string {
   if (why) return `No check ran: ${why}\n\n${block(r.failure === 'forbidden_paths' ? out : out.split('\n').slice(1).join('\n'))}`;
   const tail = out.trimEnd().split('\n').slice(-SUMMARY_LINES).join('\n');
   const hint = win()?.verificationHint(out) ?? '';
-  return `\`${last?.name ?? 'A check'}\` ${last?.timedOut ? 'timed out' : `failed (exit ${last?.exitCode ?? 1})`}.${hint} Its last lines:\n\n${block(tail)}\n\nThe full output is on the Evidence tab.`;
+  return `\`${last?.name ?? 'A check'}\` ${last?.timedOut ? 'timed out' : `failed (exit ${last?.exitCode ?? 1})`}.${hint} Its last lines:\n\n${block(tail)}\n\nThe full output is in Proof.`;
 }
 
 const OUTPUT_CAP = 200 * 1024;

@@ -1,4 +1,5 @@
-import { templateFor, type JobState } from '@runner-next/core';
+import { awaitsOperatorCheck, templateFor, type JobState } from '@runner-next/core';
+import { checkRuns } from './check-progress';
 
 export type PhaseState = 'done' | 'current' | 'failed' | 'todo';
 
@@ -10,7 +11,7 @@ export function phaseStates(job: JobState) {
   const phases = templateFor(job).phases;
   const at = phases.findIndex(p => p.id === (job.gate ?? job.phase));
   const finished = job.status === 'done';
-  const tone = job.status === 'needs_input' ? 'stopped' as const : job.status === 'waiting' ? 'waiting' as const : 'working' as const;
+  const tone = checkRuns(job) ? 'working' as const : awaitsOperatorCheck(job) ? 'waiting' as const : job.status === 'needs_input' ? 'stopped' as const : job.status === 'waiting' ? 'waiting' as const : 'working' as const;
   const steps = phases.map((p, i) => {
     const state: PhaseState = finished || (at >= 0 && i < at) ? 'done'
       : i === at ? 'current'

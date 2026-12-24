@@ -43,6 +43,14 @@ describe('TicketView', () => {
     ]);
   });
 
+  it('a ticket from another tool opens there, without the parts that tool does not have (plan 72)', () => {
+    const { priority: _, ...c } = JSON.parse(context);
+    render(<TicketView text={null} context={JSON.stringify({ ...c, tool: 'notion', type: '', priority: '', url: 'https://www.notion.so/x' })} />);
+    const open = screen.getByRole('link', { name: 'open in Notion' });
+    expect(open.getAttribute('href')).toBe('https://www.notion.so/x');
+    expect(open.parentElement!.textContent).toBe('To Do · open in Notion');
+  });
+
   it('shows the parent\'s acceptance criteria and the linked tickets; a job from before they were read shows neither', () => {
     const c = JSON.parse(context);
     render(<TicketView text={null} downloads={{ downloaded: [], failed: [] }} context={JSON.stringify({ ...c,

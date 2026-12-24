@@ -5,8 +5,11 @@ import type { EventStore } from './store.js';
 import type { ControlPlaneConfig } from './config.js';
 import { HttpError } from './auth.js';
 import { jobEnvironment, type RepoStore } from './repos.js';
-import { TrackerError, renderTicket, type TicketContext, type TicketRef, type Tracker, type TrackerSource } from './jira/tracker.js';
+import { TrackerError, renderTicket, type TicketContext, type TicketRef } from './jira/tracker.js';
+import { TICKET_TOOLS, TOOL_NAMES, isTicketLink, type TicketTool } from './tickets/refs.js';
+import { ticketFailure, type TicketTools } from './tickets/tools.js';
 import type { UploadStore } from './uploads.js';
+import type { MakerStore } from './makers.js';
 
 /** Job operations shared by the HTTP routes and the MCP tools, so both enforce the same rules. */
 export interface OperationDeps {
@@ -14,8 +17,9 @@ export interface OperationDeps {
   store: EventStore;
   config: ControlPlaneConfig;
   repos: RepoStore;
+  makers: MakerStore;
   newId: () => string;
-  tracker: TrackerSource;
+  tickets: TicketTools;
   uploads: UploadStore;
 }
 
@@ -23,18 +27,26 @@ export const DEFAULT_MODEL = 'sonnet';
 export const DEFAULT_TEMPLATE = 'standard';
 
 export const CreateJobBody = z.object({
-  ticketKey: z.string().min(1),
+  /** A link or a key that must be read from its tool (plan 72). */
+  ticket: z.string().trim().min(1).max(2000).optional(),
+  /** Which tool a bare key is in, when more than one could have it. */
+  tool: z.enum(TICKET_TOOLS).optional(),
+  /** What the job is called when its ticket has no short number or it has no ticket; default the next free TASK-n. Never looked up. */
+  name: z.string().trim().min(1).max(80).optional(),
+  /** A Jira or Linear key, or any key with a description: read when a tool has it, else the description is the task. A link is taken as `ticket`. */
+  ticketKey: z.string().trim().min(1).optional(),
   repoId: z.string().min(1),
   /** Default: the repo's defaultTemplate, else standard. */
   templateId: z.string().min(1).optional(),
   config: z.record(z.string(), z.unknown()).optional(),
   ticketText: z.string().optional(),
   baseBranch: z.string().min(1).optional(),
-  /** More Jira tickets the job covers, each read in full like `ticketKey` (plan 64). */
+  /** More tickets the job covers, as links or keys, each read in full (plan 64). */
   alsoCovers: z.array(z.string().min(1)).optional(),
   /** The operator's pending uploads (POST /uploads) for the agent to read with the ticket. */
   attachmentIds: z.array(z.string().min(1)).optional(),
-}).strict();
+}).strict().refine(b => !(b.ticket && b.ticketKey), 'give ticket or ticketKey, not both')
+  .refine(b => !(b.name && b.ticketKey && !isTicketLink(b.ticketKey)), 'a job started from ticketKey is called by that key; leave name out');
 
 /** A job may name only an environment its repo lists. */
 function requireEnvironment(repos: RepoStore, repoId: string, name: unknown): void {
@@ -61,70 +73,116 @@ function repoDefaults(d: RepoProfile['jobDefaults'], asked: Record<string, unkno
   return out;
 }
 
-/** A task that is not in Jira: the operator's description is the whole task. */
+const LINEAR_KEY = /^[A-Z][A-Z0-9]*-\d+$/;
+
+/** A task whose key no tool has: the operator's description is the whole task. */
 function manualTask(key: string, description: string): string {
-  return `${description}\n\n_${key} is not a Jira ticket: this description is the whole task._\n`;
+  return `${description}\n\n_${key} is not a ticket in a connected tool: this description is the whole task._\n`;
 }
 
-/** A ticket the job also covers: read in full, or the job is refused naming it. */
-async function readAlso(tracker: Tracker, key: string): Promise<TicketContext> {
+/** A ticket the job also covers: read in full, or the job is refused naming it. `name`: for one with no short number of its own. */
+async function readAlso(tickets: TicketTools, given: string, tool: TicketTool, name: () => string): Promise<TicketContext> {
+  const key = normalizeTicketKey(given);
+  if (!isTicketLink(given) && !(await tickets.view()).some(t => t.connected && (t.id === 'jira' || t.id === 'linear'))) throw new HttpError(409, NEEDS_TOOL, 'also_covers_needs_jira');
+  const ticket = await tickets.open(given, isTicketLink(given) ? undefined : tool);
   try {
-    return await tracker.fetchTicket(key);
+    return await ticket.read(ticket.named ? name() : null);
   } catch (e) {
-    if (!(e instanceof TrackerError)) throw e;
-    throw new HttpError(409, e.message.includes(key) ? e.message : `${key}: ${e.message}`, e.code === 'issue_not_found' ? 'ticket_not_found' : e.code);
+    if (!(e instanceof TrackerError) || e.message.includes(key)) throw ticketFailure(e);
+    throw ticketFailure(new TrackerError(e.code, `${key}: ${e.message}`));
   }
 }
 
 const alsoSection = (t: TicketContext): string => renderTicket(t).replace(/^# /, '# Also covers ');
-const alsoRef = ({ key, url, summary }: TicketContext): TicketRef => ({ key, url, summary });
-const NEEDS_JIRA = 'more tickets are read from Jira; connect Jira in Settings first';
+const alsoRef = ({ key, url, summary, tool }: TicketContext): TicketRef => ({ key, url, summary, ...(tool ? { tool } : {}) });
+const NEEDS_TOOL = 'more tickets are read from their tool; connect Jira or Linear in Settings first, or give a link';
+
+/** `TASK-7`, then `TASK-8`: each task without a key of its own gets the next name. */
+function namer(first: string): () => string {
+  let n = Number(first.slice('TASK-'.length));
+  return () => `TASK-${n++}`;
+}
+
+/** The addresses of a job's own tickets by their keys, for links on its page. */
+export function ticketAddresses(store: EventStore, jobId: JobId): Record<string, string> {
+  const a = store.latestArtifact(jobId, 'ticket_context');
+  const t = a ? JSON.parse(store.getArtifact(a.artifactId)!.content) as Partial<TicketContext> : {};
+  return Object.fromEntries([...(t.key && t.url && t.tool ? [t as TicketRef] : []), ...(t.also ?? []).filter(x => x.tool)].map(x => [x.key, x.url]));
+}
 
 const listedOnly = ({ id, ticket, source, filename, mimeType, size }: ListedAttachment): ListedAttachment => ({ id, ticket, source, filename, mimeType, size });
 
 /**
- * A ticket context is the Jira ticket with its attachments; for a manual task or no tracker it holds only the
+ * A ticket context is the ticket with its attachments; for a task without one it holds only the
  * operator's files (`{ attachments }`), so the runner and the Ticket tab find them in the same place.
  */
 export async function createJob(deps: OperationDeps, input: unknown, actor: Actor): Promise<{ job: JobState; allowedActions: ReturnType<typeof allowedActions> }> {
-  const parsed = CreateJobBody.parse(input);
-  const body = { ...parsed, ticketKey: normalizeTicketKey(parsed.ticketKey) };
+  const body = CreateJobBody.parse(input);
   const repo = deps.repos.get(body.repoId);
   if (!repo) throw new HttpError(409, `repo ${body.repoId} is not registered`, 'unknown_repo');
-  const merged = { ...BUILT_IN_CONFIG, ...repoDefaults(repo.profile.jobDefaults, body.config ?? {}), ...body.config } as JobConfig;
   const templateId = body.templateId ?? repo.profile.defaultTemplate ?? DEFAULT_TEMPLATE;
+  const merged = deps.makers.forJob({
+    repoId: body.repoId, templateId, prGate: true, config: { ...BUILT_IN_CONFIG, ...repoDefaults(repo.profile.jobDefaults, body.config ?? {}), ...body.config } as JobConfig,
+  }, DEFAULT_MODEL);
   requireEnvironment(deps.repos, body.repoId, merged.environment);
-  // A Jira ticket is the task and a description is extra context on top of it; a key Jira does not have is a manual
-  // task whose description is the task. The fetch comes before anything is written, so a failed one creates nothing.
+  // A ticket is the task and a description is extra context on top of it; a key no tool has is a manual task whose
+  // description is the task. Tickets are read before anything is written, so a failed read creates nothing.
   const note = body.ticketText?.trim() ?? '';
   const ids = body.attachmentIds ?? [];
-  const files: ListedAttachment[] = deps.uploads.pending(ids, actor)
-    .map(f => ({ id: f.id, ticket: body.ticketKey, source: 'operator', filename: f.name, mimeType: f.mimeType, size: f.size }));
-  const tracker = await deps.tracker.current();
-  const alsoKeys = (body.alsoCovers ?? []).map(normalizeTicketKey);
-  if (alsoKeys.length && !tracker) throw new HttpError(409, NEEDS_JIRA, 'also_covers_needs_jira');
-  const extras = tracker ? await Promise.all(alsoKeys.map(k => readAlso(tracker, k))) : [];
+  const uploads = deps.uploads.pending(ids, actor);
+  const { tickets } = deps;
+  const nextName = namer(deps.store.nextTaskName());
+  const given = body.ticket ?? (body.ticketKey && isTicketLink(body.ticketKey) ? body.ticketKey : null);
+  const askedKey = given ? null : body.ticketKey ? normalizeTicketKey(body.ticketKey) : null;
+  let key = body.name ?? askedKey;
+  let fetched: TicketContext | null = null;
+  // Whether the key was looked for, so a description under it says it is the whole task.
+  let looked = false;
+  let mainTool: TicketTool = body.tool ?? 'jira';
+  if (given) {
+    const source = await tickets.open(given, body.tool);
+    if (source.tool === 'jira' && body.name) throw new HttpError(400, 'a job from a Jira ticket is called by the ticket\'s key; leave name out', 'invalid_request');
+    fetched = await source.read(body.name ?? (source.named ? nextName() : null)).catch(e => { throw ticketFailure(e); });
+    key = fetched.key;
+    mainTool = source.tool;
+  } else if (askedKey) {
+    const connected = (await tickets.view()).filter(t => t.connected).map(t => t.id);
+    // Jira first, as before there were other tools.
+    const tool = body.tool ?? (connected.includes('jira') ? 'jira' as const : connected.includes('linear') && LINEAR_KEY.test(askedKey) ? 'linear' as const : null);
+    if (tool) {
+      looked = true;
+      mainTool = tool;
+      try {
+        fetched = tool === 'jira' ? await (await tickets.jira())!.fetchTicket(askedKey) : await (await tickets.open(askedKey, tool)).read(null);
+      } catch (e) {
+        if (!(e instanceof TrackerError)) throw e;
+        if (e.code !== 'ticket_not_found') throw ticketFailure(e);
+        if (!note) throw new HttpError(409, `${e.message}; for a task that is not in ${TOOL_NAMES[tool]}, add a description of what to do`, 'ticket_not_found');
+      }
+    }
+  }
+  if (!fetched && !note && !uploads.length) throw new HttpError(409, 'the job has nothing to do: give a ticket link or key from a connected tool, or say what to do in the description', 'task_missing');
+  key ??= nextName();
+  const files: ListedAttachment[] = uploads.map(f => ({ id: f.id, ticket: key, source: 'operator', filename: f.name, mimeType: f.mimeType, size: f.size }));
+  const extras = await Promise.all((body.alsoCovers ?? []).map(k => readAlso(tickets, k, mainTool === 'linear' ? 'linear' : 'jira', nextName)));
+  // A ticket named by the job, not by its tool, is the same one when its address is.
+  const urls = [...(fetched ? [fetched] : []), ...extras].map(t => t.url);
+  const twice = extras.find(x => urls.indexOf(x.url) !== urls.lastIndexOf(x.url));
+  if (twice) throw new HttpError(409, `${twice.summary} is already in this job`, 'ticket_already_in_job');
+  const alsoKeys = extras.map(x => x.key);
   const extraFiles = extras.flatMap(x => x.attachments.map(listedOnly));
   const also = extras.length ? { also: extras.map(alsoRef) } : {};
   const withExtras = (text: string) => [text, ...extras.map(alsoSection)].join('\n\n');
-  let ticket: { text: string; context: string | null } | null = note ? { text: tracker ? withExtras(manualTask(body.ticketKey, note)) : note, context: null } : null;
-  if (tracker) {
-    try {
-      const fetched = await tracker.fetchTicket(body.ticketKey);
-      const ctx = { ...fetched, attachments: planAttachments([...files, ...fetched.attachments.map(listedOnly), ...extraFiles]), ...also };
-      const rendered = withExtras(renderTicket(ctx));
-      ticket = { text: note ? `${rendered}\n\n## Additional notes from the operator\n\n${note}\n` : rendered, context: JSON.stringify(ctx) };
-    } catch (e) {
-      if (!(e instanceof TrackerError)) throw e;
-      if (e.code === 'issue_not_found') throw new HttpError(409, e.message, 'ticket_not_found');
-      if (e.code !== 'ticket_not_found') throw new HttpError(409, e.message, e.code);
-      if (!note) throw new HttpError(409, `${e.message}; for a task that is not in Jira, add a description of what to do`, e.code);
-    }
+  let ticket: { text: string; context: string | null } | null = note ? { text: withExtras(looked ? manualTask(key, note) : note), context: null } : null;
+  if (fetched) {
+    const ctx = { ...fetched, attachments: planAttachments([...files, ...fetched.attachments.map(listedOnly), ...extraFiles]), ...also };
+    const rendered = withExtras(renderTicket(ctx));
+    ticket = { text: note ? `${rendered}\n\n## Additional notes from the operator\n\n${note}\n` : rendered, context: JSON.stringify(ctx) };
   }
   const context = ticket?.context ?? (files.length || extras.length ? JSON.stringify({ attachments: planAttachments([...files, ...extraFiles]), ...also }) : null);
   const jobId = deps.newId() as JobId;
   const { state } = deps.store.transaction(() => {
-    const r = deps.dispatcher.operator(jobId, { type: 'createJob', jobId, ticketKey: body.ticketKey, repoId: body.repoId, templateId, config: merged, ...(body.baseBranch ? { baseBranch: body.baseBranch } : {}), ...(alsoKeys.length ? { alsoCovers: alsoKeys } : {}) }, actor);
+    const r = deps.dispatcher.operator(jobId, { type: 'createJob', jobId, ticketKey: key, repoId: body.repoId, templateId, config: merged, ...(body.baseBranch ? { baseBranch: body.baseBranch } : {}), ...(alsoKeys.length ? { alsoCovers: alsoKeys } : {}) }, actor);
     deps.uploads.claimPending(jobId, ids, actor, new Date().toISOString());
     if (ticket) deps.store.putArtifact(jobId, null, { kind: 'ticket', content: ticket.text });
     if (context) deps.store.putArtifact(jobId, null, { kind: 'ticket_context', content: context });
@@ -137,22 +195,25 @@ export const AddTicketBody = z.object({ ticketKey: z.string().min(1) });
 
 /**
  * At the plan approval: reads one more ticket in full, adds it to the ticket text and context, and asks the chat,
- * which may revise the plan there, to cover it (plan 64). Nothing is written when Jira refuses it.
+ * which may revise the plan there, to cover it (plan 64). Nothing is written when its tool refuses it.
  */
 export async function addTicket(deps: OperationDeps, jobId: string, input: unknown, actor: Actor): Promise<{ job: JobState; allowedActions: ReturnType<typeof allowedActions> }> {
-  const key = normalizeTicketKey(AddTicketBody.parse(input).ticketKey);
+  const given = AddTicketBody.parse(input).ticketKey.trim();
   const job = deps.store.load(jobId as JobId);
   if (!job) throw new HttpError(404, `job ${jobId} not found`, 'job_not_found');
   if (!allowedActions(job).includes('addTicket')) throw new HttpError(409, 'a ticket is added while the job waits at the plan approval', 'not_allowed_in_status');
-  if (key === job.ticketKey || job.alsoCovers.includes(key)) throw new HttpError(409, `${key} is already in this job`, 'ticket_already_in_job');
+  const inJob = (k: string) => { if (k === job.ticketKey || job.alsoCovers.includes(k)) throw new HttpError(409, `${k} is already in this job`, 'ticket_already_in_job'); };
+  inJob(normalizeTicketKey(given));
   if (job.alsoCovers.length >= MAX_ALSO_COVERS) throw new HttpError(409, `a job covers at most ${MAX_ALSO_COVERS} tickets besides its own`, 'too_many_tickets');
-  const tracker = await deps.tracker.current();
-  if (!tracker) throw new HttpError(409, NEEDS_JIRA, 'also_covers_needs_jira');
-  const added = await readAlso(tracker, key);
-  const section = alsoSection(added);
   const latest = (kind: string) => { const a = deps.store.latestArtifact(job.id, kind); return a ? deps.store.getArtifact(a.artifactId)!.content : null; };
   const text = latest('ticket');
-  const ctx = JSON.parse(latest('ticket_context') ?? '{}') as { attachments?: ListedAttachment[]; also?: TicketRef[] };
+  const ctx = JSON.parse(latest('ticket_context') ?? '{}') as { tool?: TicketTool; url?: string; attachments?: ListedAttachment[]; also?: TicketRef[] };
+  const added = await readAlso(deps.tickets, given, ctx.tool === 'linear' ? 'linear' : 'jira', () => deps.store.nextTaskName());
+  const { key } = added;
+  inJob(key);
+  // A ticket named by the job, not by its tool, is the same one when its address is.
+  if ([ctx.url, ...(ctx.also ?? []).map(t => t.url)].includes(added.url)) throw new HttpError(409, `${added.summary} is already in this job`, 'ticket_already_in_job');
+  const section = alsoSection(added);
   const context = { ...ctx, attachments: planAttachments([...(ctx.attachments ?? []).map(listedOnly), ...added.attachments.map(listedOnly)]), also: [...(ctx.also ?? []), alsoRef(added)] };
   const body = `I added ${key} (${added.summary}) to this job. Plan it together with the job's other tickets: revise the plan so it also covers ${key}, `
     + `with every one of its acceptance criteria starting with [${key}] and the steps it needs, then call \`submit_plan\` with the full revised plan. `
@@ -194,12 +255,21 @@ function dispatchCommand(deps: OperationDeps, jobId: string, input: Record<strin
   let raw = input;
   if (raw.type === 'sendBackToFix') return sendBackToFix(deps, jobId, raw, actor);
   if (raw.type === 'previewStart' || raw.type === 'previewStop') raw = previewCommand(deps, jobId, raw);
-  const command = OperatorCommandSchema.parse(raw);
+  let command = OperatorCommandSchema.parse(raw);
   if (command.type === 'createJob') throw new HttpError(400, 'create jobs with POST /jobs or job_create', 'invalid_request');
-  if (command.type === 'addTicket') throw new HttpError(400, 'add a ticket with POST /jobs/:id/tickets, which reads it from Jira', 'invalid_request');
+  if (command.type === 'addTicket') throw new HttpError(400, 'add a ticket with POST /jobs/:id/tickets, which reads it from its tool', 'invalid_request');
   if (command.type === 'configure' && 'environment' in command.config) {
     const job = deps.store.load(jobId as JobId);
     if (job) requireEnvironment(deps.repos, job.repoId, command.config.environment);
+  }
+  const changes = command.type === 'configure' ? command.config : {};
+  if (['provider', 'model', 'phaseModels', 'reviewProvider'].some(k => k in changes)) {
+    const job = deps.store.load(jobId as JobId);
+    if (job) {
+      const asked = { ...job.config, ...changes };
+      const { phaseModels } = deps.makers.forJob({ ...job, config: asked }, DEFAULT_MODEL);
+      if (phaseModels !== asked.phaseModels) command = { type: 'configure', config: { ...changes, phaseModels } };
+    }
   }
   const { state } = deps.dispatcher.operator(jobId as JobId, command, actor);
   return { job: state, allowedActions: allowedActions(state) };

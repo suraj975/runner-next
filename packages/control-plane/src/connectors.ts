@@ -35,7 +35,7 @@ interface Entry<A> { id: string; runnerId: string; ask: A; actor: string; create
 export class RunnerRequests<A extends object> {
   private readonly entries = new Map<string, Entry<A>>();
 
-  constructor(private readonly clock: () => string, private readonly notFound: (id: string) => HttpError, private readonly newId: () => string = randomUUID) {}
+  constructor(private readonly clock: () => string, private readonly notFound: (id: string) => HttpError, private readonly waitMs = REQUEST_WAIT_MS, private readonly newId: () => string = randomUUID) {}
 
   private now(): number {
     return Date.parse(this.clock());
@@ -46,8 +46,8 @@ export class RunnerRequests<A extends object> {
     for (const [key, e] of this.entries) if (now - e.createdAt >= REQUEST_KEPT_MS) this.entries.delete(key);
     const e = this.entries.get(id);
     if (!e) throw this.notFound(id);
-    if (e.state.status === 'pending' && now - e.createdAt >= REQUEST_WAIT_MS) {
-      e.state = { status: 'failed', code: 'runner_did_not_answer', error: 'The runner did not answer in 90 seconds. Check that it is running, then try again.' };
+    if (e.state.status === 'pending' && now - e.createdAt >= this.waitMs) {
+      e.state = { status: 'failed', code: 'runner_did_not_answer', error: `The runner did not answer in ${this.waitMs / 1000} seconds. Check that it is running, then try again.` };
     }
     return e;
   }
@@ -84,7 +84,7 @@ export class RunnerRequests<A extends object> {
 /** What the Connectors page asks of one runner: test a server, list what Codex and Claude Code have, bring some in. */
 export class ConnectorRequests extends RunnerRequests<ConnectorAsk> {
   constructor(clock: () => string, newId?: () => string) {
-    super(clock, id => new HttpError(404, `no connector request ${id}`, 'connector_request_not_found'), newId);
+    super(clock, id => new HttpError(404, `no connector request ${id}`, 'connector_request_not_found'), REQUEST_WAIT_MS, newId);
   }
 }
 

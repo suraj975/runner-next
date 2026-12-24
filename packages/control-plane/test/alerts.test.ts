@@ -106,7 +106,7 @@ describe('startAlerts', () => {
     const res = await s.app.inject({ method: 'POST', url: `/runner/jobs/${id}/report`, headers: s.runner, payload: { generation: claim.generation, phaseRunId: null, events: [{ type: 'preflight.failed', check: 'node', output: 'v20' }] } });
     expect(res.statusCode).toBe(200);
     await new Promise(r => setTimeout(r, 20));
-    expect(got).toEqual([['a', { kind: 'failed', jobId: id, ticketKey: 'ABC-1', title: 'ABC-1', detail: 'Stopped in analysis: preflight failed', url: `http://mac.local:5173/#/jobs/${id}` }]]);
+    expect(got).toEqual([['a', { kind: 'failed', jobId: id, ticketKey: 'ABC-1', title: 'Fix the header', detail: 'Stopped in analysis: preflight failed', url: `http://mac.local:5173/#/jobs/${id}` }]]);
     stop();
   });
 });

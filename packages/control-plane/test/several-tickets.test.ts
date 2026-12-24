@@ -73,7 +73,7 @@ describe('a job that covers several tickets (plan 64)', () => {
 
   it('more tickets need Jira', async () => {
     s = testServer();
-    const res = await post({ ticketKey: 'ABC-7', alsoCovers: ['ABC-8'] });
+    const res = await post({ ticketKey: 'ABC-7', ticketText: 'Fix it', alsoCovers: ['ABC-8'] });
     expect(res.statusCode).toBe(409);
     expect(res.json().code).toBe('also_covers_needs_jira');
   });

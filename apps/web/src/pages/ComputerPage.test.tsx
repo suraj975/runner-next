@@ -4,11 +4,9 @@ import { render, screen, fireEvent, cleanup, within, waitFor } from '@testing-li
 
 globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
 
-type SignIn = { id: string; runnerId: string; provider: 'claude' | 'codex'; status: string; url: string | null; userCode: string | null; needsCode: boolean; detail: string | null };
-let current: SignIn;
 const runner = {
   id: 'runner-1', name: 'my-mac', lastSeenAt: new Date().toISOString(),
-  agents: { claude: { signedIn: false, detail: 'Not logged in' }, codex: { signedIn: true, detail: 'Signed in' } } as Record<string, { signedIn: boolean; detail: string; network?: { ok: boolean; detail: string } }>, signIns: [] as SignIn[],
+  agents: {}, signIns: [],
   secrets: [] as Secret[],
 };
 type Secret = { name: string; status: 'set' | 'pending' | 'not_delivered'; source: 'saved' | 'environment'; setBy: string | null; setAt: string | null; usedBy: string[]; deleting: boolean; detail: string | null };
@@ -19,72 +17,20 @@ const setSecret = vi.fn(async (_runner: string, name: string, _value: string) =>
 const deleteSecret = vi.fn(async (_runner: string, name: string) => {
   runner.secrets = runner.secrets.map(x => x.name === name ? { ...x, status: 'pending' as const, deleting: true } : x);
 });
-const startSignIn = vi.fn(async (_r: string, provider: 'claude' | 'codex') => {
-  current = { id: 's1', runnerId: 'runner-1', provider, status: 'pending', url: null, userCode: null, needsCode: false, detail: null };
-  return current;
-});
-const sendSignInCode = vi.fn(async (_id: string, _code: string) => current);
+const setSessionDefaults = vi.fn(async (off: string[]) => ({ skillsOff: off }));
 vi.mock('../lib/api', () => ({
   api: {
     runners: vi.fn(async () => [runner]),
-    startSignIn: (r: string, p: 'claude' | 'codex') => startSignIn(r, p),
-    signIn: vi.fn(async () => current),
-    sendSignInCode: (id: string, code: string) => sendSignInCode(id, code),
-    cancelSignIn: vi.fn(async () => ({ ...current, status: 'cancelled' })),
     setSecret: (r: string, n: string, v: string) => setSecret(r, n, v),
     deleteSecret: (r: string, n: string) => deleteSecret(r, n),
+    sessionSetup: vi.fn(async () => ({ runners: [{ id: 'mac', name: 'my-mac', lastSeenAt: null, setup: { skills: ['graphify'], plugins: [{ id: 'superpowers@official', name: 'superpowers', skills: 14 }], claudeMd: true } }], defaults: { skillsOff: ['plugin:superpowers@official'] } })),
+    setSessionDefaults: (off: string[]) => setSessionDefaults(off),
   },
 }));
 
-const { RunnersPage } = await import('./RunnersPage');
+const { ComputerPage } = await import('./ComputerPage');
 
-afterEach(() => { cleanup(); delete runner.agents.codex!.network; startSignIn.mockClear(); sendSignInCode.mockClear(); setSecret.mockClear(); deleteSecret.mockClear(); runner.secrets = []; });
-
-describe('RunnersPage', () => {
-  it('says why an agent\'s jobs run with the network off on that runner, and nothing when its check passed', async () => {
-    runner.agents.codex!.network = { ok: false, detail: 'Codex reached a host that is not on the list, so its network proxy does not hold commands to the allowed domains' };
-    render(<RunnersPage pollMs={10_000} />);
-    const row = (await screen.findByText('Codex')).closest('li')!;
-    expect(within(row).getByRole('status').textContent).toBe('Codex jobs on this runner run with the network off, whatever domains are allowed: Codex reached a host that is not on the list, so its network proxy does not hold commands to the allowed domains');
-    cleanup();
-
-    runner.agents.codex!.network = { ok: true, detail: '' };
-    render(<RunnersPage pollMs={10_000} />);
-    expect(within((await screen.findByText('Codex')).closest('li')!).queryByRole('status')).toBeNull();
-  });
-
-  it('shows each runner and whether each agent is signed in there', async () => {
-    render(<RunnersPage pollMs={10} />);
-    const card = await screen.findByRole('region', { name: 'my-mac' });
-    expect(within(card).getByText('Claude').closest('li')!.textContent).toContain('Not signed in');
-    expect(within(card).getByText('Codex').closest('li')!.textContent).toContain('Signed in');
-  });
-
-  it('signs Codex in with the device page and one-time code the runner reports', async () => {
-    render(<RunnersPage pollMs={10} />);
-    const card = await screen.findByRole('region', { name: 'my-mac' });
-    fireEvent.click(within(card).getByRole('button', { name: 'Sign in again to Codex' }));
-    await waitFor(() => expect(startSignIn).toHaveBeenCalledWith('runner-1', 'codex'));
-    current = { ...current, status: 'waiting', url: 'https://auth.openai.com/codex/device', userCode: '1C6B-MPZBF' };
-    const dialog = await screen.findByRole('dialog');
-    await waitFor(() => expect(within(dialog).getByText('1C6B-MPZBF')).toBeTruthy());
-    expect(within(dialog).getByRole('link', { name: /auth\.openai\.com/ }).getAttribute('href')).toBe('https://auth.openai.com/codex/device');
-    current = { ...current, status: 'succeeded', url: null, userCode: null, detail: 'Successfully logged in' };
-    await waitFor(() => expect(within(dialog).getByText(/Signed in/)).toBeTruthy());
-  });
-
-  it('signs Claude in: the operator pastes the code the sign-in page gives', async () => {
-    render(<RunnersPage pollMs={10} />);
-    const card = await screen.findByRole('region', { name: 'my-mac' });
-    fireEvent.click(within(card).getByRole('button', { name: 'Sign in to Claude' }));
-    current = { ...(await startSignIn.mock.results[0]!.value), status: 'waiting', url: 'https://claude.ai/oauth/authorize?x', needsCode: true };
-    const dialog = await screen.findByRole('dialog');
-    const input = await within(dialog).findByLabelText('Code from the sign-in page');
-    fireEvent.change(input, { target: { value: 'abc#123' } });
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Send code' }));
-    await waitFor(() => expect(sendSignInCode).toHaveBeenCalledWith('s1', 'abc#123'));
-  });
-});
+afterEach(() => { cleanup(); setSecret.mockClear(); deleteSecret.mockClear(); runner.secrets = []; });
 
 describe('a runner\'s secrets', () => {
   const VALUE = 'figd_typed-once';
@@ -99,7 +45,7 @@ describe('a runner\'s secrets', () => {
       saved('GOING', { status: 'pending', deleting: true }),
       { name: 'JIRA_TOKEN', status: 'set', source: 'environment', setBy: null, setAt: null, usedBy: ['jira'], deleting: false, detail: null },
     ];
-    render(<RunnersPage pollMs={10_000} />);
+    render(<ComputerPage pollMs={10_000} />);
     const el = await section();
     const figma = row(el, 'FIGMA_API_KEY');
     expect(figma.textContent).toContain('••••••••');
@@ -121,7 +67,7 @@ describe('a runner\'s secrets', () => {
   });
 
   it('adds a secret from a name and a password field, cleared on save; the pending row turns to set by itself', async () => {
-    render(<RunnersPage pollMs={10} />);
+    render(<ComputerPage pollMs={10} />);
     const el = await section();
     expect(el.textContent).toContain('No secret saved');
     const name = within(el).getByLabelText('Secret name') as HTMLInputElement;
@@ -144,7 +90,7 @@ describe('a runner\'s secrets', () => {
 
   it('Replace asks for the new value only, and a refusal is shown with its code', async () => {
     runner.secrets = [saved('FIGMA_API_KEY')];
-    render(<RunnersPage pollMs={10_000} />);
+    render(<ComputerPage pollMs={10_000} />);
     const el = await section();
     fireEvent.click(within(el).getByRole('button', { name: 'Replace FIGMA_API_KEY' }));
     const value = within(el).getByLabelText('New value for FIGMA_API_KEY') as HTMLInputElement;
@@ -161,7 +107,7 @@ describe('a runner\'s secrets', () => {
 
   it('Delete opens a confirm box naming the servers that use the secret', async () => {
     runner.secrets = [saved('FIGMA_API_KEY', { usedBy: ['design', 'figma'] }), saved('SPARE')];
-    render(<RunnersPage pollMs={10_000} />);
+    render(<ComputerPage pollMs={10_000} />);
     const el = await section();
     fireEvent.click(within(el).getByRole('button', { name: 'Delete FIGMA_API_KEY' }));
     let dialog = await screen.findByRole('dialog');
@@ -177,5 +123,16 @@ describe('a runner\'s secrets', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Delete secret' }));
     await waitFor(() => expect(deleteSecret).toHaveBeenCalledWith('runner-1', 'SPARE'));
     await waitFor(() => expect(row(el, 'SPARE').textContent).toContain('waiting for the runner to delete it'));
+  });
+});
+
+describe('new sessions', () => {
+  it('lists what new sessions turn off, and changes it (board 39)', async () => {
+    render(<ComputerPage pollMs={10_000} />);
+    const card = await screen.findByRole('group', { name: 'Skills' });
+    expect(within(card).getByRole('checkbox', { name: /superpowers/ })).toHaveProperty('checked', false);
+    expect(within(card).getByRole('checkbox', { name: /graphify/ })).toHaveProperty('checked', true);
+    fireEvent.click(within(card).getByRole('checkbox', { name: /graphify/ }));
+    await waitFor(() => expect(setSessionDefaults).toHaveBeenCalledWith(['plugin:superpowers@official', 'skill:graphify']));
   });
 });

@@ -1,4 +1,5 @@
 export * from './ids.js';
+export * from './makers.js';
 export * from './templates.js';
 export * from './schemas.js';
 export * from './events.js';

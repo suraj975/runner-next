@@ -70,7 +70,7 @@ function AccessChoice({ value, onChange }: { value: 'read' | 'write'; onChange: 
 export function RunnerPicker({ runners, value, onChange }: { runners: RunnerView[]; value: string; onChange: (id: string) => void }) {
   if (runners.length < 2) return null;
   return (
-    <Field label="Runner" hint="The token is saved on this runner and the test runs there. Another runner needs the token saved on its own Runners page.">
+    <Field label="Runner" hint="The token is saved on this runner and the test runs there. Another runner needs the token saved there too.">
       <Select aria-label="Runner" className="w-full" value={value} onChange={e => onChange(e.target.value)}>
         {runners.map(r => <option key={r.id} value={r.id}>{r.name}</option>)}
       </Select>

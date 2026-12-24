@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { commitHref, splitRefs, type Links } from './links';
+import { commitHref, splitRefs, ticketHref, type Links } from './links';
 
 const azure: Links = { jira: 'https://acme.atlassian.net', projects: ['EST', 'MUL'], code: { provider: 'azure-devops', web: 'https://dev.azure.com/acme/Refunds/_git/admin' }, branch: 'runner/est-3811-d192f656' };
 const github: Links = { jira: null, projects: [], code: { provider: 'github', web: 'https://github.com/acme/app' }, branch: null };
@@ -12,6 +12,13 @@ describe('splitRefs', () => {
       { text: 'MUL-12', href: 'https://acme.atlassian.net/browse/MUL-12' },
     ]);
     expect(hrefs('EST-3790', { ...azure, jira: null })).toEqual([]);
+  });
+
+  it('links the job\'s own ticket from another tool to its address, whatever it is called (plan 72)', () => {
+    const l = { ...azure, tickets: { 'GH-12': 'https://github.com/acme/shop/issues/12', 'dark-mode': 'https://notion.test/x' } };
+    expect(hrefs('GH-12 and GH-13', l)).toEqual([{ text: 'GH-12', href: 'https://github.com/acme/shop/issues/12' }]);
+    expect(ticketHref(l, 'dark-mode')).toBe('https://notion.test/x');
+    expect(ticketHref({ ...l, projects: ['DEMO'] }, 'DEMO-5')).toBe('https://acme.atlassian.net/browse/DEMO-5');
   });
 
   it('links pull requests, work items and the branch on Azure DevOps', () => {

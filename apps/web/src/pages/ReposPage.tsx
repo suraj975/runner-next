@@ -166,10 +166,10 @@ function RepoForm({ draft, isNew, templates, catalog, onChange }: { draft: Draft
       <FormBlock title="Defaults for new jobs" hint="New job starts from these. What is changed on New job applies to that job only.">
         <div className="grid gap-2.5 sm:grid-cols-2">
           <div className="text-xs text-ink-600">Agent
-            <ModelPicker label="Default agent" agents={agents} value={agent} onChange={c => { if (c) setDefaults({ agent: entryOf(c) }); }} className="mt-1 w-full" />
+            <ModelPicker label="Default agent" agents={agents} project={isNew ? null : draft} value={agent} onChange={c => { if (c) setDefaults({ agent: entryOf(c) }); }} className="mt-1 w-full" />
           </div>
           <div className="text-xs text-ink-600">Review agent
-            <ModelPicker label="Default review agent" agents={agents} value={review} sameAs={agent} onChange={c => setDefaults({ review: c ? entryOf(c) : undefined })} className="mt-1 w-full" />
+            <ModelPicker label="Default review agent" agents={agents} project={isNew ? null : draft} value={review} sameAs={agent} onChange={c => setDefaults({ review: c ? entryOf(c) : undefined })} className="mt-1 w-full" />
           </div>
           <label className="block text-xs text-ink-600">Pipeline
             <Select aria-label="Pipeline" size="sm" className="mt-1 w-full" value={p.defaultTemplate ?? ''} onChange={e => set({ defaultTemplate: e.target.value || undefined })}>
@@ -337,7 +337,7 @@ function RepoForm({ draft, isNew, templates, catalog, onChange }: { draft: Draft
 
       <FormBlock title="Access" hint="Code host, ports and forbidden paths are rarely changed; edit them in the JSON tab.">
         <p className="text-xs leading-5 text-ink-600">
-          This repo's own allowed domains: {(p.network?.allowedDomains ?? []).join(', ') || 'none'}. The domains allowed in all repos are added to them. <a className="font-medium text-brand-text hover:underline" href="#/settings">Edit in Settings</a>
+          This repo's own allowed domains: {(p.network?.allowedDomains ?? []).join(', ') || 'none'}. The domains allowed in all repos are added to them. <a className="font-medium text-brand-text hover:underline" href="#/settings/access">Edit in Settings</a>
           {' '}· Code host {p.codeHost?.type ?? 'local'}
         </p>
       </FormBlock>
@@ -354,7 +354,7 @@ function Access({ repo, shared }: { repo: Repo; shared: string[] }) {
       {all.length > 0 && <ul className="flex flex-wrap gap-1.5">{all.map(h => <li key={h} className="flex"><Chip mono>{h}</Chip></li>)}</ul>}
       <p className="text-xs text-ink-500">
         {all.length === 0 ? 'No domain: its agents\' commands reach no site.' : `${all.length} ${all.length === 1 ? 'domain' : 'domains'}: ${shared.length} allowed in all repos, ${own.length} only here.`}
-        {' '}<a className="font-medium text-brand-text hover:underline" href="#/settings">Edit in Settings</a>
+        {' '}<a className="font-medium text-brand-text hover:underline" href="#/settings/access">Edit in Settings</a>
       </p>
     </div>
   );
@@ -448,16 +448,16 @@ export function ReposPage() {
 
   return (
     <div>
-      <PageHeader title="Repos" subtitle="The repositories runners may work in, and how each one is set up, checked and previewed.">
-        {!open && <Button tone="primary" className="h-9 px-3.5" onClick={() => begin(NEW_REPO, null)}>Register repo</Button>}
+      <PageHeader title="Projects" subtitle="The repositories jobs may work in, and how each one is set up, checked and previewed.">
+        {!open && <Button tone="primary" className="h-9 px-3.5" onClick={() => begin(NEW_REPO, null)}>Add project</Button>}
       </PageHeader>
 
-      <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
-        <div className={`space-y-3 ${open ? '' : 'xl:col-span-2'}`}>
+      <div>
+        <div className={`space-y-3 ${open ? 'hidden' : ''}`}>
           {repos.length === 0 && (
             <div className="rounded-xl border border-dashed border-ink-300 px-6 py-12 text-center">
-              <p className="text-sm font-medium text-ink-900">No repositories yet</p>
-              <p className="mt-1 text-[13px] text-ink-500">Register one to start jobs in it.</p>
+              <p className="text-sm font-medium text-ink-900">No projects yet</p>
+              <p className="mt-1 text-[13px] text-ink-500">Add one to start jobs in it.</p>
             </div>
           )}
           {repos.map(r => (
@@ -494,8 +494,8 @@ export function ReposPage() {
         </div>
 
         {open && (
-          <div className="xl:sticky xl:top-20">
-            <Card title={editing ? `Edit ${editing}` : 'Register a repo'} description="Saving stores a new revision here; nothing is written to the repository.">
+          <div>
+            <Card title={editing ? `Edit ${editing}` : 'Add a project'} description="Saving stores a new revision here; nothing is written to the repository.">
               <div role="tablist" aria-label="Edit as" className="mb-4 flex gap-5 border-b border-ink-200 text-[13px] font-medium">
                 {(['form', 'json'] as const).map(m => (
                   <button key={m} type="button" role="tab" aria-selected={mode === m} onClick={() => switchTo(m)}
@@ -512,7 +512,7 @@ export function ReposPage() {
                 <ErrorText error={error} />
                 <div className="flex justify-end gap-2">
                   <Button onClick={close}>Cancel</Button>
-                  <Button tone="primary" onClick={save}>{editing ? 'Save revision' : 'Register'}</Button>
+                  <Button tone="primary" onClick={save}>{editing ? 'Save revision' : 'Add project'}</Button>
                 </div>
               </div>
             </Card>

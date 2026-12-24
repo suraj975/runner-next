@@ -1,12 +1,17 @@
 import { SKIP_REASONS, attachmentOrigin, type PlannedAttachment } from '@runner-next/core';
+import { TOOLS } from '../lib/ticket-tools';
+import type { TicketToolId } from '../lib/api';
 import { Markdown } from './Markdown';
 import { Section } from './ui';
 
 interface Comment { author: string; created: string; body: string }
 interface Child { key: string; summary: string; type: string; status: string; description: string; acceptanceCriteria: string; comments: Comment[] }
 interface Context {
-  /** Absent for a task not in Jira, whose context holds only the files the operator added on New job. */
-  key?: string; url: string; summary: string; type: string; status: string; priority: string;
+  /** Absent for a task without a ticket, whose context holds only the files the operator added on New job. */
+  key?: string;
+  /** Absent for Jira. */
+  tool?: TicketToolId;
+  url: string; summary: string; type: string; status: string; priority: string;
   description: string; acceptanceCriteria: string; comments: Comment[];
   /** `acceptanceCriteria` and `links`: absent in a context fetched before they were read. */
   parent: { key: string; summary: string; type: string; description: string; acceptanceCriteria?: string; comments: Comment[] } | null;
@@ -74,7 +79,7 @@ function Attachments({ attachments, downloads }: { attachments: PlannedAttachmen
   );
 }
 
-/** The ticket as fetched from Jira: the ticket, its parent and sub-tasks, and which attachments reached the agent. */
+/** The ticket as read from its tool: the ticket, its parent and sub-tasks, and which attachments reached the agent. */
 export function TicketView({ context, text, downloads = null }: { context: string | null; text: string | null; downloads?: Downloads | null }) {
   const t = parse(context);
   if (!t?.key) {
@@ -91,7 +96,7 @@ export function TicketView({ context, text, downloads = null }: { context: strin
     <div className="space-y-6">
       <header>
         <h2 className="text-base font-semibold text-ink-900">{t.key}: {t.summary}</h2>
-        <p className="text-xs text-ink-500">{t.type} · {t.status} · priority {t.priority || 'none'} · <a href={t.url} target="_blank" rel="noreferrer" className="underline">open in Jira</a></p>
+        <p className="text-xs text-ink-500">{[t.type, t.status, t.priority ? `priority ${t.priority}` : t.tool ? '' : 'priority none'].filter(Boolean).map(x => `${x} · `)}<a href={t.url} target="_blank" rel="noreferrer" className="underline">open in {TOOLS[t.tool ?? 'jira'].name}</a></p>
       </header>
       <Text title="Description" text={t.description} />
       <Text title="Acceptance criteria" text={t.acceptanceCriteria} />

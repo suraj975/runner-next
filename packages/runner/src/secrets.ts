@@ -13,7 +13,7 @@ export interface SecretsClient {
 }
 
 /**
- * Applies the sets and deletes the operator made on the Runners page to this runner's store and confirms each.
+ * Applies the sets and deletes the operator made in Settings to this runner's store and confirms each.
  * Returns the variable names the added servers use, for the hello. A value is never logged.
  */
 export async function applyPendingSecrets(d: { client: SecretsClient; store: SecretStore; log: (line: string) => void }): Promise<string[]> {

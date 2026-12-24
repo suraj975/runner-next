@@ -71,19 +71,20 @@ files and CI config to propose:
 - the setup commands (installing dependencies),
 - the checks that prove a change is good (build, tests, lint, type check).
 
-Confirm them with the person, then have them add the project on the **Repos** page (or use the MCP tool
+Confirm them with the person, then have them add the project in **Settings, Projects** (or use the MCP tool
 `repo_create`). Add its id to `repoIds` in `~/.runner-next/runner.json`, then stop and start again with
 `npm start`. The runner only takes jobs for the ids listed there.
 
 ## 4. Connections (optional)
 
-All of these are on the **Settings** page; the person types the values there, not into this conversation.
+All of these are in **Settings**; the person types the values there, not into this conversation.
 
-- **Jira:** **ask** whether they use Jira Cloud for tickets. If yes: the site and email under Jira, then an API
-  token from id.atlassian.com, then **Test**.
+- **Tickets:** **ask** where their tickets are. Jira Cloud, Asana, Notion, Linear and GitHub Issues connect under
+  **Ticket tools**; each row says what it needs and links to where the token is made. Anything else, or nothing: skip
+  this, and they write each task on New job.
 - **Pull requests:** **ask** whether approved changes go to GitHub, Azure DevOps or stay as local branches. For
   GitHub or Azure DevOps, set the code host in the project's profile and save `GITHUB_TOKEN` or
-  `AZURE_DEVOPS_EXT_PAT` under the runner's secrets.
+  `AZURE_DEVOPS_EXT_PAT` under **Code host**.
 - **Browser check login:** if the app needs a login for the browser check, save `PREVIEW_LOGIN_EMAIL` and
   `PREVIEW_LOGIN_PASSWORD` there, for a test account only.
 
@@ -93,7 +94,7 @@ open an env file to check it: `npm run env:check` says which names are set and s
 
 ## 5. A first job
 
-On the **Runners** page, the agent they chose must show "Signed in"; if not, its **Sign in** button runs the
+In **Settings, Models and sign-in**, the agent they chose must show "Signed in"; if not, its **Sign in** button runs the
 login. Suggest a small first job (a typo, a one-line test) and walk the person through **Plan approval** and
 **Push approval**. [using.md](using.md) explains each screen.
 
@@ -126,11 +127,11 @@ tailscale serve --bg --https=5173 http://127.0.0.1:5173
 tailscale serve --bg --https=4100 http://127.0.0.1:4100
 ```
 
-On the phone, open `https://<machine>.<tailnet>.ts.net:5173`. To sign it in, use **Settings → Sign in another
+On the phone, open `https://<machine>.<tailnet>.ts.net:5173`. To sign it in, use **Settings → Access and links → Sign in another
 device** on the computer and open the link it makes on the phone. Nothing is exposed to the internet.
 
 ## Done
 
 Tell the person: where the settings and data are (`~/.runner-next/`), how to start and stop (`npm start`,
-Ctrl-C), which projects are added with which checks, and what is still optional (Jira, pull requests, MCP, the
+Ctrl-C), which projects are added with which checks, and what is still optional (ticket tools, pull requests, MCP, the
 phone).

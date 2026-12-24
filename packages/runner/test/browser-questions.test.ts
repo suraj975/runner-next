@@ -88,7 +88,7 @@ function harness(answer: Partial<BrowserQuestion> | null, opts: { refuse?: strin
       browserQuestionFiles: vi.fn(async (_j, _g, questionId, files) => { sent.push({ questionId, files }); }),
     } as unknown as AskInChromeDeps['client'],
     controlPlaneUrl: 'http://cp', dir: mkdtempSync(join(tmpdir(), 'bqd-')), shotsDir: shots, queue, pollMs: 5, waitMs: 2000,
-    env: async () => ({ PATH: '/bin' }), testLogin: false, model: 'sonnet',
+    env: async () => ({ PATH: '/bin' }), testLogin: false,
     runSession: vi.fn(async () => {
       if (answer && question) {
         question = { ...question, status: 'started', ...answer };

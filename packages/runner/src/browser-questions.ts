@@ -5,7 +5,7 @@ import type { BrowserQuestion, JobId, JobState } from '@runner-next/core';
 import type { AgentTab } from './app-browser.js';
 import { browserMcpServer, downloadsDirOf } from './browser-mcp.js';
 import { ControlPlaneError, type ControlPlaneClient } from './client.js';
-import { APP_BROWSER_DOWNLOADS, APP_BROWSER_LOGIN, type SessionBrowser } from './terminal.js';
+import { APP_BROWSER_DOWNLOADS, APP_BROWSER_LOGIN, type SessionBrowser, type TerminalEnd } from './terminal.js';
 
 const MAX_SHOT_BYTES = 2 * 1024 * 1024;
 const SHOT_TYPES: Record<string, string> = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png' };
@@ -67,10 +67,9 @@ export interface AskInChromeDeps {
   waitMs: number;
   env: () => Promise<Record<string, string>>;
   testLogin: boolean;
-  model: string;
   /** A tab of the desktop app's browser for this question (plan 53); null or absent, and the question goes to Claude in Chrome. */
   appTab?: (title: string, downloadsDir: string) => Promise<AgentTab | null>;
-  runSession: (r: { brief: string; mcpConfigPath: string; env: Record<string, string>; signal: AbortSignal; browser: SessionBrowser; shotsDir: string }) => Promise<'detached' | 'exited' | 'stalled'>;
+  runSession: (r: { brief: string; mcpConfigPath: string; env: Record<string, string>; signal: AbortSignal; browser: SessionBrowser; shotsDir: string }) => Promise<TerminalEnd>;
   signal?: AbortSignal;
   log?: (line: string) => void;
 }
@@ -118,7 +117,7 @@ export async function askInChrome(d: AskInChromeDeps, q: { job: JobState; genera
       'runner-next': { type: 'http', url: `${d.controlPlaneUrl.replace(/\/$/, '')}/mcp`, headers: { Authorization: `Bearer ${token}` } },
       ...(browser ? { browser: { command: browser.command, args: browser.args } } : {}),
     } }), { mode: 0o600 });
-    let ended: 'detached' | 'exited' | 'stalled';
+    let ended: TerminalEnd;
     const limit = AbortSignal.timeout(Math.max(1, deadline - Date.now()));
     try {
       ended = await d.runSession({
@@ -140,7 +139,7 @@ export async function askInChrome(d: AskInChromeDeps, q: { job: JobState; genera
     }
     if (after?.status === 'blocked') return `Chrome could not look (${after.reason}): ${after.detail}. Go on without it, or ask the operator.`;
     return await giveUp(report, questionId, limit.aborted ? 'timed_out' : 'no_result',
-      limit.aborted ? 'Chrome gave no answer in time' : ended === 'stalled' ? 'the Chrome session stopped writing' : 'the Chrome session ended without an answer');
+      limit.aborted ? 'Chrome gave no answer in time' : ended === 'not_started' ? 'its session did not start in 2 minutes' : ended === 'stalled' ? 'the Chrome session stopped writing' : 'the Chrome session ended without an answer');
   } finally {
     const at = d.queue.indexOf(entry);
     if (at >= 0) d.queue.splice(at, 1);

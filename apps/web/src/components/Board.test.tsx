@@ -1,11 +1,14 @@
 // @vitest-environment jsdom
 import { useState } from 'react';
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, beforeEach } from 'vitest';
 import { render, screen, within, cleanup, fireEvent } from '@testing-library/react';
 import { TEMPLATES, templateFor, type JobState } from '@runner-next/core';
 import { groupJobs } from '../lib/board';
 import { Board } from './Board';
+import { JobList } from './JobList';
 
+// Most of these are about the board, the second view since plan 74.
+beforeEach(() => localStorage.setItem('runner-next.jobs-view', 'board'));
 afterEach(cleanup);
 
 const templates = [TEMPLATES.standard!, TEMPLATES.quick!];
@@ -74,9 +77,8 @@ describe('the newest job first', () => {
     expect(given).toEqual(oldestFirst);
   });
 
-  it('each group of the job list has its newest job at the top', () => {
-    render(<Board jobs={oldestFirst} templates={templates} />);
-    fireEvent.click(screen.getByRole('radio', { name: 'List' }));
+  it('each group of the side list has its newest job at the top', () => {
+    render(<JobList jobs={oldestFirst} cards={{}} />);
     expect(tickets('Needs you')).toEqual(['NEW-2', 'OLD-2']);
     expect(tickets('Running')).toEqual(['NEW-1', 'OLD-1']);
     expect(tickets('Done')).toEqual(['NEW-3', 'OLD-3']);
@@ -95,15 +97,6 @@ describe('Board', () => {
     expect(card.textContent).not.toContain('$');
     expect(card.getAttribute('href')).toBe('#/jobs/ABC-7');
     expect(within(screen.getByRole('region', { name: 'Analysis' })).queryAllByRole('link')).toHaveLength(0);
-  });
-
-  it('the List view groups jobs by Needs you, Running and Done', () => {
-    render(<Board templates={templates} jobs={[job({ ticketKey: 'W-1', status: 'waiting', phase: 'plan', gate: 'plan' }), job({ ticketKey: 'R-1', status: 'running', phase: 'review' })]} />);
-    fireEvent.click(screen.getByRole('radio', { name: 'List' }));
-    expect(screen.getByRole('radio', { name: 'List' }).getAttribute('aria-checked')).toBe('true');
-    expect(within(screen.getByRole('region', { name: 'Needs you' })).getByRole('link').textContent).toContain('Plan ready for approval');
-    expect(within(screen.getByRole('region', { name: 'Running' })).getByRole('link').textContent).toContain('R-1');
-    expect(screen.queryByRole('region', { name: 'Analysis' })).toBeNull();
   });
 });
 
@@ -124,8 +117,8 @@ describe('a long group of jobs', () => {
     render(<Board jobs={many} templates={templates} />);
     fireEvent.click(screen.getByRole('radio', { name: 'List' }));
     const done = within(screen.getByRole('region', { name: 'Done' }));
+    fireEvent.click(done.getByRole('button', { name: /25 in all/ }));
     expect(done.getAllByRole('link')).toHaveLength(10);
-    expect(done.getByText('25')).toBeTruthy();
     fireEvent.click(done.getByRole('button', { name: 'Show 10 more (15 left)' }));
     expect(done.getAllByRole('link')).toHaveLength(20);
   });
@@ -176,7 +169,7 @@ describe('searching the board', () => {
       expect(col.textContent, name).toBe(`0${name}`);
     }
     expect(screen.getByText('1 of 4')).toBeTruthy();
-    expect(screen.getByText(/1 need you/)).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'One job needs you' })).toBeTruthy();
   });
 
   it('a word of the title is marked there, and a match in the branch or the repo shows it on the card', () => {
@@ -195,10 +188,11 @@ describe('searching the board', () => {
   it('the List view shows the same filtered jobs, marked', () => {
     render(<Searchable start="report" />);
     fireEvent.click(screen.getByRole('radio', { name: 'List' }));
-    expect(screen.getAllByRole('link', { name: /[A-Z]+-\d+/ })).toHaveLength(3);
+    const rows = screen.getAllByRole('listitem');
+    expect(rows).toHaveLength(3);
     expect(screen.queryByRole('region', { name: 'Needs you' })).toBeNull();
-    expect(marked(screen.getByRole('link', { name: /SHOP-4432/ }))).toEqual(['Report']);
-    expect(screen.getByRole('link', { name: /BLOG-2207/ }).textContent).toContain('runner/blog-2207-report-totals');
+    expect(marked(rows.find(r => r.textContent!.includes('SHOP-4432'))!)).toEqual(['Report']);
+    expect(rows.find(r => r.textContent!.includes('BLOG-2207'))!.textContent).toContain('runner/blog-2207-report-totals');
   });
 
   it('Esc clears the query and leaves the box; the clear button clears it too', () => {

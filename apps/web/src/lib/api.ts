@@ -1,5 +1,5 @@
 import type { Links } from './links';
-import type { LinkRule, SessionCommand, SessionEvent, SessionState } from '@runner-next/core';
+import type { ContinuableAgent, LinkRule, SessionCommand, SessionEvent, SessionState } from '@runner-next/core';
 
 /** A job a session made (board 38), as its card in the chat shows it. */
 export interface SessionJob { id: string; ticketKey: string; alsoCovers: string[]; repoId: string; title: string | null; status: string; phase: string | null }
@@ -7,14 +7,14 @@ export interface SessionJob { id: string; ticketKey: string; alsoCovers: string[
 /** What a runner's Claude Code has, for the Skills list of a session (board 39). */
 export interface ClaudeSetup { skills: string[]; plugins: Array<{ id: string; name: string; skills: number }>; claudeMd: boolean }
 export interface SessionSetup { runners: Array<{ id: string; name: string; lastSeenAt: string | null; setup: ClaudeSetup | null }>; defaults: { skillsOff: string[] } }
-/** A Claude Code session on a runner's computer, to continue in Runner Next. */
-export interface ClaudeSessionRow { id: string; title: string; cwd: string | null; branch: string | null; lastModified: string; size: number | null }
-export type SessionRequestState = { status: 'pending' } | { status: 'done'; result: { sessions?: ClaudeSessionRow[] } } | { status: 'failed'; code: string; error: string };
+/** A session the person had with an agent on a runner's computer, to continue in Runner Next. */
+export interface PastSession { provider: ContinuableAgent; id: string; title: string; cwd: string | null; branch: string | null; lastModified: string; size: number | null }
+export type SessionRequestState = { status: 'pending' } | { status: 'done'; result: { sessions?: PastSession[] } } | { status: 'failed'; code: string; error: string };
 
 export interface SessionFileInfo { path: string; size: number; modifiedAt: string }
 
 export interface LinkRuleListing { rules: LinkRule[]; updatedBy: string | null; updatedAt: string | null }
-import type { ActionName, ConnectorListing, JobConfig, JobEvent, JobState, Lesson, LessonPhase, McpServer, MessageAttachment, ModelInfo, OperatorCommand, ProviderName, RepoProfile, Skill, SkillPhase, Template } from '@runner-next/core';
+import type { ActionName, ConnectedMaker, ConnectorListing, JobConfig, JobEvent, JobState, Lesson, LessonPhase, Maker, MakerModel, McpServer, MessageAttachment, ModelInfo, OperatorCommand, ProviderName, RepoProfile, Skill, SkillPhase, Template } from '@runner-next/core';
 import type { AttentionEntry, NotificationSettings, NotificationsView } from './attention';
 
 export interface PhaseRun { id: string; phaseId: string; attemptNo: number; state: string; sessionId: string | null; startedAt: string; endedAt: string | null; endReason: string | null }
@@ -39,6 +39,10 @@ export interface JobCard {
   title: string | null;
   now: { tool: string; target: string | null } | null;
   diff: { files: number; additions: number; deletions: number } | null;
+  /** The job's open terminal: since when, and when it last printed; null with none open. */
+  terminal?: { agent: string; openedAt: string; lastOutputAt: string | null } | null;
+  /** When the job's last event happened. */
+  movedAt?: string;
 }
 export interface StoredEvent { seq: number; event: JobEvent }
 export interface ActivityItem { seq: number; phaseRunId: string | null; kind: 'text' | 'tool_use' | 'tool_result' | 'fix_offer'; payload: Record<string, unknown>; at: string }
@@ -68,7 +72,11 @@ export interface SkillTemplateView { name: string; title: string; description: s
 /** What the page may ask of a session (plan 66); the runner's commands are its own. */
 /** A message names its files by the ids `uploadSessionFile` gave them. */
 export type SessionUserCommand = Extract<SessionCommand, { type: 'configure' | 'rename' | 'stop' | 'archive' }> | { type: 'send'; text: string; files?: string[] };
-export interface AgentModels { provider: ProviderName; source: 'runner' | 'builtin'; models: ModelInfo[] }
+/** `repoIds`: a connected maker works only in these projects; an agent without it works in all of them. */
+export interface AgentModels { provider: ProviderName; source: 'runner' | 'builtin' | 'maker'; label?: string; models: ModelInfo[]; repoIds?: string[] }
+/** A connected maker, and the runners its key has not reached. */
+export interface MakerView extends ConnectedMaker { keyMissingOn: string[] }
+export interface CodexVersions { newest: string | null; runners: Array<{ id: string; name: string; version: string; old: boolean }> }
 /** `network`: whether the agent holds commands to the allowed domains on that runner; when not, its jobs run with the network off. */
 export interface AgentStatus { signedIn: boolean; detail: string; network?: { ok: boolean; detail: string } }
 export interface SignIn {
@@ -80,6 +88,13 @@ export interface RunnerSecret {
   name: string; status: 'set' | 'pending' | 'not_delivered'; source: 'saved' | 'environment';
   setBy: string | null; setAt: string | null; usedBy: string[]; deleting: boolean; detail: string | null;
 }
+export type TicketToolId = 'jira' | 'asana' | 'notion' | 'linear' | 'github';
+/** The tools a job's ticket can come from (plan 72), and the next free name for a job with no key of its own. */
+export interface TicketToolsView { tools: Array<{ id: TicketToolId; connected: boolean }>; nextName: string }
+export type TicketLookup =
+  | { state: 'found'; tool: TicketToolId; key: string | null; nextName: string; url: string; title: string; status: string; subtasks: number; comments: number; images: number; files: number }
+  | { state: 'connect'; tool: TicketToolId }
+  | { state: 'choose'; tools: TicketToolId[] };
 export interface JiraConnection {
   site: { baseUrl: string; email: string; from: 'config' | 'settings' } | null;
   token: 'saved' | 'environment' | 'missing';
@@ -218,8 +233,10 @@ export async function uploadFile(jobId: string | null, file: File, settings = lo
 /** Plan 67: the person's work on this board over a period. */
 export interface Dashboard {
   from: string; to: string;
-  tokens: { input: number; output: number; cached: number; usd: number };
+  tokens: { input: number; output: number; cached: number; usd: number; unpriced: number };
   models: string[];
+  /** Every model ever used, the first first. */
+  everyModel: string[];
   daily: Array<{ day: string; output: Record<string, number>; usd: number; finished: number }>;
   jobs: { started: number; planned: number; withPr: number; merged: number; done: number; cancelled: number; open: number; hoursToDone: number | null };
   agent: { runs: number; minutes: number };
@@ -237,12 +254,22 @@ export const api = {
     request<Dashboard>('GET', `/dashboard?${new URLSearchParams({ days: String(q.days), tz: String(q.tz), ...(q.repoId ? { repoId: q.repoId } : {}) })}`),
   templates: () => request<{ templates: Template[] }>('GET', '/templates').then(r => r.templates),
   signInCode: () => request<{ code: string }>('POST', '/auth/codes').then(r => r.code),
+  ticketTools: () => request<TicketToolsView>('GET', '/connections/tickets'),
+  connectTicketTool: (tool: TicketToolId, value: string) => request<TicketToolsView & { as: string }>('PUT', `/connections/tickets/${tool}/token`, { value }),
+  disconnectTicketTool: (tool: TicketToolId) => request<TicketToolsView>('DELETE', `/connections/tickets/${tool}/token`),
+  lookupTicket: (ticket: string, tool?: TicketToolId) => request<TicketLookup>('POST', '/tickets/lookup', { ticket, ...(tool ? { tool } : {}) }),
   jira: () => request<JiraConnection>('GET', '/connections/jira'),
   saveJiraSite: (site: { baseUrl: string; email: string }) => request<JiraConnection>('PUT', '/connections/jira/site', site),
   saveJiraToken: (value: string) => request<JiraConnection>('PUT', '/connections/jira/token', { value }),
   removeJiraToken: () => request<JiraConnection>('DELETE', '/connections/jira/token'),
   testJira: () => request<{ ok: true; as: string }>('POST', '/connections/jira/test'),
   models: () => request<{ agents: AgentModels[] }>('GET', '/models').then(r => r.agents),
+  codex: () => request<CodexVersions>('GET', '/codex'),
+  updateCodex: (runnerId: string) => request<{ requestId: string }>('POST', `/runners/${encodeURIComponent(runnerId)}/codex-update`, {}).then(r => r.requestId),
+  codexUpdate: (id: string) => request<{ status: 'pending' } | { status: 'done'; result: { version: string } } | { status: 'failed'; code: string; error: string }>('GET', `/codex-updates/${encodeURIComponent(id)}`),
+  makers: () => request<{ makers: MakerView[] }>('GET', '/makers').then(r => r.makers),
+  saveMaker: (id: Maker, body: { key?: string; baseUrl?: string; label?: string; models: MakerModel[]; repoIds: string[] }) => request<{ makers: MakerView[] }>('PUT', `/makers/${id}`, body).then(r => r.makers),
+  removeMaker: (id: Maker) => request<{ makers: MakerView[] }>('DELETE', `/makers/${id}`).then(r => r.makers),
   runners: () => request<{ runners: RunnerView[] }>('GET', '/runners').then(r => r.runners),
   desktopRequest: (runnerId: string, ask: DesktopAsk) => request<{ requestId: string }>('POST', `/runners/${encodeURIComponent(runnerId)}/desktop`, ask).then(r => r.requestId),
   desktopRequestState: (id: string) => request<{ status: 'pending' } | { status: 'done' } | { status: 'failed'; code: string; error: string }>('GET', `/desktop-requests/${encodeURIComponent(id)}`),
@@ -272,18 +299,18 @@ export const api = {
   updateComment: (id: string, commentId: string, body: string) => request<{ comment: OperatorComment }>('PUT', `/jobs/${id}/comments/${commentId}`, { body }).then(r => r.comment),
   deleteComment: (id: string, commentId: string) => request<null>('DELETE', `/jobs/${id}/comments/${commentId}`),
   revisePlan: (id: string, content: string) => request<{ job: JobState }>('POST', `/jobs/${id}/plan`, { content }),
-  /** At the plan approval: the control plane reads the ticket from Jira and the agent revises the plan to cover it (plan 64). */
+  /** At the plan approval: the control plane reads the ticket from its tool and the agent revises the plan to cover it (plan 64). */
   addTicket: (id: string, ticketKey: string) => request<{ job: JobState }>('POST', `/jobs/${id}/tickets`, { ticketKey }),
-  createJob: (body: { ticketKey: string; repoId: string; templateId: string; ticketText?: string; config?: Partial<JobConfig>; attachmentIds?: string[]; alsoCovers?: string[] }) =>
+  createJob: (body: { ticket?: string; tool?: TicketToolId; name?: string; repoId: string; templateId: string; ticketText?: string; config?: Partial<JobConfig>; attachmentIds?: string[]; alsoCovers?: string[] }) =>
     request<{ job: JobState }>('POST', '/jobs', body),
   uploadPending: (file: File) => uploadFile(null, file),
   repos: () => request<{ repos: Repo[] }>('GET', '/repos').then(r => r.repos),
   sessions: (archived = false) => request<{ sessions: SessionState[] }>('GET', `/sessions${archived ? '?archived=1' : ''}`).then(r => r.sessions),
-  newSession: (body: { continue?: { runnerId: string; claudeSessionId: string; path: string; title: string } } = {}) => request<{ session: SessionState }>('POST', '/sessions', body).then(r => r.session),
+  newSession: (body: { continue?: { runnerId: string; provider: ContinuableAgent; agentSessionId: string; path: string; title: string } } = {}) => request<{ session: SessionState }>('POST', '/sessions', body).then(r => r.session),
   deleteSession: (id: string) => request<{ deleted: string }>('DELETE', `/sessions/${encodeURIComponent(id)}`),
   sessionSetup: () => request<SessionSetup>('GET', '/sessions/setup'),
   setSessionDefaults: (skillsOff: string[]) => request<{ skillsOff: string[] }>('PUT', '/sessions/defaults', { skillsOff }),
-  askClaudeSessions: (runnerId: string) => request<{ requestId: string }>('POST', '/sessions/claude-sessions', { runnerId }).then(r => r.requestId),
+  askAgentSessions: (runnerId: string) => request<{ requestId: string }>('POST', '/sessions/agent-sessions', { runnerId }).then(r => r.requestId),
   sessionRequest: (id: string) => request<SessionRequestState>('GET', `/session-requests/${encodeURIComponent(id)}`),
   session: (id: string) => request<{ session: SessionState; events: SessionEvent[]; links: Links; jobs: SessionJob[] }>('GET', `/sessions/${encodeURIComponent(id)}`),
   sessionFiles: (id: string) => request<{ files: SessionFileInfo[] }>('GET', `/sessions/${encodeURIComponent(id)}/files`).then(r => r.files),

@@ -1,15 +1,15 @@
 # Configuration
 
 Three places hold settings, and secrets are never in any of them: they are read from environment files, or, for an
-added MCP server, saved on a runner from the Runners page.
+added MCP server, saved on a runner from Settings, under This computer.
 
 | Where | File | Holds |
 |---|---|---|
 | Control plane | `runner-next.config.json` | data folder, address, Jira, alerts |
 | Runner | `runner.config.json` | control plane URL, runner token, repositories it serves, agents |
-| Each repository | its profile, stored in the control plane (Repos page, `PUT /repos/:id`) | path, checks, environments, pull requests, skills |
+| Each repository | its profile, stored in the control plane (Settings, Projects, `PUT /repos/:id`) | path, checks, environments, pull requests, skills |
 | Secrets | `control-plane.env`, `runner.env` (`--env-file`) | Jira token, alert webhooks, code-host tokens, test logins |
-| An added MCP server's secrets | each runner's own store, set on the Runners page | tokens the server needs (Figma, Azure DevOps); `runner.env` still works |
+| An added MCP server's secrets | each runner's own store, set in Settings, This computer | tokens the server needs (Figma, Azure DevOps); `runner.env` still works |
 
 Examples: [../examples](../examples).
 
@@ -32,17 +32,38 @@ it. The job's record (plan, chat, changes, evidence, timeline) and its branch ar
 Tokens: `node packages/control-plane/dist/main.js --config runner-next.config.json create-token user|runner <name>`.
 Every route needs a token; the actor of every action comes from it.
 
+### Ticket tools
+
+A job can start from a ticket in Jira, Asana, Notion, Linear or GitHub Issues. Connect the ones you use in
+**Settings, Ticket tools**; several at once is fine.
+
+| Tool | What it needs | Name of the job |
+|---|---|---|
+| Asana | a personal access token | the next free `TASK-n` |
+| Notion | a connection's token, and each page or database shared with that connection (••• → Connections); let it read comments to have them too | the next free `TASK-n` |
+| Linear | a personal API key | the issue's key, such as `ENG-12` |
+| GitHub Issues | a token that can read issues in the repository | `GH-12` |
+| Jira | site, email and API token; see "Jira" | the ticket's key |
+
+A token is saved only after the tool accepts it, in the control plane's own secret store (the macOS keychain;
+`<dataDir>/secrets.json`, mode 0600, elsewhere). It is sent to its own tool and nowhere else. Tickets are only read:
+nothing is written to any tool. The title, text, comments, parent, sub-tasks and files the tool keeps are read; a
+picture kept on another site stays a link in the text.
+
+These connections are for the ticket a job starts from. What an agent may look up while it works is set in
+**Settings, Connectors**, and the token for pull requests is the runner's.
+
 ### Jira
 
 ```json
 "jira": { "baseUrl": "https://example.atlassian.net", "email": "bot@example.com", "fields": { "acceptanceCriteria": "customfield_10100" } }
 ```
 
-Or set Jira in **Settings, Connections**, with no file to edit and no restart: the site and email, and the API
+Or set Jira in **Settings, Ticket tools**, with no file to edit and no restart: the site and email, and the API
 token. A `jira` section in this file wins for the site and email, and the card then shows them without letting you
 change them. The token saved in Settings is kept in the control plane's own secret store (the macOS keychain;
 `<dataDir>/secrets.json`, mode 0600, elsewhere), never in the database, and wins over `JIRA_API_TOKEN` in
-`control-plane.env`. Until a site and a token are both set, a job is a manual task. **Test** asks Jira who the token
+`control-plane.env`. Until a site and a token are both set, Jira is not connected. **Test** asks Jira who the token
 belongs to. `fields` names your site's custom fields, in this file only: `acceptanceCriteria` and `featureType` are
 read only when set.
 
@@ -80,7 +101,7 @@ user on macOS (service `runner-next:control-plane`) and in `<dataDir>/secrets.js
 |---|---|---|
 | `controlPlaneUrl` | required | For example `http://127.0.0.1:4100`. |
 | `token` | required | A runner token. |
-| `name` | required | Shown on the Runners page. |
+| `name` | required | Shown in Settings, under This computer. |
 | `dataDir` | required | Absolute; job worktrees, transcripts, the runner's own Codex home. |
 | `repoIds` | required | Repository ids this runner serves. Restart the runner after changing it. |
 | `providers` | `{"claude": true, "codex": false}` | Which agents this runner may run. |
@@ -105,12 +126,12 @@ agent helping with setup uses this and does not open the file.
 | `GITHUB_TOKEN` or `GH_TOKEN` | Pull requests on GitHub (otherwise `gh auth token` if `gh` is signed in). |
 | `AZURE_DEVOPS_EXT_PAT` | Pull requests on Azure DevOps; Code read and write. It can also authenticate a private Azure Artifacts feed in `setup` (see "Private packages"). |
 | `PREVIEW_LOGIN_EMAIL`, `PREVIEW_LOGIN_PASSWORD` | A test login for the browser check; only the browser-check session gets them, and only by name. |
-| Variables an added MCP server names | Optional here: save them as secrets on the Runners page instead, with no file to edit and no restart. A variable set here still works; a saved secret of the same name wins. Either way the runner copies it into that server only, never into the agent's environment (see [MCP server](mcp.md#secrets-on-a-runner)). |
+| Variables an added MCP server names | Optional here: save them as secrets in Settings, under This computer, instead, with no file to edit and no restart. A variable set here still works; a saved secret of the same name wins. Either way the runner copies it into that server only, never into the agent's environment (see [MCP server](mcp.md#secrets-on-a-runner)). |
 
-A secret saved on the Runners page is not in this file. On macOS it is in the login keychain of the user the runner
+A secret saved in Settings is not in this file. On macOS it is in the login keychain of the user the runner
 runs as (service `runner-next:<runner name>`), which must be unlocked; on Linux it is in `<dataDir>/secrets.json`,
 mode 0600. Added MCP servers read these, and so does the runner for `GITHUB_TOKEN`, `AZURE_DEVOPS_EXT_PAT`,
-`PREVIEW_LOGIN_EMAIL` and `PREVIEW_LOGIN_PASSWORD`, which **Settings, Connections** sets for a runner. A saved
+`PREVIEW_LOGIN_EMAIL` and `PREVIEW_LOGIN_PASSWORD`, which **Settings, Code host** sets for a runner. A saved
 value wins over the same name in this file.
 
 Two control planes on one Mac share the keychain entry for the control plane's secrets (service
@@ -198,7 +219,7 @@ feed's config outside the repository and read the token from the runner's enviro
 `dotnet restore --configfile ~/.runner-next/nuget/NuGet.Config` in `setup`.
 
 `setup` and `verify` commands get `GITHUB_TOKEN` and `AZURE_DEVOPS_EXT_PAT` whether they are in `runner.env` or saved
-in **Settings, Connections**; a saved value wins, and a change is used from the next verification. The test logins
+in **Settings, Code host**; a saved value wins, and a change is used from the next verification. The test logins
 are not passed to them.
 
 ### Allowed domains
@@ -207,10 +228,10 @@ The commands an agent runs are sandboxed and reach only the allowed domains: the
 the repo's own `network.allowedDomains`, together. Anything else is refused. The list does not cover web search or
 MCP servers.
 
-Change the list on the Settings page of the web UI (or with the `allowed_domain_*` tools, see [mcp.md](mcp.md)):
+Change the list in **Settings, Access and links** (or with the `allowed_domain_*` tools, see [mcp.md](mcp.md)):
 
 - **Add** a domain to all repos, or to one repo. A domain for one repo is saved in that repo's profile as a new
-  revision; the JSON tab of the Repos page still edits the same list. The Repos page shows what each repo ends
+  revision; the JSON view of the project still edits the same list. Settings, Projects shows what each repo ends
   up with.
 - A domain is a host name with a dot, or `*.` and such a name. A scheme, a path, a port, a bare `*`, `*.com`, an IP
   address and `localhost` are refused with `domain_invalid` and what to type instead; one already allowed there or
@@ -227,7 +248,7 @@ Change the list on the Settings page of the web UI (or with the `allowed_domain_
 Codex jobs get the same list through Codex's network proxy, on macOS only. With no allowed domain a Codex job has
 no network. Each time a runner starts it asks Codex, without a model, to fetch from a host on a list and from one
 that is not, both on the runner machine; unless the first is reached and the second refused, Codex jobs on that
-runner run with the network off and the Runners page says why. On Linux they always run with the network off.
+runner run with the network off and Settings, Models and sign-in says why. On Linux they always run with the network off.
 
 ### Databases and other services
 

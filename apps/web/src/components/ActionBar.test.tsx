@@ -2,7 +2,9 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, fireEvent, cleanup } from '@testing-library/react';
 import type { ActionName } from '@runner-next/core';
-import { ActionBar } from './ActionBar';
+const ticketTools = vi.fn(async () => ({ tools: [{ id: 'jira', connected: true }], nextName: 'TASK-1' }));
+vi.mock('../lib/api', () => ({ api: { ticketTools: () => ticketTools() } }));
+const { ActionBar } = await import('./ActionBar');
 
 afterEach(cleanup);
 // Radix positions popovers with ResizeObserver, which jsdom does not have.
@@ -19,6 +21,14 @@ function setup(allowed: ActionName[], gate: string | null = null, gateSubject: s
 const buttonNames = () => screen.queryAllByRole('button').map(b => b.textContent);
 
 describe('ActionBar', () => {
+  it('Retry is the bright button, except while a question waits for its answer', () => {
+    setup(['retry']);
+    expect(screen.getByRole('button', { name: 'Retry' }).className).toContain('bg-brand');
+    cleanup();
+    setup(['answer', 'retry']);
+    expect(screen.getByRole('button', { name: 'Retry' }).className).not.toContain('bg-brand');
+  });
+
   it('attach and detach send their commands', () => {
     const send = setup(['attach']);
     fireEvent.click(screen.getByRole('button', { name: 'Attach terminal' }));
@@ -50,7 +60,7 @@ describe('ActionBar', () => {
     const send = setup(['decideGate', 'message', 'cancel', 'rewind'], 'plan', 'plan@2');
     expect(buttonNames()).toEqual(['Approve plan', '⋯', 'Rewind', 'Cancel']);
     expect(screen.queryByPlaceholderText('note (optional)')).toBeNull();
-    expect(screen.getByRole('status').textContent).toContain('Want changes? Tell the agent in the chat below');
+    expect(screen.getByRole('status').textContent).toContain('Want changes? Tell the agent in the chat');
     fireEvent.click(screen.getByRole('button', { name: 'Approve plan' }));
     expect(send).toHaveBeenCalledWith({ type: 'decideGate', gate: 'plan', decision: 'approve', subject: 'plan@2', note: '' });
   });
@@ -63,7 +73,7 @@ describe('ActionBar', () => {
 
   it('at the push approval, the hint points to Send back to fix', () => {
     setup(['decideGate', 'sendBackToFix'], 'push_gate', 'commit@abc');
-    expect(screen.getByRole('status').textContent).toContain('Send back to fix in the chat below');
+    expect(screen.getByRole('status').textContent).toContain('Send back to fix in the chat');
   });
 
   it('reject sits under the more menu and asks to confirm before stopping the job', async () => {
@@ -100,14 +110,22 @@ describe('ActionBar on a phone', () => {
     expect(screen.getAllByRole('button').map(b => b.textContent)).toEqual(['Pause']);
   });
 
+  it('with no ticket tool connected there is nothing to add a ticket from', async () => {
+    ticketTools.mockResolvedValueOnce({ tools: [{ id: 'jira', connected: false }], nextName: 'TASK-1' });
+    render(<ActionBar allowed={['decideGate', 'addTicket']} gate="plan" gateSubject="plan@1" phases={phases} send={async () => {}} addTicket={async () => {}} />);
+    await vi.waitFor(() => expect(ticketTools).toHaveBeenCalled());
+    await new Promise(r => setTimeout(r, 0));
+    expect(screen.queryByRole('button', { name: 'Add a ticket' })).toBeNull();
+  });
+
   it('at the plan approval a ticket can be added; it goes to addTicket, not the command route (plan 64)', async () => {
     const send = vi.fn(async () => {});
     const addTicket = vi.fn(async (_key: string) => {});
     render(<ActionBar allowed={['decideGate', 'addTicket']} gate="plan" gateSubject="plan@1" phases={phases} send={send} addTicket={addTicket} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Add a ticket' }));
-    fireEvent.change(screen.getByRole('textbox', { name: 'Jira key' }), { target: { value: 'abc-8' } });
+    fireEvent.click(await screen.findByRole('button', { name: 'Add a ticket' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'Ticket link or key' }), { target: { value: 'abc-8' } });
     fireEvent.click(screen.getByRole('button', { name: 'Add to the plan' }));
-    await vi.waitFor(() => expect(addTicket).toHaveBeenCalledWith('ABC-8'));
+    await vi.waitFor(() => expect(addTicket).toHaveBeenCalledWith('abc-8'));
     expect(send).not.toHaveBeenCalled();
     cleanup();
     render(<ActionBar allowed={['decideGate']} gate="plan" gateSubject="plan@1" phases={phases} send={send} addTicket={addTicket} />);

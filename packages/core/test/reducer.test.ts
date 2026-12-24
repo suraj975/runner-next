@@ -26,7 +26,8 @@ describe('reduce', () => {
 
   it('a retry after a failed preflight runs the preflight again, since the job has no base commit or branch yet', () => {
     const failed = reduce(replay(upTo(1)), ev({ type: 'preflight.failed', check: 'windows_sandbox', output: 'codex app-server exited (1)' }));
-    expect(failed).toMatchObject({ status: 'needs_input', reason: 'preflight_failed', baseCommit: null });
+    expect(failed).toMatchObject({ status: 'needs_input', reason: 'preflight_failed', reasonDetail: 'codex app-server exited (1)', baseCommit: null });
+    expect(reduce(failed, ev({ type: 'preflight.failed', check: 'worktree', output: 'no such branch' })).reasonDetail).toBe('no such branch');
     const retried = reduce(failed, ev({ type: 'job.retried' }, { actor: user }));
     expect(retried).toMatchObject({ status: 'preflight', reason: null, baseCommit: null });
     const passed = reduce(retried, ev({ type: 'preflight.passed', baseCommit: 'base', branch: 'runner/t-1' }));

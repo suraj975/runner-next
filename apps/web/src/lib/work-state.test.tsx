@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import type { JobState } from '@runner-next/core';
 import type { StoredEvent } from './api';
-import { workState } from './work-state';
+import { messageWaitsFor, workState } from './work-state';
 
 const job = (over: Partial<JobState> = {}) => ({
   id: 'j1', templateId: 'standard', status: 'waiting', phase: null, gate: 'plan', ...over,
@@ -41,6 +41,20 @@ describe('workState', () => {
     const delivered = ev('message.delivered', '2026-11-25T10:00:05Z', { messageId: 'm1' });
     expect(workState(job(), [queued, turn, delivered])).toEqual({ label: 'Claude is replying', since: '2026-11-25T10:00:02Z' });
     expect(workState(job(), [queued, turn, delivered, ev('turn.ended', '2026-11-25T10:00:09Z')])).toBeNull();
+  });
+
+  it('a message no agent can take yet is not on its way: a stopped job without a session waits for Retry, a paused one for Resume', () => {
+    const queued = ev('message.queued', '2026-11-25T10:00:00Z', { messageId: 'm1', body: 'x' });
+    const stopped = job({ status: 'needs_input', phase: 'analysis', gate: null });
+    expect(workState(stopped, [queued])).toBeNull();
+    expect(messageWaitsFor(stopped, [queued])).toBe('Retry');
+    const bound = ev('phase.session_bound', '2026-11-25T09:00:00Z', { sessionId: 's' });
+    expect(workState(stopped, [bound, queued])!.label).toBe('Sending your message to Claude…');
+    expect(messageWaitsFor(stopped, [bound, queued])).toBeNull();
+    const paused = job({ status: 'paused', phase: 'analysis', gate: null });
+    expect(workState(paused, [bound, queued])).toBeNull();
+    expect(messageWaitsFor(paused, [bound, queued])).toBe('Resume');
+    expect(messageWaitsFor(job(), [queued])).toBeNull();
   });
 
   it('nothing for a job that is waiting with nothing in flight, or finished', () => {

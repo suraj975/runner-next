@@ -10,7 +10,7 @@ const TEMPLATE = skillToMarkdown({ name: 'my-skill', description: 'One sentence:
 
 export { SourceBadge };
 
-/** One view: pick a template, see its skills by phase, and the skills it leaves out. Per-project switches live on the Repos page. */
+/** One view: pick a template, see its skills by phase, and the skills it leaves out. Per-project switches live under Projects. */
 export function SkillsPage() {
   const [view, setView] = useState<SkillsView | null>(null);
   const [repos, setRepos] = useState<Repo[]>([]);
@@ -32,7 +32,7 @@ export function SkillsPage() {
       <p className="text-[13px] leading-5 text-ink-500">
         Sources, later wins a name: <SourceBadge source="bundled" /> ships with the runner, <SourceBadge source="runner" /> the runner's own folder,{' '}
         <SourceBadge source="library" /> saved here. A repository's own skills are named in its repo profile and show on the job page when used.
-        Switching a skill on or off for one project is on the <a className="font-medium text-brand-text hover:underline" href="#/repos">Repos</a> page.
+        Switching a skill on or off for one project is in <a className="font-medium text-brand-text hover:underline" href="#/settings/projects">Projects</a>.
         {view.runners.length === 0 && ' No runner has connected yet, so only library skills are listed.'}
       </p>
       <ErrorText error={error} />

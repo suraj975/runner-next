@@ -26,7 +26,7 @@ const sessionCommand = vi.fn(async (id: string, c: { type: string; [k: string]: 
   if (c.type === 'archive') ev(id, { type: 'session.archived' });
   return state(id);
 });
-const newSession = vi.fn(async (body?: { continue?: { claudeSessionId: string; path: string; runnerId: string; title: string } }) => {
+const newSession = vi.fn(async (body?: { continue?: { agentSessionId: string; path: string; runnerId: string; title: string } }) => {
   ev('s9', { type: 'session.created', provider: 'claude', model: 'opus' });
   if (body?.continue) ev('s9', { type: 'session.continued', ...body.continue });
   return state('s9');
@@ -35,7 +35,7 @@ let defaults: string[];
 const setup = { skills: ['graphify', 'playwright-cli'], plugins: [{ id: 'superpowers@official', name: 'superpowers', skills: 14 }], claudeMd: true };
 const setSessionDefaults = vi.fn(async (off: string[]) => { defaults = off; return { skillsOff: off }; });
 const claudeRows = [
-  { id: 'c-9', title: 'Fix the export of empty cells', cwd: '/work/shop-web', branch: 'fix/export', lastModified: '2026-12-18T09:00:00.000Z', size: 840 * 1024 },
+  { provider: 'claude', id: 'c-9', title: 'Fix the export of empty cells', cwd: '/work/shop-web', branch: 'fix/export', lastModified: '2026-12-18T09:00:00.000Z', size: 840 * 1024 },
   { id: 'c-7', title: 'Why does the restore fail?', cwd: '/work/api', branch: 'develop', lastModified: '2026-12-15T09:00:00.000Z', size: 410 * 1024 },
 ];
 
@@ -50,13 +50,14 @@ vi.mock('../lib/api', () => ({
     newSession: (body?: never) => newSession(body),
     sessionSetup: vi.fn(async () => ({ runners: [{ id: 'mac', name: 'my-mac', lastSeenAt: at, setup }], defaults: { skillsOff: defaults } })),
     setSessionDefaults: (off: string[]) => setSessionDefaults(off),
-    askClaudeSessions: vi.fn(async () => 'q1'),
+    askAgentSessions: vi.fn(async () => 'q1'),
     sessionRequest: vi.fn(async () => ({ status: 'done', result: { sessions: claudeRows } })),
     sessionCommand: (id: string, c: { type: string }) => sessionCommand(id, c),
     deleteSession: (id: string) => deleteSession(id),
     repos: vi.fn(async () => [{ id: 'web', name: 'shop-web' }]),
     sessionFiles: vi.fn(async (id: string) => files[id] ?? []),
-    models: vi.fn(async () => [{ provider: 'claude', source: 'runner', models: [{ id: 'opus', label: 'Opus 5.5', description: '', efforts: [], isDefault: true }, { id: 'sonnet', label: 'Sonnet 5.5', description: '', efforts: [], isDefault: false }] }]),
+    models: vi.fn(async () => [{ provider: 'claude', source: 'runner', models: [{ id: 'opus', label: 'Opus 5.5', description: '', efforts: [], isDefault: true }, { id: 'sonnet', label: 'Sonnet 5.5', description: '', efforts: [], isDefault: false }] },
+      { provider: 'codex', source: 'runner', models: [{ id: 'gpt-6.3-astra', label: 'GPT-6.3 Astra', description: '', efforts: ['high'], isDefault: true }, { id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol', description: '', efforts: [], isDefault: false }] }]),
   },
 }));
 vi.mock('../lib/sse', () => ({ streamSession: () => () => {} }));
@@ -86,7 +87,7 @@ describe('SessionsPage (plan 66)', () => {
     expect(await screen.findByText('What should we do?')).toBeTruthy();
     const line = screen.getByRole('toolbar', { name: 'Session settings' });
     expect(within(line).getByRole('button', { name: /Where: No folder/ })).toBeTruthy();
-    expect(within(line).getByRole('button', { name: /Agent: Claude · Opus 5.5/ })).toBeTruthy();
+    expect(await within(line).findByRole('button', { name: /Agent: Claude · Opus 5.5/ })).toBeTruthy();
     expect(within(line).getByRole('button', { name: /Access: Full access/ })).toBeTruthy();
   });
 
@@ -243,12 +244,28 @@ describe('SessionsPage (plan 66)', () => {
   it('continues one of your Claude sessions: pick it, and a session opens in its folder (board 39)', async () => {
     render(<SessionsPage id={null} />);
     fireEvent.click(await screen.findByRole('button', { name: 'More ways to start' }));
-    fireEvent.click(screen.getByRole('button', { name: /Continue a Claude session/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Continue an earlier session/ }));
     const dialog = await screen.findByRole('dialog');
     fireEvent.click(await within(dialog).findByRole('button', { name: /Fix the export of empty cells/ }));
     fireEvent.click(within(dialog).getByRole('button', { name: 'Continue here' }));
-    await waitFor(() => expect(newSession).toHaveBeenCalledWith({ continue: { runnerId: 'mac', claudeSessionId: 'c-9', path: '/work/shop-web', title: 'Fix the export of empty cells' } }));
+    await waitFor(() => expect(newSession).toHaveBeenCalledWith({ continue: { runnerId: 'mac', provider: 'claude', agentSessionId: 'c-9', path: '/work/shop-web', title: 'Fix the export of empty cells' } }));
     await waitFor(() => expect(window.location.hash).toBe('#/sessions/s9'));
+  });
+
+  it('runs on Codex or another model when picked, and keeps the agent once the chat has begun (plan 73)', async () => {
+    render(<SessionsPage id="s1" />);
+    fireEvent.keyDown(await screen.findByRole('button', { name: /Agent: Claude/ }), { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: /GPT-6.3 Astra/ }));
+    await waitFor(() => expect(sessionCommand).toHaveBeenCalledWith('s1', { type: 'configure', provider: 'codex', model: 'gpt-6.3-astra' }));
+    cleanup();
+    ev('s1', { type: 'session.configured', provider: 'codex', model: 'gpt-6.3-astra' });
+    ev('s1', { type: 'message.sent', text: 'hi' });
+    render(<SessionsPage id="s1" />);
+    fireEvent.keyDown(await screen.findByRole('button', { name: 'Agent: Codex · GPT-6.3 Astra' }), { key: 'Enter' });
+    expect(screen.queryByRole('menuitemradio', { name: /Opus/ })).toBeNull();
+    expect(screen.getByRole('menuitemradio', { name: /GPT-6.2 Sol/ })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /^Skills/ })).toBeNull();
+    expect(screen.getByPlaceholderText('Message Codex…')).toBeTruthy();
   });
 
   it('shows the earlier conversation folded on top, and where Runner Next took over', async () => {

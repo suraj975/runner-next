@@ -1,5 +1,6 @@
+import type { CodexUpdateAnswer } from './codex-update.js';
 import type { DesktopAnswer, DesktopRequest, DesktopState } from './desktop.js';
-import type { Environment, JobId, JobState, KeptLesson, McpServer, MessageAttachment, ModelInfo, PhaseRunId, RepoProfile, Skill } from '@runner-next/core';
+import type { ConnectedMaker, Environment, JobId, JobState, KeptLesson, McpServer, MessageAttachment, ModelInfo, PhaseRunId, RepoProfile, Skill } from '@runner-next/core';
 import type { PendingSecret } from './secrets.js';
 import type { ConnectorAnswer, ConnectorRequest } from './connector-requests.js';
 import type { SessionFile, SessionRequest, SessionWork } from './sessions.js';
@@ -175,7 +176,19 @@ export class ControlPlaneClient {
     await this.call('POST', `/runner/secrets/${name}`, body);
   }
 
+  async makers(): Promise<ConnectedMaker[]> {
+    return (await this.call<{ makers: ConnectedMaker[] }>('GET', '/runner/makers')).body.makers;
+  }
+
   /** What the Connectors page asked of this runner since the last poll: a test, a scan or an import (plan 58). */
+  async codexUpdates(): Promise<Array<{ id: string }>> {
+    return (await this.call<{ requests: Array<{ id: string }> }>('GET', '/runner/codex-updates')).body.requests;
+  }
+
+  async answerCodexUpdate(id: string, body: CodexUpdateAnswer): Promise<void> {
+    await this.call('POST', `/runner/codex-updates/${encodeURIComponent(id)}`, body);
+  }
+
   async desktopRequests(): Promise<DesktopRequest[]> {
     return (await this.call<{ requests: DesktopRequest[] }>('GET', '/runner/desktop-requests')).body.requests;
   }

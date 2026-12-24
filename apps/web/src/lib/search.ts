@@ -25,14 +25,13 @@ function ranges(text: string, word: string): Array<[number, number]> {
 
 const found = (text: string | null | undefined, word: string) => !!text && ranges(text, word).length > 0;
 
+/** Whether every word of the query is in one of the fields. */
+export const matchesAll = (fields: Array<string | null | undefined>, query: string): boolean => words(query).every(w => fields.some(f => found(f, w)));
+
 /** The jobs where every word of the query is in a ticket key (the job's own or one it also covers), the card's title, the repo or the branch. */
 export function searchJobs(jobs: JobState[], cards: Record<string, JobCard>, query: string): JobState[] {
-  const ws = words(query);
-  if (ws.length === 0) return jobs;
-  return jobs.filter(job => {
-    const fields = [job.ticketKey, ...job.alsoCovers ?? [], cards[job.id]?.title, job.repoId, job.branch];
-    return ws.every(w => fields.some(f => found(f, w)));
-  });
+  if (words(query).length === 0) return jobs;
+  return jobs.filter(job => matchesAll([job.ticketKey, ...job.alsoCovers ?? [], cards[job.id]?.title, job.repoId, job.branch], query));
 }
 
 /** The text split into plain and matched parts, in order. */

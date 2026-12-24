@@ -20,7 +20,7 @@ const APP_WORDS: Array<[written: string, shown: string]> = [
   ['Chrome is not connected', 'The app browser is not open'],
   ['Chrome needs a sign-in', 'The app browser needs a sign-in'],
   ['one Chrome session', 'one session'],
-  ['Chrome is looking', 'Claude is looking'],
+  ['Chrome is looking', 'An agent is looking'],
   ['your own Chrome', 'the app browser'],
   ['your Chrome', 'the app browser'],
   ['my Chrome', 'the app browser'],

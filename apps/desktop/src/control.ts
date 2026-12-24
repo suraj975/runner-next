@@ -14,7 +14,10 @@ const MAX_BODY = 10 * 1024;
 
 const WAITING = `<!doctype html><meta charset="utf-8"><title>Waiting for the agent</title>
 <body style="margin:0;display:grid;place-items:center;height:100vh;font:15px system-ui,sans-serif;color:#60646c;background:#f9f9fb">
-<p>Waiting for the agent to open a page in this tab…</p>`;
+<main style="text-align:center"><p>Waiting for the agent to open a page in this tab… <span id="t" style="font-variant-numeric:tabular-nums"></span></p>
+<p id="slow" hidden>This is taking longer than usual. The job's Terminal, under More, shows what the agent is doing.</p></main>
+<script>const t0 = Date.now(); setInterval(() => { const s = Math.floor((Date.now() - t0) / 1000);
+t.textContent = s < 60 ? s + 's' : Math.floor(s / 60) + 'm ' + String(s % 60).padStart(2, '0') + 's'; slow.hidden = s < 90; }, 1000);</script>`;
 
 const sameToken = (given: string, token: string) => {
   const [a, b] = [Buffer.from(given), Buffer.from(token)];

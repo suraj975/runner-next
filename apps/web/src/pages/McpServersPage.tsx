@@ -250,7 +250,7 @@ function ServerForm({ listing, known, server, onCancel, onSaved }: { listing: Mc
         </div>
       )}
       <div>
-        <Field label="Variables from the runner" hint="Names only, never values. Each runner gives this server the secret saved under that name on the Runners page, or else the variable in its own environment; the agent never sees them. A runner with neither stops the phase.">
+        <Field label="Variables from the runner" hint="Names only, never values. Each runner gives this server the secret saved under that name in This computer, or else the variable in its own environment; the agent never sees them. A runner with neither stops the phase.">
           <input aria-label="Variables from the runner" className={`${inputClass} font-mono`} value={env} onChange={e => setEnv(e.target.value)} placeholder="JIRA_TOKEN" />
         </Field>
         {known && known.length > 0 && (
@@ -264,7 +264,7 @@ function ServerForm({ listing, known, server, onCancel, onSaved }: { listing: Mc
         )}
         {unknown.length > 0 && (
           <p role="status" className="mt-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-5 text-ink-900">
-            No runner has {unknown.join(', ')}. Save {unknown.length === 1 ? 'it' : 'them'} as a secret on the <a className="underline" href="#/runners">Runners page</a>, or set {unknown.length === 1 ? 'it' : 'them'} in the runner's environment; until then a phase that gets this server stops.
+            No runner has {unknown.join(', ')}. Save {unknown.length === 1 ? 'it' : 'them'} as a secret under <a className="underline" href="#/settings/computer">This computer</a>, or set {unknown.length === 1 ? 'it' : 'them'} in the runner's environment; until then a phase that gets this server stops.
           </p>
         )}
       </div>

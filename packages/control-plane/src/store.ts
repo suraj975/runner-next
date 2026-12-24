@@ -183,6 +183,10 @@ export class EventStore {
     return (this.db.prepare(sql).all(...args) as Array<{ state_json: string }>).map(r => JSON.parse(r.state_json) as JobState);
   }
 
+  movedAt(jobId: JobId): string {
+    return (this.db.prepare('SELECT updated_at FROM jobs WHERE id = ?').get(jobId) as { updated_at: string }).updated_at;
+  }
+
   queuedMessages(jobId: JobId): Array<{ messageId: string; body: string; attachments?: MessageAttachment[] }> {
     return (this.db.prepare("SELECT id, body, attachments_json FROM messages WHERE job_id = ? AND state = 'queued' ORDER BY created_at, rowid").all(jobId) as
       Array<{ id: string; body: string; attachments_json: string | null }>)
@@ -268,9 +272,18 @@ export class EventStore {
     // Only a ticket read from Jira proves its project is there; a task that is not in Jira has no key in its context.
     const rows = this.db.prepare(`
       SELECT DISTINCT substr(j.ticket_key, 1, instr(j.ticket_key, '-') - 1) AS p FROM jobs j
-      JOIN artifacts a ON a.job_id = j.id AND a.kind = 'ticket_context' AND json_extract(a.content, '$.key') IS NOT NULL
+      JOIN artifacts a ON a.job_id = j.id AND a.kind = 'ticket_context' AND json_extract(a.content, '$.key') IS NOT NULL AND json_extract(a.content, '$.tool') IS NULL
       WHERE instr(j.ticket_key, '-') > 1 ORDER BY p`).all() as Array<{ p: string }>;
     return rows.map(r => r.p);
+  }
+
+  /** The next free `TASK-n`, for a task with no key of its own (plan 72). */
+  nextTaskName(): string {
+    const { n } = this.db.prepare(`
+      SELECT coalesce(max(CAST(substr(k, 6) AS INTEGER)), 0) + 1 AS n
+      FROM (SELECT ticket_key AS k FROM jobs UNION ALL SELECT value FROM jobs, json_each(jobs.state_json, '$.alsoCovers'))
+      WHERE k GLOB 'TASK-[0-9]*' AND substr(k, 6) NOT GLOB '*[^0-9]*' AND length(k) < 15`).get() as { n: number };
+    return `TASK-${n}`;
   }
 
   /** The key projects of every job here, so a key of a task that is not in Jira can open its job (plan 51). */

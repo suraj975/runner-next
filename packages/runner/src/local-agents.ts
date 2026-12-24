@@ -152,7 +152,7 @@ export async function importLocalServer(deps: LocalAgentsDeps & { store: SecretS
   }
   for (const [name, value] of Object.entries(toStore)) {
     const held = await deps.store.get(name);
-    if (held && held !== value) return { ...out, error: `${name} is already saved on this runner with another value; remove it on the Runners page, or add this server under Your own` };
+    if (held && held !== value) return { ...out, error: `${name} is already saved on this runner with another value; remove it in Settings, under This computer, or add this server under Your own` };
   }
   for (const [name, value] of Object.entries(toStore)) await deps.store.set(name, value);
   return { ...out, server, stored: Object.keys(toStore) };

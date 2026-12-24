@@ -61,6 +61,24 @@ describe('JobPage', () => {
     await waitFor(() => expect(commands).toEqual([['job-3811', { type: 'skipUiCheck' }]]));
   });
 
+  it('a check getting on by itself shows its step and the time on it, and the job does not say it waits for you', async () => {
+    const jobs = answers.jobs;
+    vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+    job = then(atUiCheck(), ev({ type: 'phase.failed', phaseId: 'ui_check', reason: 'ui_check_by_operator' }, 'pr4'), ev({ type: 'terminal.attached', by: 'browser_check', purpose: 'ui_check' }));
+    answers.jobs = async () => ({ jobs: [job], cards: { [job.id]: { title: null, now: null, diff: null, terminal: { agent: 'codex', openedAt: at, lastOutputAt: null } } } });
+    try {
+      render(<JobPage id="job-3811" />);
+      const steps = within(await screen.findByRole('list', { name: 'Browser check steps' }));
+      expect(steps.getAllByRole('listitem').find(li => li.getAttribute('aria-current') === 'step')!.textContent).toMatch(/^Starting Codex/);
+      expect(steps.getByText(/App started/)).toBeTruthy();
+      expect(screen.getAllByText('Browser check running').length).toBeGreaterThan(0);
+      expect(screen.queryByText(/Waiting for you/)).toBeNull();
+    } finally {
+      answers.jobs = jobs;
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('a check that could not run says why and what to do, and Run and check in Chrome asks the runner to start it again', async () => {
     job = then(atUiCheck(), ev({ type: 'phase.failed', phaseId: 'ui_check', reason: 'ui_check_by_operator' }, 'pr4'),
       ev({ type: 'ui_check.blocked', reason: 'chrome_not_connected', detail: 'No browsers are connected' }));
@@ -160,4 +178,37 @@ describe('JobPage', () => {
       expect(link.getAttribute('href')).toBe('#/sessions/s1');
     } finally { answers.job = plain; }
   });
+});
+
+describe('the job page on a wide window (plan 74)', () => {
+  const wide = async (state: JobState, check: () => Promise<void>) => {
+    vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+    localStorage.clear();
+    job = state;
+    try {
+      render(<JobPage id="job-3811" />);
+      await check();
+    } finally { vi.unstubAllGlobals(); }
+  };
+
+  it('the push approval is one card at the top, and See the changes opens them; Ticket, Terminal, History and Job settings are under More', () =>
+    wide(then(atUiCheck(), ev({ type: 'phase.succeeded', phaseId: 'ui_check' }, 'pr4'), ...run('review', 5)), async () => {
+      const card = within(await screen.findByRole('region', { name: 'Your turn: the change is ready to push' }));
+      expect(screen.getAllByRole('button', { name: 'Approve push' })).toHaveLength(1);
+      expect(screen.getAllByRole('tab').map(t => t.textContent)).toEqual(['Plan', 'Changes', 'Proof']);
+      expect(screen.getByRole('tab', { name: 'Proof' }).getAttribute('aria-selected')).toBe('true');
+      fireEvent.click(card.getByRole('button', { name: 'See the changes' }));
+      expect(screen.getByRole('tab', { name: 'Changes' }).getAttribute('aria-selected')).toBe('true');
+      fireEvent.keyDown(screen.getByRole('button', { name: 'More' }), { key: 'Enter' });
+      expect((await screen.findAllByRole('menuitem')).map(m => m.textContent)).toEqual(['Ticket', 'Terminal', 'History', 'Job settings']);
+      fireEvent.click(screen.getByRole('menuitem', { name: 'History' }));
+      expect(await screen.findByRole('button', { name: 'More: History' })).toBeTruthy();
+      expect(screen.getByRole('tabpanel', { name: 'History' })).toBeTruthy();
+    }));
+
+  it('a stop has its Retry on the card only', () =>
+    wide(then(atUiCheck(), ev({ type: 'phase.failed', phaseId: 'ui_check', reason: 'preview_port_in_use', detail: 'the admin app did not start: port 5055 is in use by pid 4411 (node); stop it and start the preview again' }, 'pr4')), async () => {
+      expect(await screen.findByRole('region', { name: 'Stopped at UI check' })).toBeTruthy();
+      expect(screen.getAllByRole('button', { name: 'Retry' })).toHaveLength(1);
+    }));
 });

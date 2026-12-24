@@ -178,7 +178,7 @@ export function JobLessons({ jobId }: { jobId: string }) {
   return (
     <section aria-label={title} className="space-y-2 rounded-xl bg-amber-50 p-3.5">
       <h3 className="text-[13px] font-semibold text-ink-900">{title}</h3>
-      <p className="text-xs text-ink-600">Kept lessons are given to later jobs on this repo. <a href="#/lessons" className="text-brand-text hover:underline">All lessons</a></p>
+      <p className="text-xs text-ink-600">Kept lessons are given to later jobs on this repo. <a href="#/settings/lessons" className="text-brand-text hover:underline">All lessons</a></p>
       {waiting.map(l => <LessonCard key={l.id} lesson={l} repos={repos} compact onChanged={load} />)}
     </section>
   );

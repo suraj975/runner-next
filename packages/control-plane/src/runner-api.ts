@@ -1,5 +1,6 @@
 import { registerDashboardRoutes } from './dashboard.js';
 import { registerDesktopRoutes } from './desktop.js';
+import { registerCodexVersionRoutes } from './codex-version.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { CommandError, DEFAULT_SKILL_TEMPLATE, ENV_NAME, ModelInfoSchema, PROVIDERS, RUNNER_REPORT_EVENTS, templateFor, type Actor, type JobId, type PhaseRunId, type RunnerReport } from '@runner-next/core';
@@ -17,11 +18,13 @@ import { SkillTemplateStore } from './skill-templates.js';
 import { UI_CHECK_BODY_LIMIT, UiCheckInput, buildUiCheck, completeHeldUiCheck } from './ui-checks.js';
 import { registerSignInRoutes } from './sign-ins.js';
 import { registerSecretRoutes, type RunnerSecrets } from './secrets.js';
+import { MakerStore, registerMakerRoutes } from './makers.js';
 import { randomUUID } from 'node:crypto';
 import { basename } from 'node:path';
 
 const BROWSER_SHOT_BYTES = 2 * 1024 * 1024;
-import type { TrackerSource, TicketContext } from './jira/tracker.js';
+import { ticketFailure, type TicketTools } from './tickets/tools.js';
+import type { TicketContext } from './jira/tracker.js';
 import type { Db } from './db.js';
 import { UploadStore, sendUpload } from './uploads.js';
 import { AllowedDomains } from './allowed-domains.js';
@@ -36,8 +39,9 @@ export interface RunnerRouteDeps {
   clock: () => string;
   config: ControlPlaneConfig;
   db: Db;
-  tracker: TrackerSource;
+  tickets: TicketTools;
   secrets: RunnerSecrets;
+  fetch: typeof fetch;
   /** Told when a runner says hello (plan 61). */
   onHello?: (runnerId: string) => Promise<void>;
 }
@@ -122,8 +126,10 @@ export function registerRunnerRoutes(app: FastifyInstance, deps: RunnerRouteDeps
 
   registerSignInRoutes(app, { db: deps.db, store, clock, secrets: deps.secrets });
   registerDesktopRoutes(app, { store, clock });
+  registerCodexVersionRoutes(app, { store, clock, fetch: deps.fetch });
   registerDashboardRoutes(app, { db: deps.db, clock });
   registerSecretRoutes(app, { secrets: deps.secrets, store });
+  registerMakerRoutes(app, { makers: new MakerStore(deps.db), secrets: deps.secrets, store, repos, clock: deps.clock, fetch: deps.fetch });
 
   const dueForCleanup = (runnerId: string) => store.cleanupCandidates(runnerId, new Date(Date.parse(clock()) - CLEANUP_AFTER_MS).toISOString());
 
@@ -309,10 +315,10 @@ export function registerRunnerRoutes(app: FastifyInstance, deps: RunnerRouteDeps
       if (!u) throw missing();
       return sendUpload(reply, u);
     }
-    // Only attachments of this job's own ticket, so the route cannot be used to read arbitrary Jira content.
-    const tracker = await deps.tracker.current();
-    if (!listed || !tracker) throw missing();
-    const a = await tracker.download(req.params.attachmentId);
+    // Only attachments of this job's own ticket, so the route cannot be used to read whatever the tool's token can.
+    if (!listed) throw missing();
+    const a = await deps.tickets.download(listed.id).catch(e => { throw ticketFailure(e); });
+    if (!a) throw missing();
     return reply.type(a.mimeType).send(a.data);
   });
 

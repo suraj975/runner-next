@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { settingsSection, type SettingsSection } from './settings-sections';
 
 export type Route =
   | { page: 'board'; q: string }
@@ -6,14 +7,12 @@ export type Route =
   | { page: 'sessions'; id: string | null; file?: string }
   | { page: 'key'; key: string }
   | { page: 'new'; ticket: string }
-  | { page: 'repos' }
-  | { page: 'skills' }
-  | { page: 'lessons' }
-  | { page: 'mcp' }
-  | { page: 'runners' }
-  | { page: 'settings' }
+  | { page: 'settings'; section: SettingsSection | null }
   | { page: 'dashboard' }
   | { page: 'signIn'; code: string };
+
+/** The pages Settings took over, so a saved link still opens the right place. */
+const MOVED: Record<string, SettingsSection> = { '/repos': 'projects', '/skills': 'skills', '/lessons': 'lessons', '/mcp-servers': 'connectors', '/runners': 'computer' };
 
 export function parseRoute(hash: string): Route {
   const [path = '/', search = ''] = (hash.replace(/^#/, '') || '/').split('?');
@@ -25,12 +24,9 @@ export function parseRoute(hash: string): Route {
   const key = /^\/key\/([^/]+)$/.exec(path);
   if (key) return { page: 'key', key: decodeURIComponent(key[1]!) };
   if (path === '/new') return { page: 'new', ticket: param('ticket') };
-  if (path === '/repos') return { page: 'repos' };
-  if (path === '/skills') return { page: 'skills' };
-  if (path === '/lessons') return { page: 'lessons' };
-  if (path === '/mcp-servers') return { page: 'mcp' };
-  if (path === '/runners') return { page: 'runners' };
-  if (path === '/settings') return { page: 'settings' };
+  if (MOVED[path]) return { page: 'settings', section: MOVED[path] };
+  const settings = /^\/settings(?:\/([^/]+))?$/.exec(path);
+  if (settings) return { page: 'settings', section: settingsSection(settings[1] ?? '') };
   if (path === '/dashboard') return { page: 'dashboard' };
   if (path === '/sign-in') return { page: 'signIn', code: param('code') };
   return { page: 'board', q: param('q') };

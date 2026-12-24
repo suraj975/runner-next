@@ -16,7 +16,7 @@ export function SkillsUsed({ events, runs }: { events: StoredEvent[]; runs: JobV
   });
   if (used.length === 0) return null;
   return (
-    <Section title="Skills used" actions={<a className="text-xs text-ink-500 underline" href="#/skills">all skills</a>}>
+    <Section title="Skills used" actions={<a className="text-xs text-ink-500 underline" href="#/settings/skills">all skills</a>}>
       <ul className="divide-y divide-ink-200 rounded-lg border border-ink-200 text-xs">
         {used.map(u => (
           <li key={u.seq} className="space-y-1.5 px-3 py-2.5">
