@@ -128,6 +128,26 @@ describe('SessionsPage (plan 66)', () => {
     await waitFor(() => expect(sessionCommand).toHaveBeenCalledWith('s1', { type: 'stop' }));
   });
 
+  it('says which session wrote a message, when it was not the person (plan 77)', async () => {
+    ev('s1', { type: 'message.sent', text: 'Check the docs', fromSession: { id: 's0', title: 'Repo map' } });
+    render(<SessionsPage id="s1" />);
+    expect((await screen.findByRole('link', { name: 'Repo map' })).getAttribute('href')).toBe('#/sessions/s0');
+  });
+
+  it('lists a session made elsewhere without a reload (plan 77)', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      render(<SessionsPage id={null} />);
+      await waitFor(() => expect(screen.queryByText('Made by an agent')).toBeNull());
+      ev('s7', { type: 'session.created', provider: 'claude', model: 'opus' });
+      ev('s7', { type: 'session.renamed', title: 'Made by an agent' });
+      vi.advanceTimersByTime(10_000);
+      expect(await screen.findByText('Made by an agent')).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('says why a turn failed', async () => {
     ev('s1', { type: 'message.sent', text: 'hi' });
     ev('s1', { type: 'turn.started', upToSeq: 2 }, runner);

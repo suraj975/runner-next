@@ -63,6 +63,17 @@ describe('a message sent from a session (board 43)', () => {
   });
 });
 
+describe('an approval given from a session (plan 77)', () => {
+  it('History names the session', () => {
+    const approved = { type: 'gate.decided', gate: 'plan', decision: 'approve', subject: 'plan@1', note: '' };
+    render(<Timeline events={[ev(1, '2026-12-28T10:00:00Z', { ...approved, fromSession: { id: 's1', title: 'Credit balance report' } })]} />);
+    expect(screen.getByText('Approved plan@1 from session "Credit balance report"')).toBeTruthy();
+    cleanup();
+    render(<Timeline events={[ev(1, '2026-12-28T10:00:00Z', approved)]} />);
+    expect(screen.queryByText(/from session/)).toBeNull();
+  });
+});
+
 describe('comments sent back to fix', () => {
   const comments = [
     { id: 'c1', file: 'src/Log.tsx', startLine: 12, endLine: 13, commit: 'abc', quote: '<div>', body: 'Drop the wrapper div' },

@@ -94,7 +94,7 @@ open an env file to check it: `npm run env:check` says which names are set and s
 
 ## 5. A first job
 
-In **Settings, Models and sign-in**, the agent they chose must show "Signed in"; if not, its **Sign in** button runs the
+In **Settings, Models and sign-in**, the agent they chose must show "Signed in" with the account they expect; if not, its **Sign in** button runs the
 login. Suggest a small first job (a typo, a one-line test) and walk the person through **Plan approval** and
 **Push approval**. [using.md](using.md) explains each screen.
 

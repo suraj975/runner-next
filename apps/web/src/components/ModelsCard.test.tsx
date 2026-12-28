@@ -37,6 +37,22 @@ describe('the Models card (plan 73, board 49)', () => {
     expect(screen.queryByText(/an older one/)).toBeNull();
   });
 
+  it('shows as whom each agent is signed in: the email and plan, or that it is a key or a saved token (plan 76)', async () => {
+    const mac = (id: string, claude: unknown, codex: unknown) => ({ id, name: id, agents: { claude: { signedIn: true, detail: '', account: claude }, codex: { signedIn: true, detail: '', account: codex } }, signIns: [], secrets: [] });
+    api.runners.mockResolvedValueOnce([mac('my-mac', { method: 'account', email: 'sara@example.com', plan: 'Max plan' }, { method: 'api_key' })] as never);
+    render(<ModelsCard />);
+    expect(await screen.findByText('sara@example.com')).toBeTruthy();
+    expect(row('Claude').getByText(/Max plan · 2 models/)).toBeTruthy();
+    expect(row('Codex (OpenAI)').getByText('API key · 1 model')).toBeTruthy();
+    cleanup();
+    api.runners.mockResolvedValueOnce([mac('my-mac', { method: 'account', email: 'sara@example.com', plan: 'Max plan' }, { method: 'token' }), mac('office', { method: 'account', email: 'omar@example.com' }, undefined)] as never);
+    render(<ModelsCard />);
+    expect((await screen.findByRole('group', { name: 'Claude on office' })).textContent).toContain('omar@example.com');
+    expect(screen.getByRole('group', { name: 'Claude on my-mac' }).textContent).toContain('sara@example.com, Max plan');
+    expect(screen.getByRole('group', { name: 'Codex on my-mac' }).textContent).toContain('Saved token');
+    expect(row('Claude').getByText('Your Claude plan · 2 models')).toBeTruthy();
+  });
+
   it('says when Codex is old, updates it, and shows why when that fails', async () => {
     codex = { newest: '0.180.0', runners: [{ id: 'mac', name: 'my-mac', version: '0.160.1', old: true }] };
     api.codexUpdate.mockResolvedValueOnce({ status: 'failed', code: 'codex_in_use', error: 'Codex is at work in a job' });

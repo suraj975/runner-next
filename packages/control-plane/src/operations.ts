@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { CommandError, MAX_ALSO_COVERS, OperatorCommandSchema, allowedActions, normalizeTicketKey, parseEntry, planAttachments, resolveEnvironment, type ListedAttachment, type Actor, type JobConfig, type JobId, type JobState, type RepoProfile, type MessageFromSession } from '@runner-next/core';
+import { CommandError, MAX_ALSO_COVERS, OperatorCommandSchema, allowedActions, normalizeTicketKey, parseEntry, planAttachments, planProblems, resolveEnvironment, type ListedAttachment, type Actor, type JobConfig, type JobId, type JobState, type RepoProfile, type MessageFromSession } from '@runner-next/core';
 import type { Dispatcher } from './dispatch.js';
 import type { EventStore } from './store.js';
 import type { ControlPlaneConfig } from './config.js';
@@ -230,12 +230,25 @@ export async function addTicket(deps: OperationDeps, jobId: string, input: unkno
 const WITH_FILES = new Set(['message', 'answer', 'askBack', 'sendBackToFix', 'continueJob']);
 const AttachmentIds = z.object({ attachmentIds: z.array(z.string().min(1)).optional() }).passthrough();
 
-/** `fromSession`: only job_message sets it (board 43); a caller's own is dropped. */
+/** The operator's own plan as the next revision, from the page's editor or job_edit_plan. */
+export function savePlan(deps: Pick<OperationDeps, 'store' | 'dispatcher'>, jobId: string, content: string, actor: Actor): { job: JobState; allowedActions: ReturnType<typeof allowedActions> } {
+  const job = deps.store.load(jobId as JobId);
+  if (!job) throw new HttpError(404, `job ${jobId} not found`, 'job_not_found');
+  const problems = planProblems(content);
+  if (problems) throw new HttpError(400, problems, 'invalid_plan');
+  const { state } = deps.store.transaction(() => {
+    const a = deps.store.putArtifact(job.id, null, { kind: 'plan', content });
+    return deps.dispatcher.operator(job.id, { type: 'revisePlan', artifactId: a.artifactId }, actor);
+  });
+  return { job: state, allowedActions: allowedActions(state) };
+}
+
+/** `fromSession`: only a session's own tools set it (board 43, plan 77); a caller's own is dropped. */
 export function runCommand(deps: OperationDeps, jobId: string, input: unknown, actor: Actor, fromSession?: MessageFromSession): { job: JobState; allowedActions: ReturnType<typeof allowedActions> } {
   const raw = { ...(input as Record<string, unknown>) };
   delete raw.actor;
   delete raw.fromSession;
-  if (fromSession && raw.type === 'message') raw.fromSession = fromSession;
+  if (fromSession && (raw.type === 'message' || raw.type === 'decideGate')) raw.fromSession = fromSession;
   if (['message', 'askBack', 'sendBackToFix', 'updatePlan'].includes(String(raw.type)) && raw.messageId === undefined) raw.messageId = deps.newId();
   if ('attachments' in raw) throw new HttpError(400, 'name the uploads to send in attachmentIds; the control plane attaches them', 'invalid_request');
   if (WITH_FILES.has(String(raw.type)) && raw.attachmentIds !== undefined) return deps.store.transaction(() => withFiles(deps, jobId, raw, actor));

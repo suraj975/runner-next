@@ -439,6 +439,7 @@ function describe(e: StoredEvent['event']): string {
     return `Browser check failed ${failed} ${failed === 1 ? 'criterion' : 'criteria'}: sent to Fix (round ${round} of ${maxRounds})`;
   }
   if (e.type === 'job.sent_back') return `to Fix with the work kept${e.comments ? `, with ${e.comments.length} comment${e.comments.length === 1 ? '' : 's'}` : ''}; the push approval of this commit is withdrawn${e.body ? `: "${short(e.body, 100)}"` : ''}`;
+  if (e.type === 'gate.decided' && e.fromSession) return `${e.decision === 'approve' ? 'Approved' : 'Rejected'} ${e.subject} from session "${short(e.fromSession.title, 60)}"${e.note ? `: ${short(e.note, 100)}` : ''}`;
   if (e.type === 'job.continued') {
     const sent = e.prComments ? `${e.prComments.length} review comment${e.prComments.length === 1 ? '' : 's'}${e.replyOnPr === false ? ', no replies on the pull request' : ''}` : '';
     return `Round ${e.round}, asked by ${e.actor.id}: ${[sent, e.body ? `"${short(e.body, 100)}"` : ''].filter(Boolean).join('; ')}`;

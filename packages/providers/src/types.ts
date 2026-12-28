@@ -1,5 +1,5 @@
 import type { z } from 'zod';
-import type { ProviderName } from '@runner-next/core';
+import type { AgentAccount, ProviderName } from '@runner-next/core';
 
 export interface Usage { usd: number | null; inputTokens: number; outputTokens: number; cachedTokens: number; model: string }
 
@@ -109,6 +109,8 @@ export interface ProviderAdapter {
   readonly name: ProviderName;
   capabilities(): { steer: 'native' | 'restart'; hooks: boolean; domainAllowlist: boolean; reportsUsd: boolean };
   available(): Promise<{ ok: true } | { ok: false; reason: string }>;
+  /** As whom it is signed in; null when it does not say. Never a key or a token. */
+  account?(): Promise<AgentAccount | null>;
   start(opts: SessionOptions): Promise<AgentSession>;
   /** An agent that can run a plain session; the others cannot be picked for one. */
   startPlain?(opts: PlainSessionOptions): Promise<AgentSession>;

@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import {
   checkSkillsOff, CONTINUABLE, decideSession, PROVIDERS, reduceSession, SessionActivitySchema, SessionError, SessionPlaceSchema, SkillsOffSchema,
-  type Actor, type ContinuableAgent, type SessionCommand, type SessionEvent, type SessionEventBody, type SessionState,
+  type Actor, type ContinuableAgent, type SessionCommand, type SessionEvent, type SessionEventBody, type ProviderName, type SessionState,
 } from '@runner-next/core';
 import type { Db } from './db.js';
 import type { MakerStore } from './makers.js';
@@ -137,6 +137,29 @@ export class SessionStore {
   }
 }
 
+export interface SessionDeps { sessions: SessionStore; makers: MakerStore; repos: RepoStore; newId: () => string; clock: () => string }
+
+/** A new session of the person's: on the agent and model asked for, or as their last one, with what they turn off. */
+export function createSession(deps: SessionDeps, ask: { provider?: ProviderName | undefined; model?: string | undefined }, actor: Actor): SessionState {
+  const { sessions } = deps;
+  const newest = sessions.list(actor.id, false)[0] ?? sessions.list(actor.id, true)[0];
+  const last = newest && deps.makers.usable(newest.provider) ? newest : undefined;
+  const id = deps.newId();
+  const provider = ask.provider ?? (ask.model === undefined ? last?.provider : undefined) ?? 'claude';
+  const model = ask.model ?? (last?.provider === provider ? last.model : '');
+  deps.makers.requireAllowedAt(provider, { kind: 'none' }, deps.repos);
+  const session = sessions.apply(id, { type: 'create', sessionId: id, provider, model }, actor, deps.clock());
+  const { skillsOff } = sessions.defaults(actor.id);
+  return skillsOff.length ? sessions.apply(id, { type: 'configure', skillsOff }, actor, deps.clock()) : session;
+}
+
+/** A session of the person's own; another's is as if it were not there. */
+export function ownSession(sessions: SessionStore, id: string, actorId: string): SessionState {
+  const s = sessions.load(id);
+  if (!s || s.createdBy !== actorId) throw new SessionError('session_not_found', `session ${id} not found`);
+  return s;
+}
+
 const Text = z.string().max(100_000);
 const UserCommand = z.discriminatedUnion('type', [
   z.object({
@@ -210,11 +233,7 @@ export function registerSessionRoutes(app: FastifyInstance, deps: {
     if (!r) throw new HttpError(404, `runner ${id} not found`, 'runner_not_found');
     return r;
   };
-  const own = (id: string, actorId: string): SessionState => {
-    const s = sessions.load(id);
-    if (!s || s.createdBy !== actorId) throw new SessionError('session_not_found', `session ${id} not found`);
-    return s;
-  };
+  const own = (id: string, actorId: string) => ownSession(sessions, id, actorId);
 
   app.get('/sessions', async req => {
     const { archived } = z.object({ archived: z.string().optional() }).parse(req.query);
@@ -224,19 +243,11 @@ export function registerSessionRoutes(app: FastifyInstance, deps: {
   app.post('/sessions', async (req, reply) => {
     const body = z.object({ provider: z.enum(PROVIDERS).optional(), model: z.string().max(200).optional(), continue: Continue.optional() }).strict().parse(req.body ?? {});
     if (body.continue) knownRunner(body.continue.runnerId);
-    const newest = sessions.list(req.actor.id, false)[0] ?? sessions.list(req.actor.id, true)[0];
-    const last = newest && deps.makers.usable(newest.provider) ? newest : undefined;
-    const id = deps.newId();
-    const provider = body.continue?.provider ?? body.provider ?? (body.model === undefined ? last?.provider : undefined) ?? 'claude';
-    const model = body.model ?? (last?.provider === provider ? last.model : '');
-    deps.makers.requireAllowedAt(provider, { kind: 'none' }, deps.repos);
-    let session = sessions.apply(id, { type: 'create', sessionId: id, provider, model }, req.actor, deps.clock());
-    const { skillsOff } = sessions.defaults(req.actor.id);
-    if (skillsOff.length) session = sessions.apply(id, { type: 'configure', skillsOff }, req.actor, deps.clock());
+    let session = createSession(deps, { provider: body.continue?.provider ?? body.provider, model: body.model }, req.actor);
     if (body.continue) {
       const c = body.continue;
-      session = sessions.apply(id, { type: 'continue', ...c }, req.actor, deps.clock());
-      deps.requests.create(c.runnerId, { kind: 'agentHistory', provider: c.provider, sessionId: id, agentSessionId: c.agentSessionId, cwd: c.path }, req.actor.id);
+      session = sessions.apply(session.id, { type: 'continue', ...c }, req.actor, deps.clock());
+      deps.requests.create(c.runnerId, { kind: 'agentHistory', provider: c.provider, sessionId: session.id, agentSessionId: c.agentSessionId, cwd: c.path }, req.actor.id);
     }
     return reply.status(201).send({ session });
   });

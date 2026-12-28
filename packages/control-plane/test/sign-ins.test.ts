@@ -23,6 +23,15 @@ describe('runners and their agents', () => {
     const runners = (await user('GET', '/runners')).json().runners;
     expect(runners).toEqual([expect.objectContaining({ id: 'runner-1', name: 'mac', agents: { claude: { signedIn: false, detail: 'Not logged in' }, codex: { signedIn: true, detail: 'Logged in using ChatGPT' } }, signIns: [] })]);
   });
+
+  it('keeps the account an agent is signed in with, and refuses anything but its kind, email and plan (plan 76)', async () => {
+    s = testServer();
+    const account = { method: 'account', email: 'sara@example.com', plan: 'Max plan' };
+    const claude = { signedIn: true, detail: 'Signed in', account };
+    expect((await hello(s, { claude })).statusCode).toBe(200);
+    expect((await user('GET', '/runners')).json().runners[0].agents).toEqual({ claude });
+    expect((await hello(s, { claude: { ...claude, account: { ...account, token: 'x' } } })).statusCode).toBe(400);
+  });
 });
 
 describe('sign-in from the UI', () => {

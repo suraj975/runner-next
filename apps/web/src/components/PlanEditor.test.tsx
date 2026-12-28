@@ -39,4 +39,14 @@ describe('PlanEditor', () => {
     expect(await screen.findByText(/summary/)).toBeTruthy();
     expect(onSave).not.toHaveBeenCalled();
   });
+
+  it('keeps the options of a risk whose line is still there, wherever it moved to (plan 76)', async () => {
+    const onSave = vi.fn(async (_c: string) => {});
+    const riskOptions = [{ risk: 1, options: ['a', 'b'] }, { risk: 2, options: ['c', 'd'] }];
+    render(<PlanEditor content={JSON.stringify({ ...plan, risks: ['One', 'Two'], riskOptions })} revision={1} onSave={onSave} onCancel={() => {}} />);
+    fireEvent.change(screen.getByLabelText('Risks (one per line)'), { target: { value: 'New\nTwo\nOne, reworded' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save as revision 2' }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledOnce());
+    expect(JSON.parse(onSave.mock.calls[0]![0]).riskOptions).toEqual([{ risk: 2, options: ['c', 'd'] }]);
+  });
 });

@@ -1,10 +1,18 @@
 import { useEffect, useState } from 'react';
+import type { AgentAccount } from '@runner-next/core';
 import { api, type RunnerView, type SignIn } from '../lib/api';
 import { Button, ErrorText, inputClass } from './ui';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from './shadcn/dialog';
 
 type Agent = 'claude' | 'codex';
 const LABEL: Record<Agent, string> = { claude: 'Claude', codex: 'Codex' };
+/** As whom an agent is signed in, in words; null when the runner does not know. */
+export function accountParts(a: AgentAccount | undefined): { who: string | null; how: string | null } | null {
+  if (!a) return null;
+  const how = a.method === 'api_key' ? 'API key' : a.method === 'token' ? 'Saved token' : a.plan ?? null;
+  return a.email || how ? { who: a.email ?? null, how } : null;
+}
+
 const OPEN: SignIn['status'][] = ['pending', 'waiting'];
 
 /** Whether an agent is signed in on each runner, and signing it in from here; the runner is named when there are several. */
@@ -28,11 +36,12 @@ export function AgentSignIn({ provider, runners, onChanged, pollMs = 1500 }: { p
     <>
       {mine.length === 0 && <span className="text-[13px] text-ink-500">{runners.length === 0 ? 'No runner has connected yet' : 'Not on this computer'}</span>}
       {mine.map(r => {
-        const { signedIn, detail, network } = r.agents[provider]!;
+        const { signedIn, detail, network, account } = r.agents[provider]!;
+        const as = accountParts(account);
         const open = r.signIns.find(s => s.provider === provider && OPEN.includes(s.status));
         return (
           <div key={r.id} role="group" aria-label={`${label} on ${r.name}`} className={several ? 'flex w-full flex-wrap items-center gap-3' : 'contents'}>
-            {several && <span className="min-w-0 flex-1 truncate text-[13px] text-ink-700">{r.name}</span>}
+            {several && <span className="min-w-0 flex-1 text-[13px] text-ink-700 [overflow-wrap:anywhere]">{r.name}{as && <span className="text-ink-500"> · {[as.who, as.how].filter(Boolean).join(', ')}</span>}</span>}
             {signedIn
               ? <span className="text-[13px] font-medium text-emerald-700">Signed in</span>
               : <span className="text-[13px] font-medium text-amber-700" title={detail || undefined}>Not signed in</span>}

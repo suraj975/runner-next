@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { AsyncQueue } from './queue.js';
-import type { ProviderName } from '@runner-next/core';
+import type { AgentAccount, ProviderName } from '@runner-next/core';
 import type { AgentEvent, AgentSession, ModelInfo, PastMessage, PastSession, PlainSessionOptions, ProviderAdapter, SessionOptions } from './types.js';
 
 export type FakeStep =
@@ -144,7 +144,7 @@ export class FakeAdapter implements ProviderAdapter {
 
   networkCheck?: () => Promise<{ ok: true } | { ok: false; reason: string }>;
 
-  constructor(private readonly script: FakeScript, opts: { name?: ProviderName; models?: ModelInfo[] | Error; networkCheck?: { ok: true } | { ok: false; reason: string } } = {}) {
+  constructor(private readonly script: FakeScript, private readonly opts: { name?: ProviderName; models?: ModelInfo[] | Error; networkCheck?: { ok: true } | { ok: false; reason: string }; account?: AgentAccount | Error } = {}) {
     this.name = opts.name ?? 'claude';
     if (opts.networkCheck) { const answer = opts.networkCheck; this.networkCheck = async () => answer; }
     this.modelList = opts.models ?? [{ id: 'fake-model', label: 'Fake model', description: 'Scripted answers', efforts: [], isDefault: true }];
@@ -157,6 +157,11 @@ export class FakeAdapter implements ProviderAdapter {
 
   capabilities() {
     return { steer: 'native' as const, hooks: true, domainAllowlist: false, reportsUsd: true };
+  }
+
+  async account(): Promise<AgentAccount | null> {
+    if (this.opts.account instanceof Error) throw this.opts.account;
+    return this.opts.account ?? null;
   }
 
   async available(): Promise<{ ok: true }> {

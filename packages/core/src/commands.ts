@@ -26,7 +26,7 @@ export type OperatorCommand =
   | { type: 'continueJob'; body: string; attachments?: MessageAttachment[]; prCommentIds?: string[]; replyOnPr?: boolean }
   /** Read the pull request's review comments now rather than at the runner's next check. */
   | { type: 'readPrComments' }
-  | { type: 'decideGate'; gate: string; decision: 'approve' | 'reject'; subject: string; note: string }
+  | { type: 'decideGate'; gate: string; decision: 'approve' | 'reject'; subject: string; note: string; fromSession?: MessageFromSession }
   | { type: 'answer'; questionId: string; answer: string; attachments?: MessageAttachment[] }
   /** Asks the agent about its question before answering it; the question stays open (plan 75). */
   | { type: 'askBack'; questionId: string; messageId: string; body: string; attachments?: MessageAttachment[] }
@@ -63,7 +63,7 @@ export const OperatorCommandSchema: z.ZodType<OperatorCommand> = z.discriminated
   c('sendBackToFix', { messageId: z.string().min(1), body: z.string().default(''), comments: z.array(FixCommentSchema).max(100).optional(), attachments: MessageAttachmentsSchema.optional() }),
   c('continueJob', { body: z.string(), attachments: MessageAttachmentsSchema.optional(), prCommentIds: z.array(z.string().min(1)).max(100).optional(), replyOnPr: z.boolean().optional() }),
   c('readPrComments', {}),
-  c('decideGate', { gate: z.string().min(1), decision: z.enum(['approve', 'reject']), subject: z.string().min(1), note: z.string().default('') }),
+  c('decideGate', { gate: z.string().min(1), decision: z.enum(['approve', 'reject']), subject: z.string().min(1), note: z.string().default(''), fromSession: MessageFromSessionSchema.optional() }),
   c('answer', { questionId: z.string().min(1), answer: z.string(), attachments: MessageAttachmentsSchema.optional() }),
   c('askBack', { questionId: z.string().min(1), messageId: z.string().min(1), body: z.string(), attachments: MessageAttachmentsSchema.optional() }),
   c('retry', {}),

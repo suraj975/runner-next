@@ -63,6 +63,8 @@ export class SignInWorker {
   constructor(private readonly d: {
     client: SignInClient; spawn: SpawnLogin; log: (line: string) => void; onSignedIn: () => void; timeoutMs?: number; linkTimeoutMs?: number;
     signedInNote?: (provider: 'claude' | 'codex') => string | null;
+    /** As whom the agent is signed in now, for the page to say. */
+    account?: (provider: 'claude' | 'codex') => Promise<string | null>;
   }) {}
 
   async poll(): Promise<void> {
@@ -113,14 +115,15 @@ export class SignInWorker {
         void update({ status: 'waiting', ...where });
       }
     });
-    proc.onExit(code => {
+    proc.onExit(async code => {
       if (!this.active.has(id)) return;
       this.active.delete(id);
       clearTimeout(timer);
       clearTimeout(noLink);
       const ok = code === 0;
       const note = ok ? this.d.signedInNote?.(provider) : null;
-      const detail = lastLine(output) || (ok ? 'Signed in' : `the login exited (${code})`);
+      const account = ok ? await this.d.account?.(provider).catch(() => null) : null;
+      const detail = account ? `You are signed in as ${account}.` : lastLine(output) || (ok ? 'Signed in' : `the login exited (${code})`);
       void update({ status: ok ? 'succeeded' : 'failed', detail: note ? `${detail} ${note}` : detail });
       if (ok) this.d.onSignedIn();
       this.d.log(`sign-in ${id}: ${provider} ${ok ? 'signed in' : `failed (${code})`}`);

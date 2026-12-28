@@ -222,6 +222,16 @@ describe('SessionWorker and Runner Next\'s own tools (board 38)', () => {
     expect(plainOf(h).mcpServers).toContainEqual({ name: 'runner-next', url: 'http://cp.test:4100/mcp', headers: { Authorization: 'Bearer key-for-s1' } });
     expect(plainOf(h).appendSystemPrompt).toContain('runner-next');
     expect(plainOf(h).appendSystemPrompt).toContain('job_create');
+    expect(plainOf(h).appendSystemPrompt).toContain('only when the person asks for that in this chat');
+    expect(plainOf(h).appendSystemPrompt).toContain('session_create');
+  });
+
+  it('tells the agent when another session\'s agent wrote the message (plan 77)', async () => {
+    const h = harness(() => [{ say: 'ok' }]);
+    h.work({ id: 's1', messages: [{ seq: 2, text: 'Check the docs', fromSession: { id: 's0', title: 'Repo map' }, at: '' }] });
+    await h.worker.poll();
+    await h.until(() => h.types().includes('endTurn'));
+    expect(h.fake.sessions[0]!.received).toEqual(['The agent of the session "Repo map" wrote this, not the person:\n\nCheck the docs']);
   });
 
   it('says so in the chat and goes on when no key is given', async () => {

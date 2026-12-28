@@ -7,7 +7,7 @@ import { join, sep } from 'node:path';
 import { homedir } from 'node:os';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { agentFor, isMaker, type ConnectedMaker, awaitsOperatorCheck, getPhase, templateFor, providersFor, resolveEnvironment, sessionPlan, touchedApps, type JobId, type JobState, type PhaseAgent, type PhaseRunId, type PortHolder, type ProviderName, type EnvironmentApp, type RepoProfile } from '@runner-next/core';
+import { type AgentAccount, agentFor, isMaker, type ConnectedMaker, awaitsOperatorCheck, getPhase, templateFor, providersFor, resolveEnvironment, sessionPlan, touchedApps, type JobId, type JobState, type PhaseAgent, type PhaseRunId, type PortHolder, type ProviderName, type EnvironmentApp, type RepoProfile } from '@runner-next/core';
 import type { ModelInfo, ProviderAdapter } from '@runner-next/providers';
 import { readClaudeSetup } from './claude-setup.js';
 import type { SessionWorkerDeps } from './sessions.js';
@@ -924,8 +924,9 @@ export async function driveJob(deps: RunnerDeps, claim: Claim, signal?: AbortSig
 }
 
 const MODEL_LIST_TIMEOUT_MS = 30_000;
+const ACCOUNT_TIMEOUT_MS = 15_000;
 
-interface AgentStatus { signedIn: boolean; detail: string; network?: { ok: boolean; detail: string } }
+interface AgentStatus { signedIn: boolean; detail: string; network?: { ok: boolean; detail: string }; account?: AgentAccount }
 
 /** Whether each agent is signed in on this runner and, for one that is asked, whether it holds to the allowed domains; for Settings. */
 async function agentStatus(adapters: Record<string, ProviderAdapter>, network: DriveState['network']): Promise<Record<string, AgentStatus>> {
@@ -933,12 +934,29 @@ async function agentStatus(adapters: Record<string, ProviderAdapter>, network: D
   await Promise.all(Object.entries(adapters).map(async ([name, adapter]) => {
     const a = await adapter.available().catch(e => ({ ok: false as const, reason: e instanceof Error ? e.message : String(e) }));
     out[name] = a.ok ? { signedIn: true, detail: 'Signed in' } : { signedIn: false, detail: a.reason.slice(0, 2000) };
+    const account = a.ok ? await accountOf(adapter) : null;
+    if (account) out[name].account = account;
     if (adapter.networkCheck) {
       const n = await network(name);
       out[name].network = { ok: n.ok, detail: n.ok ? '' : n.reason.slice(0, 2000) };
     }
   }));
   return out;
+}
+
+/** As whom an agent is signed in; null when it does not say, fails or takes too long, as an older one may. */
+async function accountOf(adapter: ProviderAdapter): Promise<AgentAccount | null> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      adapter.account?.() ?? null,
+      new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), ACCOUNT_TIMEOUT_MS); }),
+    ]);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** Each agent's model list; an agent that cannot say is left out, and the UI falls back to its built-in list. */
@@ -1000,6 +1018,11 @@ export async function runLoop(deps: RunnerDeps, signal: AbortSignal): Promise<vo
   const signIns = new SignInWorker({
     client, spawn: deps.spawnLogin ?? (provider => defaultSpawnLogin(codexHome(cfg))(provider)), log,
     onSignedIn: () => { greeted = false; models = null; },
+    account: async provider => {
+      const adapter = deps.adapters[provider];
+      const a = adapter && await accountOf(adapter);
+      return a?.email ? [a.email, a.plan].filter(Boolean).join(', ') : null;
+    },
     // Claude takes the token over a sign-in, so the agent would go on as the token's account.
     signedInNote: provider => provider === 'claude' && deps.env.CLAUDE_CODE_OAUTH_TOKEN
       ? 'This runner still has CLAUDE_CODE_OAUTH_TOKEN in its environment, which Claude uses instead: remove it from runner.env and restart for jobs to use this account.'

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { BUILTIN_MODELS, reduce, redact, replay, type JobEvent, type JobId, type JobState, type JobStatus, type MessageAttachment, type ModelInfo, type PhaseRunId, type ProviderName, type Skill } from '@runner-next/core';
+import { type AgentAccount, BUILTIN_MODELS, reduce, redact, replay, type JobEvent, type JobId, type JobState, type JobStatus, type MessageAttachment, type ModelInfo, type PhaseRunId, type ProviderName, type Skill } from '@runner-next/core';
 import type { Db } from './db.js';
 import { CommentStore } from './comments.js';
 
@@ -7,7 +7,7 @@ export interface StoredEvent { seq: number; event: JobEvent }
 /** Whether a runner's agent is signed in, from `available()` at its last hello. */
 /** What a runner's Claude Code has: the person's skills, the plugins their settings turn on, and their CLAUDE.md (board 39). */
 export interface ClaudeSetup { skills: string[]; plugins: Array<{ id: string; name: string; skills: number }>; claudeMd: boolean }
-export interface AgentStatus { signedIn: boolean; detail: string; network?: { ok: boolean; detail: string } }
+export interface AgentStatus { signedIn: boolean; detail: string; network?: { ok: boolean; detail: string }; account?: AgentAccount }
 export interface ArtifactInput { kind: string; content: string }
 export interface ActivityItem { kind: 'text' | 'tool_use' | 'tool_result'; payload: unknown }
 export interface StoredActivity { seq: number; jobId: JobId; phaseRunId: PhaseRunId | null; kind: ActivityItem['kind']; payload: unknown; at: string }

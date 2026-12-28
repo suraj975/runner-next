@@ -41,7 +41,7 @@ export type JobEventBody =
   | { type: 'attachments.downloaded'; downloaded: string[]; failed: Array<{ id: string; reason: string }>; noText?: string[] }
   | { type: 'turn.started'; phaseId: string; purpose: 'discussion' }
   | { type: 'turn.ended' }
-  | { type: 'gate.decided'; gate: string; decision: 'approve' | 'reject'; subject: string; note: string }
+  | { type: 'gate.decided'; gate: string; decision: 'approve' | 'reject'; subject: string; note: string; fromSession?: MessageFromSession }
   | { type: 'plan.revised'; artifactId: string; revision: number }
   | { type: 'message.queued'; messageId: string; body: string; attachments?: MessageAttachment[]; fromSession?: MessageFromSession }
   | { type: 'message.delivered'; messageId: string }
@@ -152,7 +152,7 @@ export const JobEventSchema: z.ZodType<JobEvent> = z.discriminatedUnion('type', 
   e('attachments.downloaded', { downloaded: z.array(str), failed: z.array(z.object({ id: str, reason: str }).strict()), noText: z.array(str).optional() }),
   e('turn.started', { phaseId: str, purpose: z.literal('discussion') }),
   e('turn.ended', {}),
-  e('gate.decided', { gate: str, decision: z.enum(['approve', 'reject']), subject: str, note: str }),
+  e('gate.decided', { gate: str, decision: z.enum(['approve', 'reject']), subject: str, note: str, fromSession: MessageFromSessionSchema.optional() }),
   e('plan.revised', { artifactId: str, revision: z.number().int().positive() }),
   e('message.queued', { messageId: str, body: str, attachments: MessageAttachmentsSchema.optional(), fromSession: MessageFromSessionSchema.optional() }),
   e('message.delivered', { messageId: str }),

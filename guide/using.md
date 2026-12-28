@@ -66,6 +66,9 @@ worktree in your editor and what else you may do are in the **⋯** menu. Then t
   ("Running lint", then "lint passed · 42s" or "lint failed · exit 1"), then one sentence with the result. A failed
   check's last lines are in the chat; its full output is in **Proof**.
 - **Plan**: summary, acceptance criteria, steps with their files, risks, decisions to pick, and every revision.
+  Some risks come with options. Answering them is optional: **Send answers** has the agent update the plan, **Ask** has it
+  explain, and a plan approved without answers goes with the recommended options. After the approval, write a change in
+  the chat while a phase runs, or use **Update the plan** at the push approval.
 - **Changes**: the verified change, file by file.
 - **Proof**: each acceptance criterion with what shows it is met, each check's output, the review's findings, and the browser check with
   screenshots.

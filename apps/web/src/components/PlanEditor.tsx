@@ -24,10 +24,15 @@ export function PlanEditor({ content, revision, onSave, onCancel }: {
   async function save() {
     const open = initial.decisions.filter((_, i) => !answers[i]);
     const decided = initial.decisions.flatMap((d, i) => answers[i] ? [`Decision: ${d.question} → ${answers[i]}`] : []);
+    const riskLines = lines(risks);
+    const riskOptions = (initial.riskOptions ?? []).flatMap(o => {
+      const at = riskLines.indexOf(initial.risks[o.risk - 1]!.trim());
+      return at < 0 ? [] : [{ ...o, risk: at + 1 }];
+    });
     const plan = {
       summary: summary.trim(), acceptanceCriteria: [...lines(criteria), ...decided], outOfScope: lines(outOfScope),
       steps: steps.filter(s => s.title.trim()).map(s => ({ ...s, title: s.title.trim() })),
-      verification: lines(verification), risks: lines(risks), decisions: open,
+      verification: lines(verification), risks: riskLines, ...(riskOptions.length ? { riskOptions } : {}), decisions: open,
       readiness: open.length > 0 ? 'needs_decision' : 'ready',
     };
     const text = JSON.stringify(plan, null, 2);

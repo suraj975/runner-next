@@ -166,6 +166,6 @@ export function attachmentListing(files: Array<{ attachment: MessageAttachment; 
   return `Attached files:\n${lines.join('\n')}\n\nRead the images and text files before you answer.`;
 }
 
-/** The session a message was sent from with job_message (board 43); set only by the control plane. */
+/** The session a message or an approval came from (board 43, plan 77); set only by the control plane. */
 export interface MessageFromSession { id: string; title: string }
 export const MessageFromSessionSchema = z.object({ id: z.string().min(1), title: z.string() }).strict();

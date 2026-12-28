@@ -1,8 +1,11 @@
 export interface PlanDecision { question: string; options: string[]; recommended?: string; why?: string }
+/** What the operator may answer a risk with; `risk` is its position, from 1 (plan 76). */
+export interface RiskOptions { risk: number; options: string[]; recommended?: string; why?: string }
 export interface PlanShape {
   summary: string;
   steps: Array<{ title: string; detail: string; files: string[] }>;
   risks: string[];
+  riskOptions?: RiskOptions[];
   readiness: string;
   acceptanceCriteria?: string[];
   outOfScope?: string[];

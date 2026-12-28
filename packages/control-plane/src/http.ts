@@ -1,7 +1,7 @@
 import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
 import { ZodError, z } from 'zod';
 import {
-  CommandError, SessionError, TEMPLATES, templateFor, allowedActions, gateSubject, JOB_STATUSES, planProblems,
+  CommandError, SessionError, TEMPLATES, templateFor, allowedActions, gateSubject, JOB_STATUSES,
   type Actor, type JobId, type JobState, type JobStatus,
 } from '@runner-next/core';
 import type { Dispatcher } from './dispatch.js';
@@ -15,7 +15,7 @@ import { jobCard } from './cards.js';
 import type { ControlPlaneConfig } from './config.js';
 import type { Db } from './db.js';
 import { RepoStore, registerRepoRoutes } from './repos.js';
-import { ticketAddresses, addTicket, createJob, runCommand } from './operations.js';
+import { ticketAddresses, addTicket, createJob, runCommand, savePlan } from './operations.js';
 import { registerMcpRoute } from './mcp.js';
 import { bearerFromProtocols, registerTerminalRoutes, TerminalHub } from './terminal.js';
 import { registerSkillRoutes, SkillLibrary } from './skills.js';
@@ -195,7 +195,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     links: repoId => ({ jira: deps.jira.baseUrl(), projects: store.ticketProjects(), code: repoId ? store.repoWeb(repoId) : null, rules: linkRules.list(), jobProjects: store.jobProjects() }) });
   const ops = { dispatcher, store, config, repos, makers, newId, tickets: deps.tickets, uploads };
 
-  registerMcpRoute(app, { ...ops, bus, leases: deps.leases, skillLibrary, skillTemplates, mcpServers, secrets: deps.secrets, allowedDomains, lessons, sessions: sessionStore });
+  registerMcpRoute(app, { ...ops, bus, leases: deps.leases, skillLibrary, skillTemplates, mcpServers, secrets: deps.secrets, allowedDomains, lessons, sessions: sessionStore, notifications: deps.notifications });
 
   // The pipelines as a new job runs them, ending in the PR approval.
   app.get('/templates', async () => ({ templates: Object.keys(TEMPLATES).map(templateId => templateFor({ templateId, prGate: true })) }));
@@ -248,14 +248,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
 
   app.post<{ Params: { id: string } }>('/jobs/:id/plan', async (req) => {
     const { content } = z.object({ content: z.string().min(1) }).strict().parse(req.body);
-    const job = requireJob(store, req.params.id);
-    const problems = planProblems(content);
-    if (problems) throw new HttpError(400, problems, 'invalid_plan');
-    const { state } = store.transaction(() => {
-      const a = store.putArtifact(job.id, null, { kind: 'plan', content });
-      return dispatcher.operator(job.id, { type: 'revisePlan', artifactId: a.artifactId }, req.actor);
-    });
-    return { job: state, allowedActions: allowedActions(state) };
+    return savePlan(ops, req.params.id, content, req.actor);
   });
 
   return app;

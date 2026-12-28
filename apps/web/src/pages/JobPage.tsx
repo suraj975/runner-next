@@ -44,6 +44,7 @@ import { cn } from '../lib/utils';
 import { describeAgent, ModelPicker } from '../components/ModelPicker';
 import { QuestionBox } from '../components/QuestionBox';
 import { questionTalk } from '../lib/question-talk';
+import { answeredRisks, riskTalk } from '../lib/risk-talk';
 import { DomainRequest } from '../components/DomainRequest';
 import { Composer } from '../components/Composer';
 import { useModels, CODEX_NO_SUBAGENTS } from '../lib/models';
@@ -230,6 +231,7 @@ export function JobPage({ id, file }: { id: string; file?: string }) {
   }, [runs]);
   const messages = useMemo(() => operatorMessages(events), [events]);
   const checks = useMemo(() => browserChecks(events), [events]);
+  const riskAnswered = useMemo(() => answeredRisks(events), [events]);
   const jobStatus = view?.job.status;
   const stoppedBy = useMemo(() => (runId: string | null): Stop | null => {
     if (jobStatus === 'cancelled') return 'cancelled';
@@ -424,7 +426,7 @@ export function JobPage({ id, file }: { id: string; file?: string }) {
     plan: plan
       ? <PlanView content={plan.content} revision={plan.revision} approved={job.approvedPlanRevision === job.planRevision} {...(approvedWithoutBlockers ? { approvedBy: 'no_blockers' as const } : {})}
           canRevise={can('revisePlan')} onRevise={async c => { await api.revisePlan(id, c).catch(e => setError(String(e.message))); await refresh(); }}
-          {...(can('message') ? { onAnswer: sendOrThrow } : {})}
+          {...(can('message') ? { onAnswer: sendOrThrow } : {})} riskAnswered={riskAnswered} riskTalk={head => riskTalk(events, activity, head)}
           review={evidence.review ?? null} previous={previousPlan}
           {...(changes ? { onOpenFile: (path: string) => { setFocusFile({ path, at: Date.now() }); setTab('changes'); } } : {})} />
       : <Empty>No plan yet. The analysis phase writes one.</Empty>,

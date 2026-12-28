@@ -14,7 +14,7 @@ export type SessionRequestState = { status: 'pending' } | { status: 'done'; resu
 export interface SessionFileInfo { path: string; size: number; modifiedAt: string }
 
 export interface LinkRuleListing { rules: LinkRule[]; updatedBy: string | null; updatedAt: string | null }
-import type { ActionName, ConnectedMaker, ConnectorListing, JobConfig, JobEvent, JobState, Lesson, LessonPhase, Maker, MakerModel, McpServer, MessageAttachment, ModelInfo, OperatorCommand, ProviderName, RepoProfile, Skill, SkillPhase, Template } from '@runner-next/core';
+import type { AgentAccount, ActionName, ConnectedMaker, ConnectorListing, JobConfig, JobEvent, JobState, Lesson, LessonPhase, Maker, MakerModel, McpServer, MessageAttachment, ModelInfo, OperatorCommand, ProviderName, RepoProfile, Skill, SkillPhase, Template } from '@runner-next/core';
 import type { AttentionEntry, NewsEntry, NotificationSettings, NotificationsView } from './attention';
 
 export interface PhaseRun { id: string; phaseId: string; attemptNo: number; state: string; sessionId: string | null; startedAt: string; endedAt: string | null; endReason: string | null }
@@ -78,7 +78,7 @@ export interface AgentModels { provider: ProviderName; source: 'runner' | 'built
 export interface MakerView extends ConnectedMaker { keyMissingOn: string[] }
 export interface CodexVersions { newest: string | null; runners: Array<{ id: string; name: string; version: string; old: boolean }> }
 /** `network`: whether the agent holds commands to the allowed domains on that runner; when not, its jobs run with the network off. */
-export interface AgentStatus { signedIn: boolean; detail: string; network?: { ok: boolean; detail: string } }
+export interface AgentStatus { signedIn: boolean; detail: string; network?: { ok: boolean; detail: string }; account?: AgentAccount }
 export interface SignIn {
   id: string; runnerId: string; provider: 'claude' | 'codex'; status: 'pending' | 'waiting' | 'succeeded' | 'failed' | 'cancelled' | 'expired';
   url: string | null; userCode: string | null; needsCode: boolean; detail: string | null;

@@ -3,8 +3,9 @@ import { existsSync, mkdirSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { z } from 'zod';
+import type { AgentAccount } from '@runner-next/core';
 import { AsyncQueue } from './queue.js';
-import { withSkills } from './claude.js';
+import { asWords, withSkills } from './claude.js';
 import type { AgentEvent, AgentSession, ModelInfo, PastMessage, PastSession, PhaseTool, PlainSessionOptions, ProviderAdapter, SessionOptions, Usage } from './types.js';
 
 /**
@@ -533,6 +534,15 @@ export class CodexAdapter implements ProviderAdapter {
 
   async update(): Promise<void> {
     await this.cli(['update'], 4 * 60_000);
+  }
+
+  account(): Promise<AgentAccount | null> {
+    return this.ask(this.options.codexHome, async rpc => {
+      const a: Json = (await rpc.request('account/read', {})).account;
+      if (a?.type === 'apiKey') return { method: 'api_key' };
+      if (a?.type !== 'chatgpt') return null;
+      return { method: 'account', ...(a.email ? { email: a.email } : {}), ...(a.planType && a.planType !== 'unknown' ? { plan: `ChatGPT ${asWords(a.planType.replace(/^pro(?=lite$|max$)/, 'pro_'))}` } : {}) };
+    });
   }
 
   models(): Promise<ModelInfo[]> {

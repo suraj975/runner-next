@@ -1,4 +1,4 @@
-import { BROWSER_CHECK_ACTOR, lessonsForPhase, openPrCommentRound, type CommentAnswer, type Environment, type EnvironmentSite, type FixComment, type JobState, type KeptLesson, type PhaseDef, type PrComment } from '@runner-next/core';
+import { BROWSER_CHECK_ACTOR, lessonsForPhase, openPrCommentRound, type CommentAnswer, type Environment, type EnvironmentSite, type FixComment, type JobState, type KeptLesson, type PhaseDef, type Plan, type PrComment } from '@runner-next/core';
 import { attachmentLines, type LocalAttachment } from './attachments.js';
 import { DESIGN_CRITERION, designGuide } from './design-check.js';
 import { OUTPUT_TOOLS } from './phase-tools.js';
@@ -262,6 +262,14 @@ function lessonLines(ctx: PhaseContext): string[] {
 }
 
 /** What analysis is told when the job covers more than its own ticket: one plan, no ticket's criteria dropped. */
+function hasRiskOptions(plan: string | null): boolean {
+  try {
+    return !!(JSON.parse(plan ?? '') as Partial<Plan>).riskOptions?.length;
+  } catch {
+    return false;
+  }
+}
+
 function severalTickets(job: JobState): string {
   if (!job.alsoCovers.length) return '';
   const keys = [job.ticketKey, ...job.alsoCovers];
@@ -291,6 +299,9 @@ export function buildPhasePrompt(ctx: PhaseContext): string {
         'for example "[Backend gap] Add the attachments API setting: the ticket assumes it exists but the backend has none." ' +
         'Tags: Release, Bug risk, Security, Shared code, Check, Scope, Backend gap (an API, setting or data the backend lacks), ' +
         'Frontend gap (a screen, component or call the frontend lacks), Business gap (a rule or decision the ticket leaves out). ' +
+        'Where the operator may have a view on a risk (most Business gaps), write its headline as a question and add it to `riskOptions`: its position in `risks`, 2 to 4 options, the recommended one and why. ' +
+        'Answering is up to the operator and never holds the job: plan with the recommended option, and leave `readiness` as it would be without it. ' +
+        '`decisions` is only for what must be settled before anything is built. ' +
         'Use `ask_operator` only for a decision you cannot make from the code.' + severalTickets(ctx.job),
       ].join('\n');
     case 'implementation': {
@@ -305,6 +316,7 @@ export function buildPhasePrompt(ctx: PhaseContext): string {
       return [
         ticket,
         section('Approved plan', pretty(ctx.plan)),
+        hasRiskOptions(ctx.plan) ? 'The operator did not answer the risks in `riskOptions`; the plan as written holds, which goes with the recommended option of each.\n' : '',
         feedback && !update ? `${feedback}\nFix these and nothing else.\n` : feedback,
         section('Latest browser check', latestBrowserCheck(ctx)),
         handoff,

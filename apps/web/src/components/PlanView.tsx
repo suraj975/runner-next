@@ -2,9 +2,12 @@ import { stepGist } from '../lib/step-gist';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { planProblems } from '@runner-next/core';
 import { Button, inputClass } from './ui';
+import { Inline } from './Inline';
 import { PlanEditor } from './PlanEditor';
 import { QuestionPicker } from './QuestionPicker';
+import { RiskBox } from './RiskBox';
 import { planDiff, type PlanChange, type PlanDecision as Decision, type PlanShape as Plan } from '../lib/plan-diff';
+import { riskParts, type RiskTalk } from '../lib/risk-talk';
 
 type Result = 'met' | 'partly' | 'not_met' | 'not_checked';
 interface Verdict { status: Result; note?: string }
@@ -22,33 +25,6 @@ function parse(content: string): Plan | null {
 }
 
 const firstSentence = (text: string) => /^(.+?[.!?])(\s|$)/s.exec(text.trim())?.[1] ?? text;
-
-const RISK_TONE: Record<string, string> = {
-  'release': 'bg-rose-50 text-rose-700', 'bug risk': 'bg-rose-50 text-rose-700', 'security': 'bg-rose-50 text-rose-700',
-  'backend gap': 'bg-violet-50 text-violet-700', 'frontend gap': 'bg-violet-50 text-violet-700', 'business gap': 'bg-violet-50 text-violet-700',
-  'shared code': 'bg-sky-50 text-sky-700', 'check': 'bg-sky-50 text-sky-700',
-};
-
-/** A risk reads as an optional [Tag], a headline and its detail: split at a colon in the first sentence, else after that sentence. */
-function riskParts(risk: string): { tag: string | null; head: string; detail: string } {
-  const tagged = /^\[([^\]]{1,30})\]\s*/.exec(risk.trim());
-  const tag = tagged ? tagged[1]!.trim() : null;
-  const text = risk.trim().slice(tagged?.[0].length ?? 0);
-  const sentence = /^(.+?(?<!\b(?:Ref|No|vs|etc|e\.g|i\.e))[.!?])(\s|$)/is.exec(text)?.[1] ?? text;
-  const colon = text.indexOf(': ');
-  if (colon > 0 && colon < sentence.length) {
-    const detail = text.slice(colon + 2);
-    return { tag, head: text.slice(0, colon), detail: detail.charAt(0).toUpperCase() + detail.slice(1) };
-  }
-  return { tag, head: sentence, detail: text.slice(sentence.length).trim() };
-}
-
-/** Plan text with `code` shown as code; inline, so a line clamp still applies. */
-function Inline({ text }: { text: string }) {
-  return <>{text.split(/(`[^`]+`)/).map((part, i) => part.startsWith('`') && part.endsWith('`') && part.length > 2
-    ? <code key={i} className="rounded bg-ink-100 px-1 font-mono text-[0.9em] text-ink-800 [overflow-wrap:anywhere]">{part.slice(1, -1)}</code>
-    : part)}</>;
-}
 
 /** The review's verdict per criterion: by its text, which the reviewer copies; by position if the texts drifted. */
 function reviewResults(criteria: string[], review: string | null | undefined): Verdict[] | null {
@@ -105,11 +81,14 @@ export function decisionAnswers(decisions: Decision[], answers: string[]): strin
   return `Answers to the plan's open decisions:\n\n${lines.join('\n\n')}\n\nRevise the plan with these answers.`;
 }
 
+const NO_ANSWERS = new Map<string, string>();
+const NO_TALK = (): RiskTalk => ({ lines: [], replying: false });
+
 /**
  * The plan, leading with the answer (plan 13 revision 5): what it does and how big it is, the criteria as the review
  * judged them, one line per step until opened, and, for a new revision, what changed.
  */
-export function PlanView({ content, revision, approved, approvedBy, canRevise, onRevise, onAnswer, review, previous, onOpenFile }: {
+export function PlanView({ content, revision, approved, approvedBy, canRevise, onRevise, onAnswer, riskAnswered = NO_ANSWERS, riskTalk = NO_TALK, review, previous, onOpenFile }: {
   content: string;
   revision: number;
   approved: boolean;
@@ -119,6 +98,9 @@ export function PlanView({ content, revision, approved, approvedBy, canRevise, o
   onRevise: (content: string) => Promise<void>;
   /** Sends a message to the agent; given when the job can take one. */
   onAnswer?: (body: string) => Promise<void>;
+  /** What the operator answered risks with, and asked about one, by its headline (plan 76). */
+  riskAnswered?: Map<string, string>;
+  riskTalk?: (head: string) => RiskTalk;
   /** The latest review, whose acceptance results tick the criteria. */
   review?: string | null;
   /** The revision before this one, for "What changed". */
@@ -149,6 +131,10 @@ export function PlanView({ content, revision, approved, approvedBy, canRevise, o
     );
   }
 
+  const sendAbout = approved ? undefined : onAnswer;
+  const toAnswer = !!sendAbout && !!plan?.riskOptions?.some(o => !riskAnswered.has(riskParts(plan.risks[o.risk - 1]!).head));
+  const risks = plan && plan.risks.length > 0 && <RiskBox plan={plan} answered={riskAnswered} talk={riskTalk} toAnswer={toAnswer} {...(sendAbout ? { onSend: sendAbout } : {})} />;
+
   return (
     <div className="space-y-5 text-[13px] leading-5 text-ink-800">
       <div className="flex flex-wrap items-center gap-2">
@@ -177,6 +163,8 @@ export function PlanView({ content, revision, approved, approvedBy, canRevise, o
         </section>
       )}
 
+      {toAnswer && risks}
+
       {plan && changes.length > 0 && (
         <div role="radiogroup" aria-label="Show" className="grid grid-cols-2 gap-1 rounded-lg bg-ink-100 p-1">
           {(['changes', 'all'] as const).map(v => (
@@ -190,7 +178,7 @@ export function PlanView({ content, revision, approved, approvedBy, canRevise, o
 
       {!plan ? <pre className="overflow-x-hidden whitespace-pre-wrap break-words font-mono text-xs">{content}</pre>
         : view === 'changes' && changes.length > 0 ? <Changes changes={changes} revision={revision} plan={plan} />
-        : <WholePlan plan={plan} review={review} onOpenFile={onOpenFile} />}
+        : <WholePlan plan={plan} review={review} onOpenFile={onOpenFile} risks={toAnswer ? null : risks} />}
     </div>
   );
 }
@@ -233,7 +221,11 @@ function Changes({ changes, revision, plan }: { changes: PlanChange[]; revision:
   );
 }
 
-function WholePlan({ plan, review, onOpenFile }: { plan: Plan; review?: string | null; onOpenFile?: (path: string) => void }) {
+function WholePlan({ plan, review, onOpenFile, risks }: {
+  plan: Plan; review?: string | null; onOpenFile?: (path: string) => void;
+  /** The risks, unless they stand above the plan because there is something to answer. */
+  risks: ReactNode;
+}) {
   const [summaryOpen, setSummaryOpen] = useState(false);
   const [allCriteria, setAllCriteria] = useState(false);
   const [allScope, setAllScope] = useState(false);
@@ -254,7 +246,7 @@ function WholePlan({ plan, review, onOpenFile }: { plan: Plan; review?: string |
   ].filter(s => s.show);
   const nav = useRef<HTMLElement>(null);
   const [active, setActive] = useState(sections[0]!.id);
-  const ids = sections.map(s => s.id).join(' ');
+  const ids = sections.filter(s => s.id !== 'risks' || risks).map(s => s.id).join(' ');
   const jumpedAt = useRef(0);
   const jump = (id: string) => {
     setActive(id);
@@ -395,26 +387,7 @@ function WholePlan({ plan, review, onOpenFile }: { plan: Plan; review?: string |
             </section>
           )}
 
-          {plan.risks.length > 0 && (
-            <section id="plan-risks" aria-label="Risks" className="scroll-mt-32 lg:scroll-mt-16 @xl:scroll-mt-4 flex flex-col gap-1.5 rounded-lg border border-amber-200 bg-amber-50 p-3">
-              <p className="text-[11px] font-semibold uppercase tracking-[0.06em] text-amber-700">Risks · {plan.risks.length}</p>
-              <ol className="flex flex-col divide-y divide-amber-200">
-                {plan.risks.map((r, i) => {
-                  const { tag, head, detail } = riskParts(r);
-                  return (
-                    <li key={i} className="flex gap-2.5 py-2 first:pt-0 last:pb-0">
-                      <span className="mt-px flex size-5 flex-none items-center justify-center rounded-full bg-amber-400 text-[11px] font-bold text-amber-950">{i + 1}</span>
-                      <div className="min-w-0 [overflow-wrap:anywhere]">
-                        <strong className="font-semibold text-ink-900"><Inline text={head} /></strong>
-                        {tag && <span className={`ml-2 rounded px-1.5 py-px align-[1px] text-[11px] font-semibold ${RISK_TONE[tag.toLowerCase()] ?? 'bg-ink-100 text-ink-700'}`}>{tag}</span>}
-                        {detail && <p className="text-ink-700"><Inline text={detail} /></p>}
-                      </div>
-                    </li>
-                  );
-                })}
-              </ol>
-            </section>
-          )}
+          {risks}
 
           {scope.length > 0 && (
             <section id="plan-scope" aria-label="Not in scope" className="scroll-mt-32 lg:scroll-mt-16 @xl:scroll-mt-4 flex flex-col gap-1.5">

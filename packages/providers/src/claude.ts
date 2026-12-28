@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { createSdkMcpServer, getSessionMessages, listSessions, query, tool, type ModelInfo as SdkModelInfo, type Options, type Query, type SDKMessage, type SDKSessionInfo, type SDKUserMessage, type SessionMessage, type Settings } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
+import type { AgentAccount } from '@runner-next/core';
 import { AsyncQueue } from './queue.js';
 import { claudeCommand } from './claude-command.js';
 import { tmpdir } from 'node:os';
@@ -302,6 +303,20 @@ function named(label: string, description: string): { label: string; description
   return m && m[1]!.startsWith(`${label} `) ? { label: m[1]!, description: m[2]! } : { label, description };
 }
 
+/** A plan's code as words: `edu_plus` is "Edu Plus". */
+export const asWords = (code: string) => code.split('_').map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
+
+/** `claude auth status` as an account; null when signed out, or when it is not a status we know. */
+export function claudeAccount(status: string): AgentAccount | null {
+  let s: { loggedIn?: boolean; authMethod?: string; email?: string | null; subscriptionType?: string | null };
+  try { s = JSON.parse(status); } catch { return null; }
+  if (!s.loggedIn) return null;
+  if (s.authMethod === 'api_key') return { method: 'api_key' };
+  if (s.authMethod === 'oauth_token') return { method: 'token', ...(s.email ? { email: s.email } : {}) };
+  if (s.authMethod !== 'claude.ai') return null;
+  return { method: 'account', ...(s.email ? { email: s.email } : {}), ...(s.subscriptionType ? { plan: `${asWords(s.subscriptionType)} plan` } : {}) };
+}
+
 export class ClaudeAdapter implements ProviderAdapter {
   readonly name = 'claude' as const;
   private readonly costs = new CostTracker();
@@ -315,6 +330,12 @@ export class ClaudeAdapter implements ProviderAdapter {
       execFile(claudeCommand(process.env, process.platform), ['auth', 'status', '--text'], { timeout: 30_000 }, (err, stdout, stderr) => {
         resolve(err ? { ok: false, reason: `claude auth status failed: ${(stderr || stdout || err.message).trim()}` } : { ok: true });
       });
+    });
+  }
+
+  account(): Promise<AgentAccount | null> {
+    return new Promise(resolve => {
+      execFile(claudeCommand(process.env, process.platform), ['auth', 'status', '--json'], { timeout: 30_000 }, (_err, stdout) => resolve(claudeAccount(stdout)));
     });
   }
 

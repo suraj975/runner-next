@@ -2,8 +2,8 @@
 
 The control plane serves an MCP server at `/mcp` (Streamable HTTP, stateless) with the same tokens as the HTTP
 API. Another agent (Claude Code, Codex, a bot) can create jobs, read what they produced and decide the
-approvals. There are no tools that write files, run commands or push: those stay with the runner, behind the
-approvals.
+approvals. A job writes files, runs commands and pushes only through the runner, behind the
+approvals. A session (`session_create`) is different: it is your own agent on the runner's computer, with full access.
 
 ## Add it
 
@@ -22,20 +22,30 @@ Any client that speaks Streamable HTTP and can send an `Authorization` header wo
 | `repo_list` | Registered repositories: id, name, path, default branch, environments and each one's apps. |
 | `repo_create` | Register a checkout on the runner machine: path, setup, checks, code host. Then add the id to the runner's `repoIds` and restart it. |
 | `job_create` | Start a job: `repoId`, and `ticketKey` (a key, or a link to a Jira, Asana, Notion, Linear or GitHub issue) or `ticketText` (the whole task without a ticket, extra notes with one). Optional: `name` (for a job whose ticket has no number, default the next free `TASK-n`), `alsoCovers`, `templateId`, `provider`, `model`, `phaseModels`, `skills`, `autopilot`, `environment`, `baseBranch`, `attachmentIds` (files from `job_upload` without a `jobId`, which every phase's agent reads with the ticket). |
+| `job_add_ticket` | At the plan approval, one more ticket for the job: the agent revises the plan to cover it. |
+| `models_list` | Each agent and its models, as **New job** offers them. |
+| `attention_list` | What waits for you across all jobs, and what ended in the last hour, as the bell shows it. |
 | `job_list` | Jobs with status, phase, spend and PR link; filter by status or repo. |
 | `job_get` | One job: state (with `prState`: open, merged or abandoned), `allowedActions`, `gateSubject`, `workingCopy` (kept or removed), pending question, plan summary, phase runs. |
 | `job_wait` | Wait until a job reaches a status (default: any that needs someone), up to 5 minutes per call. |
 | `job_artifact` | The latest `plan`, `review`, `verification`, `ticket`, `implementation_report` or `diff`. |
 | `job_activity` | The live transcript after a sequence number. |
-| `job_comments` | Comments on the change: your drafts (written in the web Changes tab) and every comment sent to Fix, with status and the agent's answer. |
+| `job_edit_plan` | Save an edited plan as the next revision, without the agent; it waits for approval. Refused with `invalid_plan`. |
+| `job_comment_add` | A draft comment on lines of the change (`file`, `startLine`, `endLine`, `quote`, `body`); send it with `sendBackToFix` and `commentIds`. |
+| `job_comments` | Comments on the change: your drafts and every comment sent to Fix, with status and the agent's answer. |
 | `job_approve`, `job_reject` | Decide the approval the job waits at, bound to `gateSubject` from `job_get`; a stale subject is refused with `stale_subject`. Approving the push approval pushes that commit and opens the PR; the job then waits at the PR approval (`gate: "pr_gate"`). Approving the PR approval marks the job complete (done; its working copy is removed a minute later). It has no reject (`pr_gate_reject`): send changes with `continueJob`, or `cancel`. |
-| `job_pause`, `job_resume` | Interrupt a running agent; let it continue. |
-| `job_command` | Any other command: `message`, `answer`, `askBack` (`questionId`, `body`: ask about a question before answering it), `retry`, `rewind`, `sendBackToFix`, `continueJob`, `configure`, `cancel`, `attach`, `detach`, `previewStart`, `previewStop` (both take `app`, an app of the job's environment; the first app when left out). `skipUiCheck` goes on without a browser check, only while the job needs input with reason `ui_check_by_operator`. `message`, `answer`, `sendBackToFix` and `continueJob` take `attachmentIds` from `job_upload`. `continueJob` is accepted only while the job waits at the PR approval with its pull request open. A `message` on a done or cancelled job is a question answered from the job's record. |
+| `job_pause`, `job_resume`, `job_cancel` | Interrupt a running agent; let it continue; end the job. |
+| `job_command` | Any other command: `message`, `answer`, `askBack` (`questionId`, `body`: ask about a question before answering it), `retry`, `rewind`, `sendBackToFix`, `updatePlan`, `continueJob`, `configure`, `cancel`, `attach`, `detach`, `previewStart`, `previewStop` (both take `app`, an app of the job's environment; the first app when left out). `skipUiCheck` goes on without a browser check, only while the job needs input with reason `ui_check_by_operator`. `message`, `answer`, `sendBackToFix` and `continueJob` take `attachmentIds` from `job_upload`. `continueJob` is accepted only while the job waits at the PR approval with its pull request open. A `message` on a done or cancelled job is a question answered from the job's record. |
 | `job_upload` | Upload a screenshot or text file (`name`, `dataBase64`, optional `type`). With `jobId`, send it with the next command in `attachmentIds`. Without `jobId`, it waits for `job_create`'s `attachmentIds` (up to 12; only you can use it; removed after 24 hours if unused). |
 | `job_ui_check_blocked` | For the check session attached to a job waiting with `ui_check_by_operator`: say the check cannot be made, with `reason` (`chrome_not_connected`, `sign_in_needed`, `app_did_not_load`) and a line of `detail`. The job keeps waiting and shows the reason; the session is detached and the job's apps stop. `{type:"attach", purpose:"ui_check"}` through `job_command` starts the apps and the check again. |
 | `job_answer_browser_question` | For the Chrome session a phase opened with `ask_browser`: answer its `questionId` from what the page showed, with the `screenshots` Claude in Chrome saved (`save_to_disk`). The session is detached and the phase goes on with the answer. |
 | `job_browser_question_blocked` | For that session: say it could not look, with `reason` (`chrome_not_connected`, `sign_in_needed`, `app_did_not_load`) and a line of `detail`. The phase goes on without an answer. |
 | `job_submit_ui_check` | Record a browser check: one result per acceptance criterion with what was seen (and the `app` it was checked on, when several run), and screenshots. On a job waiting with `ui_check_by_operator` it completes the browser check phase. |
+| `job_message` | Only in a session: a note to a job's agent, with files sent earlier in that session. |
+| `session_create` | Start a session: `message`, and optionally `title`, `repoId` or `folder`, `provider`, `model`. It appears on your Sessions page. |
+| `session_list`, `session_get` | Your sessions with their status; one session with the last things said. |
+| `session_send`, `session_wait`, `session_stop` | Write to a session; wait until it rests and get its reply; stop it. |
+| `lesson_list`, `lesson_keep`, `lesson_drop` | Lessons jobs proposed: list them, keep one for later jobs, or drop it. |
 | `skill_templates_list` | Skill templates, shipped and from the library. |
 | `skill_guide` | How a skill must be written to work inside a runner phase. |
 | `skill_save` | Save a skill to the shared library; one that tells the agent to commit, wait for a person, write files outside the code, use outside tools or load other skills is refused with `skill_conflicts` and the fix for each. |
@@ -47,6 +57,17 @@ Any client that speaks Streamable HTTP and can send an `Authorization` header wo
 | `runner_secret_list` | Each runner's secrets by name: status (`set`, `pending`, `not_delivered`), saved or from the runner's environment, and the servers using each. Never a value. |
 
 A refused command comes back as a tool error starting with its code, for example `stale_subject: ...`.
+
+## In a session
+
+An agent in a Runner Next session gets the job and session tools by itself, without a token, and acts as you. Settings,
+secrets, connectors, skills and lessons are not among them. Ask in the chat: "approve the plan of ABC-12", "answer it:
+use the old column", "open a session in web-app that checks the docs".
+
+- It approves only when you ask for that approval in the chat. That is an instruction to the agent, not a lock.
+- A message from another session's agent is marked as such. While a session works on one, it can read jobs and sessions
+  and change none: the other tools are refused with `needs_person`, until you write in that session.
+- An approval holds for the exact plan or commit the agent read, and the job's **History** names the session.
 
 ## A typical flow
 

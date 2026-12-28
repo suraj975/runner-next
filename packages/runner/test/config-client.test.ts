@@ -123,4 +123,19 @@ describe('runner hello', () => {
     expect((sent[0] as { agents?: unknown }).agents).toEqual({ claude: { signedIn: true, detail: 'Signed in' }, codex: { signedIn: true, detail: 'Signed in' } });
     expect(logs.some(l => l.includes('codex') && l.includes('not signed in'))).toBe(true);
   });
+
+  it('carries the account of each agent that is signed in, and nothing for one that cannot say (plan 76)', async () => {
+    const { runLoop } = await import('../src/loop.js');
+    const { FakeAdapter } = await import('@runner-next/providers');
+    const sent: Array<{ agents?: unknown }> = [];
+    const client = { hello: async (b: { agents?: unknown }) => { sent.push(b); return { runnerId: 'r' }; }, claim: async () => null };
+    const account = { method: 'account' as const, email: 'sara@example.com', plan: 'Max plan' };
+    const adapters = { claude: new FakeAdapter(() => [], { account }), codex: new FakeAdapter(() => [], { name: 'codex', account: new Error('unknown method') }) };
+    const ctrl = new AbortController();
+    const loop = runLoop({ cfg: { name: 'm', repoIds: [], pollSeconds: 0.01, maxActiveJobs: 1 }, client, skills: new Map(), adapters, env: {}, log: () => {} } as never, ctrl.signal);
+    for (const end = Date.now() + 2000; Date.now() < end && sent.length === 0; await new Promise(r => setTimeout(r, 5)));
+    ctrl.abort();
+    await loop;
+    expect(sent[0]!.agents).toEqual({ claude: { signedIn: true, detail: 'Signed in', account }, codex: { signedIn: true, detail: 'Signed in' } });
+  });
 });

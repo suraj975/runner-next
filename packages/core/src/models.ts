@@ -62,3 +62,9 @@ export function splitEffort(provider: ProviderName, model: string): { id: string
 export function withEffort(id: string, effort: string | null): string {
   return effort ? `${id}:${effort}` : id;
 }
+
+/** As whom an agent is signed in on a runner (plan 76). A key and a token do not say whose they are. */
+export const AgentAccountSchema = z.object({
+  method: z.enum(['account', 'api_key', 'token']), email: z.string().max(320).optional(), plan: z.string().max(100).optional(),
+}).strict();
+export type AgentAccount = z.infer<typeof AgentAccountSchema>;

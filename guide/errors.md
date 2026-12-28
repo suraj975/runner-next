@@ -10,6 +10,7 @@ in step with the codes in the control plane and core, so a new code needs a line
 |---|---|
 | `unauthorized` | Sign in again: the token is missing, wrong or revoked. `npm start` opens a sign-in link. |
 | `forbidden` | Use the right kind of token: a runner token cannot use the operator's routes, and the other way round. |
+| `needs_person` | The message a session works on came from another session, so its agent may read jobs and sessions but change none. Ask for it yourself in that session's chat. |
 | `out_of_scope` | A browser-check session may act only on its own job. |
 | `sign_in_code_invalid` | The link was not made by this Runner Next. Start it again, or make a link in Settings. |
 | `sign_in_code_used` | A sign-in link works once. Make a new one. |

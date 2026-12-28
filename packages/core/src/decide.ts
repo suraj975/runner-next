@@ -158,7 +158,7 @@ export function decide(state: JobState | null, command: OperatorCommand, ctx: De
       if (command.subject !== subject) {
         throw new CommandError('stale_subject', `gate subject is ${subject}, not ${command.subject}`);
       }
-      return [ev({ type: 'gate.decided', gate: command.gate, decision: command.decision, subject: command.subject, note: command.note })];
+      return [ev({ type: 'gate.decided', gate: command.gate, decision: command.decision, subject: command.subject, note: command.note, ...(command.fromSession ? { fromSession: command.fromSession } : {}) })];
     }
     case 'askBack':
       requireOpenQuestion(state, command.questionId);

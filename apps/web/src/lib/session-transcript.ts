@@ -1,7 +1,8 @@
 import type { MessageAttachment, SessionEvent, SessionHistoryMessage } from '@runner-next/core';
 
 export type SessionLine =
-  | { kind: 'you'; key: string; text: string; files?: MessageAttachment[]; at: string }
+  /** `from`: the session whose agent wrote it, when it was not the person (plan 77). */
+  | { kind: 'you'; key: string; text: string; files?: MessageAttachment[]; from?: { id: string; title: string }; at: string }
   | { kind: 'agent'; key: string; text: string }
   | { kind: 'tool'; key: string; tool: string; label: string; summary: string; ok: boolean | null }
   | { kind: 'task'; key: string; what: 'agent' | 'command'; description: string; state: 'running' | 'completed' | 'failed' | 'stopped'; summary?: string }
@@ -36,7 +37,7 @@ export function sessionTranscript(events: SessionEvent[]): SessionLine[] {
       if (e.upToSeq === null) lines.push({ kind: 'own', key: `o${e.seq}` });
     }
     else if (e.type === 'turn.ended') inTurn = false;
-    if (e.type === 'message.sent') lines.push({ kind: 'you', key: `m${e.seq}`, text: e.text, ...(e.files?.length ? { files: e.files } : {}), at: e.at });
+    if (e.type === 'message.sent') lines.push({ kind: 'you', key: `m${e.seq}`, text: e.text, ...(e.files?.length ? { files: e.files } : {}), ...(e.fromSession ? { from: e.fromSession } : {}), at: e.at });
     else if (e.type === 'turn.activity') {
       e.items.forEach((item, i) => {
         const key = `a${e.seq}.${i}`;

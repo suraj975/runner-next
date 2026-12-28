@@ -16,7 +16,7 @@ A job created with a pull request approval ends with `pr_gate` after `push`.
 
 | Phase | Run by | Access | Must end with | Attempts | When it fails |
 |---|---|---|---|---|---|
-| `analysis` | an agent | read | `submit_plan`: steps, acceptance criteria, risks, decisions | 2 | runs again |
+| `analysis` | an agent | read | `submit_plan`: steps, acceptance criteria, risks with optional answers, decisions | 2 | runs again |
 | `plan` | you | - | approve the plan, or ask for changes in the chat | - | waits for you |
 | `implementation` | an agent | write | `submit_implementation_report`: what was done for each step | 6 | runs again |
 | `verification` | the runner | - | the repo's own setup and checks pass on the committed change | 4 | back to implementation |

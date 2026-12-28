@@ -35,11 +35,11 @@ async function sessionWithKey() {
 }
 
 describe('sessions make jobs (plan 66, board 38)', () => {
-  it('a session key sees only the job tools a session may use: no approvals, settings or secrets', async () => {
+  it('a session key sees only the tools for jobs and sessions: no settings or secrets', async () => {
     s = testServer();
     const { token } = await sessionWithKey();
     const { tools } = await (await connect(token)).listTools();
-    expect(tools.map(t => t.name).sort()).toEqual(['job_activity', 'job_add_ticket', 'job_cancel', 'job_create', 'job_get', 'job_list', 'job_message', 'job_pause', 'job_resume', 'job_wait', 'repo_list']);
+    expect(tools.map(t => t.name).sort()).toEqual(['attention_list', 'job_activity', 'job_add_ticket', 'job_approve', 'job_artifact', 'job_cancel', 'job_command', 'job_comment_add', 'job_comments', 'job_create', 'job_edit_plan', 'job_get', 'job_list', 'job_message', 'job_pause', 'job_reject', 'job_resume', 'job_wait', 'models_list', 'repo_list', 'session_create', 'session_get', 'session_list', 'session_send', 'session_stop', 'session_wait']);
   });
 
   it('makes a job as the session\'s owner, and remembers the session that made it', async () => {

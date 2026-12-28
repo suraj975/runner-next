@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { Actor } from './events.js';
-import type { MessageAttachment } from './attachments.js';
+import type { MessageAttachment, MessageFromSession } from './attachments.js';
 import { agentName } from './makers.js';
 import type { ProviderName } from './schemas.js';
 
@@ -63,7 +63,8 @@ type Body =
   | { type: 'session.continued'; claudeSessionId: string; provider?: ContinuableAgent; path: string; runnerId: string; title: string }
   | { type: 'history.imported'; messages: SessionHistoryMessage[]; total: number; error?: string }
   | { type: 'session.renamed'; title: string }
-  | { type: 'message.sent'; text: string; files?: MessageAttachment[] }
+  /** `fromSession`: the agent of another session wrote it, not the person (plan 77). */
+  | { type: 'message.sent'; text: string; files?: MessageAttachment[]; fromSession?: MessageFromSession }
   /**
    * `upToSeq`: the last message this turn takes; later ones wait for the next turn. `null`: Claude carried on by
    * itself, as when an agent it started reported back. `resumed`: the conversation's process was started again,
@@ -84,7 +85,7 @@ export type SessionCommand =
   | { type: 'continue'; agentSessionId: string; provider: ContinuableAgent; path: string; runnerId: string; title: string }
   | { type: 'importHistory'; messages: SessionHistoryMessage[]; total: number; error?: string }
   | { type: 'rename'; title: string }
-  | { type: 'send'; text: string; files?: MessageAttachment[] }
+  | { type: 'send'; text: string; files?: MessageAttachment[]; fromSession?: MessageFromSession }
   | { type: 'startTurn'; upToSeq: number | null; resumed?: boolean }
   | { type: 'record'; items: SessionActivity[] }
   | { type: 'endTurn'; reason: SessionTurnEnd; usd: number | null; providerSessionId: string | null; error?: string }
@@ -108,7 +109,9 @@ export interface SessionState {
   started: boolean;
   providerSessionId: string | null;
   /** Messages no turn has taken yet. */
-  pending: Array<{ seq: number; text: string; files?: MessageAttachment[]; at: string }>;
+  pending: Array<{ seq: number; text: string; files?: MessageAttachment[]; fromSession?: MessageFromSession; at: string }>;
+  /** The last messages a turn took hold one from another session's agent: what it does then is not the person's word. */
+  askedByAgent: boolean;
   usd: number;
   turns: number;
   /** Agents and background commands still running, in or between turns. */
@@ -152,7 +155,7 @@ export function reduceSession(events: SessionEvent[]): SessionState {
   if (!first || first.type !== 'session.created') throw new SessionError('session_not_found', 'a session starts with session.created');
   const s: SessionState = {
     id: first.sessionId, title: NEW_TITLE, place: { kind: 'none' }, provider: first.provider, model: first.model, access: 'full',
-    status: 'idle', runnerId: null, turnRunner: null, started: false, providerSessionId: null, pending: [], usd: 0, turns: 0, agentsRunning: 0, lastError: null, archived: false,
+    status: 'idle', runnerId: null, turnRunner: null, started: false, providerSessionId: null, pending: [], askedByAgent: false, usd: 0, turns: 0, agentsRunning: 0, lastError: null, archived: false,
     createdBy: first.actor.id, createdAt: first.at, updatedAt: first.at, lastSeq: first.seq, skillsOff: [], continues: null, historyImported: false,
   };
   let titled = false;
@@ -186,14 +189,18 @@ export function reduceSession(events: SessionEvent[]): SessionState {
         titled = true;
         break;
       case 'message.sent':
-        s.pending.push({ seq: e.seq, text: e.text, ...(e.files?.length ? { files: e.files } : {}), at: e.at });
+        s.pending.push({ seq: e.seq, text: e.text, ...(e.files?.length ? { files: e.files } : {}), ...(e.fromSession ? { fromSession: e.fromSession } : {}), at: e.at });
         s.started = true;
         if (!titled) { s.title = titleFrom(e.text.trim() ? e.text : e.files![0]!.name); titled = true; }
         break;
       case 'turn.started':
         s.turnRunner = e.actor.id;
         s.runnerId = e.actor.id;
-        if (e.upToSeq !== null) { const upTo = e.upToSeq; s.pending = s.pending.filter(m => m.seq > upTo); }
+        if (e.upToSeq !== null) {
+          const upTo = e.upToSeq;
+          s.askedByAgent = s.pending.some(m => m.seq <= upTo && m.fromSession);
+          s.pending = s.pending.filter(m => m.seq > upTo);
+        }
         if (e.resumed) agents.clear();
         s.lastError = null;
         break;
@@ -277,7 +284,7 @@ export function decideSession(state: SessionState | null, c: SessionCommand, ctx
     case 'send':
       if (state.archived) throw new SessionError('session_archived', 'the session is archived');
       if (!c.text.trim() && !c.files?.length) throw new SessionError('session_empty_message', 'write a message or add a file first');
-      return ev({ type: 'message.sent', text: c.text, ...(c.files?.length ? { files: c.files } : {}) });
+      return ev({ type: 'message.sent', text: c.text, ...(c.files?.length ? { files: c.files } : {}), ...(c.fromSession ? { fromSession: c.fromSession } : {}) });
     case 'startTurn':
       if (state.turnRunner) throw new SessionError('session_busy', 'another turn is running');
       if (c.upToSeq !== null && !state.pending.some(m => m.seq <= c.upToSeq!)) throw new SessionError('session_nothing_waiting', 'no message waits for this turn');

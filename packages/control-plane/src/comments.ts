@@ -127,16 +127,19 @@ function requireJob(store: EventStore, id: string) {
   return job;
 }
 
+export function addComment(store: EventStore, jobId: string, input: unknown, actor: Actor, now: string): OperatorComment {
+  const job = requireJob(store, jobId);
+  if (job.status === 'cancelled') throw new HttpError(409, 'the job is cancelled', 'job_terminal');
+  return store.comments.create(job.id, input, actor, now);
+}
+
 export function registerCommentRoutes(app: FastifyInstance, deps: CommentDeps): void {
   const { store, clock } = deps;
   const comments = store.comments;
   app.get<{ Params: { id: string } }>('/jobs/:id/comments', async req => ({ comments: comments.list(requireJob(store, req.params.id).id, req.actor) }));
 
-  app.post<{ Params: { id: string } }>('/jobs/:id/comments', async (req, reply) => {
-    const job = requireJob(store, req.params.id);
-    if (job.status === 'cancelled') throw new HttpError(409, 'the job is cancelled', 'job_terminal');
-    return reply.status(201).send({ comment: comments.create(job.id, req.body, req.actor, clock()) });
-  });
+  app.post<{ Params: { id: string } }>('/jobs/:id/comments', async (req, reply) =>
+    reply.status(201).send({ comment: addComment(store, req.params.id, req.body, req.actor, clock()) }));
 
   app.put<{ Params: { id: string; commentId: string } }>('/jobs/:id/comments/:commentId', async req =>
     ({ comment: comments.update(requireJob(store, req.params.id).id, req.params.commentId, req.body, req.actor, clock()) }));

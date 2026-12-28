@@ -3,7 +3,7 @@ import { registerDesktopRoutes } from './desktop.js';
 import { registerCodexVersionRoutes } from './codex-version.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { CommandError, DEFAULT_SKILL_TEMPLATE, ENV_NAME, ModelInfoSchema, PROVIDERS, RUNNER_REPORT_EVENTS, templateFor, type Actor, type JobId, type PhaseRunId, type RunnerReport } from '@runner-next/core';
+import { AgentAccountSchema, CommandError, DEFAULT_SKILL_TEMPLATE, ENV_NAME, ModelInfoSchema, PROVIDERS, RUNNER_REPORT_EVENTS, templateFor, type Actor, type JobId, type PhaseRunId, type RunnerReport } from '@runner-next/core';
 import type { Dispatcher } from './dispatch.js';
 import type { ActivityItem, EventStore } from './store.js';
 import type { LeaseStore } from './leases.js';
@@ -64,6 +64,7 @@ const Hello = z.object({
     signedIn: z.boolean(), detail: z.string().max(2000),
     /** Whether the agent holds commands to the allowed domains on this runner; when not, its jobs run with the network off and detail says why. */
     network: z.object({ ok: z.boolean(), detail: z.string().max(2000) }).strict().optional(),
+    account: AgentAccountSchema.optional(),
   }).strict()).optional(),
   /** The variable names the added MCP servers use that this runner has in its environment; names only. */
   envNames: z.array(z.string().regex(ENV_NAME)).max(1000).optional(),

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { MAKER_INFO, MAKERS, type Maker, type MakerModel } from '@runner-next/core';
 import { api, type AgentModels, type CodexVersions, type MakerView, type RunnerView } from '../lib/api';
 import { forgetModels } from '../lib/models';
-import { AgentSignIn } from './AgentSignIn';
+import { accountParts, AgentSignIn } from './AgentSignIn';
 import { Button, ErrorText, Panel, inputClass } from './ui';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from './shadcn/dialog';
 
@@ -32,11 +32,15 @@ export function ModelsCard({ pollMs = 1500 }: { pollMs?: number }) {
 
   const own = (provider: 'claude' | 'codex', name: string, plan: string) => {
     const n = models.find(m => m.provider === provider)?.models.length ?? 0;
+    // With several computers each one has its own account, shown beside its name.
+    const as = runners?.length === 1 ? accountParts(runners[0]!.agents[provider]?.account) : null;
     return (
       <div className="flex flex-wrap items-center gap-3">
         <div className="min-w-0 flex-1">
           <p className="text-sm font-medium text-ink-900">{name}</p>
-          <p className="text-[13px] text-ink-500">{plan} · {count(n, 'model')}</p>
+          <p className="text-[13px] text-ink-500 [overflow-wrap:anywhere]">
+            {as?.who && <><span className="text-ink-800">{as.who}</span> · </>}{[as ? as.how : plan, count(n, 'model')].filter(Boolean).join(' · ')}
+          </p>
         </div>
         {runners && <AgentSignIn provider={provider} runners={runners} pollMs={pollMs} onChanged={() => { forgetModels(); void loadAgents(); }} />}
       </div>

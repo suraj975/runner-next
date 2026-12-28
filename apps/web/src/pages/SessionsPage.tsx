@@ -56,6 +56,9 @@ export function SessionsPage({ id, file }: { id: string | null; file?: string })
     void reload();
     api.repos().then(setRepos, () => {});
     api.sessionSetup().then(setSetup, () => {});
+    // A session made elsewhere, as by an agent, appears by itself.
+    const t = setInterval(() => { if (!document.hidden) api.sessions().then(setSessions, () => {}); }, 10_000);
+    return () => clearInterval(t);
   }, []);
 
   const create = async (body?: Parameters<typeof api.newSession>[0]) => {
@@ -559,6 +562,7 @@ function Line({ line, agent }: { line: SessionLine; agent: string }) {
   if (line.kind === 'you') {
     return (
       <div className="ml-auto flex w-fit max-w-[85%] flex-col items-end">
+        {line.from && <p className="mb-1 text-[11.5px] text-ink-500">From session <a href={`#${sessionPath(line.from.id)}`} className="font-medium text-brand-text hover:underline">{line.from.title}</a></p>}
         {line.files && <MessageFiles jobId="" files={line.files} load={(_, uploadId) => ownUploadObjectUrl(uploadId)} />}
         {line.text && <div className="rounded-xl bg-ink-100 px-3 py-2 text-[14px] whitespace-pre-wrap">{line.text}</div>}
       </div>

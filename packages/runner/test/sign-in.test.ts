@@ -29,7 +29,7 @@ describe('parseLoginOutput', () => {
   });
 });
 
-function setup(list: () => Array<{ id: string; provider: 'claude' | 'codex'; status: string; code: string | null }>, timeoutMs = 60_000, more: { linkTimeoutMs?: number; signedInNote?: (p: 'claude' | 'codex') => string | null } = {}) {
+function setup(list: () => Array<{ id: string; provider: 'claude' | 'codex'; status: string; code: string | null }>, timeoutMs = 60_000, more: { linkTimeoutMs?: number; signedInNote?: (p: 'claude' | 'codex') => string | null; account?: (p: 'claude' | 'codex') => Promise<string | null> } = {}) {
   const updates: Array<[string, Record<string, unknown>]> = [];
   const procs: FakeLogin[] = [];
   let signedIn = 0;
@@ -57,6 +57,21 @@ describe('SignInWorker', () => {
     await tick();
     expect(t.updates.at(-1)).toEqual(['s1', { status: 'succeeded', detail: 'Successfully logged in' }]);
     expect(t.signedIn()).toBe(1);
+  });
+
+  it('says as whom it signed in, and stays signed in when that cannot be told (plan 76)', async () => {
+    const run = async (account: () => Promise<string | null>) => {
+      const t = setup(() => [{ id: 's1', provider: 'codex', status: 'pending', code: null }], 60_000, { account });
+      await t.worker.poll();
+      t.procs[0]!.say('Successfully logged in\n');
+      t.procs[0]!.end(0);
+      await tick();
+      expect(t.signedIn()).toBe(1);
+      return t.updates.at(-1)![1];
+    };
+    expect(await run(async () => 'sara@example.com, ChatGPT Pro')).toEqual({ status: 'succeeded', detail: 'You are signed in as sara@example.com, ChatGPT Pro.' });
+    expect(await run(async () => null)).toEqual({ status: 'succeeded', detail: 'Successfully logged in' });
+    expect(await run(async () => { throw new Error('x'); })).toEqual({ status: 'succeeded', detail: 'Successfully logged in' });
   });
 
   it('types a pasted Claude code into the waiting login', async () => {
