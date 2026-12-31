@@ -335,3 +335,86 @@ describe('a download in the app browser (plan 53)', () => {
     expect(told).toBe(1);
   });
 });
+
+describe('waiting for a page to finish loading (plan 79)', () => {
+  // A stand-in for Chrome DevTools MCP: each list of the network is the next one given, and the last one from then on.
+  const fake = (lists: string[]) => `const lists = ${JSON.stringify(lists)}; const seen = []; require('readline').createInterface({ input: process.stdin }).on('line', l => { const m = JSON.parse(l);
+    const say = result => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result }) + '\\n');
+    if (m.method === 'tools/list') return say({ tools: [{ name: 'wait_for', inputSchema: { type: 'object' } }] });
+    if (m.params.name !== 'list_network_requests') { seen.push(m.params.name); return say({ content: [{ type: 'text', text: 'seen ' + seen.join(',') }] }); }
+    const text = lists.length > 1 ? lists.shift() : lists[0];
+    say(text === 'closed' ? { isError: true, content: [{ type: 'text', text: 'The selected page has been closed. Call list_pages.' }] } : { content: [{ type: 'text', text: '## Network requests\\n' + text }] }); });`;
+  const run = (lists: string[], attached = false) => {
+    const child = spawn(process.execPath, ['-e', fake(lists)], { stdio: ['pipe', 'pipe', 'pipe'] });
+    const input = new PassThrough();
+    const output = new PassThrough();
+    runProxy(child, { input, output, error: new PassThrough() }, { redact: redactor({ PREVIEW_LOGIN_PASSWORD: 's3cret' }), guard: devtoolsGuard({ origins: [], outputDir: '/out', secrets: {}, attached }) });
+    const answers: Array<{ id: number; at: number; result: { isError?: boolean; tools?: Array<{ name: string }>; content: Array<{ text: string }> } }> = [];
+    createInterface({ input: output }).on('line', l => answers.push({ ...JSON.parse(l), at: Date.now() }));
+    const send = (id: number, method: string, params: Record<string, unknown> = {}) => input.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+    const text = (id: number) => answers.find(x => x.id === id)?.result.content[0]!.text;
+    return { child, input, answers, send, text, settle: (id: number, args: Record<string, unknown> = {}) => send(id, 'tools/call', { name: 'wait_until_settled', arguments: args }) };
+  };
+  const DONE = 'reqid=1 GET http://localhost:5055/ [200]\nreqid=2 POST http://localhost:5055/api/search [200]';
+  const LOADING = 'reqid=1 GET http://localhost:5055/ [200]\nreqid=2 POST http://localhost:5055/api/search?key=s3cret [pending]';
+
+  it('is offered to the agent beside the browser\'s own tools', async () => {
+    const p = run([DONE]);
+    p.send(1, 'tools/list');
+    await expect.poll(() => p.answers.length).toBe(1);
+    p.child.kill();
+    expect(p.answers[0]!.result.tools!.map(t => t.name)).toEqual(['wait_for', 'wait_until_settled']);
+  });
+
+  it('answers once nothing is open and nothing new has started for half a second, and the next call waits for it', async () => {
+    const p = run([LOADING, LOADING, DONE, `${DONE}\nreqid=3 GET http://localhost:5055/api/count [200]`]);
+    const from = Date.now();
+    p.settle(1);
+    p.send(2, 'tools/call', { name: 'take_snapshot', arguments: {} });
+    await expect.poll(() => p.answers.length, { timeout: 5000 }).toBe(2);
+    p.child.kill();
+    expect(p.answers.map(x => x.id)).toEqual([1, 2]);
+    expect(p.text(1)).toMatch(/^The page has settled \(\d+\.\d s\)/);
+    expect(p.answers[0]!.at - from).toBeGreaterThan(1000);
+    expect(p.text(2)).toBe('seen take_snapshot');
+  });
+
+  it('gives up at its limit, naming what is still open with secrets masked', async () => {
+    const p = run([LOADING]);
+    p.settle(1, { timeout: 300 });
+    await expect.poll(() => p.answers.length).toBe(1);
+    p.child.kill();
+    expect(p.text(1)).toMatch(/^Still loading after 0\.\d s: POST http:\/\/localhost:5055\/api\/search\?key=<secret>PREVIEW_LOGIN_PASSWORD<\/secret>/);
+    expect(p.answers[0]!.result.isError).toBeUndefined();
+  });
+
+  it('a request it has named twice stays open for good, and is not waited for again', async () => {
+    const p = run([LOADING]);
+    p.settle(1, { timeout: 100 });
+    p.settle(2, { timeout: 100 });
+    p.settle(3, { timeout: 5000 });
+    await expect.poll(() => p.answers.length, { timeout: 5000 }).toBe(3);
+    p.child.kill();
+    expect([p.text(1), p.text(2)].every(t => t!.startsWith('Still loading'))).toBe(true);
+    expect(p.text(3)).toMatch(/^The page has settled/);
+  });
+
+  it('an error from the browser is the answer, and the session goes on', async () => {
+    const p = run(['closed']);
+    p.settle(1);
+    p.send(2, 'tools/call', { name: 'take_snapshot', arguments: {} });
+    await expect.poll(() => p.answers.length).toBe(2);
+    p.child.kill();
+    expect(p.answers[0]).toMatchObject({ id: 1, result: { isError: true } });
+    expect(p.text(2)).toBe('seen take_snapshot');
+  });
+
+  it('a client that leaves while it waits ends the browser with no more calls', async () => {
+    const p = run([LOADING]);
+    const ended = new Promise(resolve => p.child.once('exit', resolve));
+    p.settle(1);
+    await new Promise(r => setTimeout(r, 100));
+    p.input.end();
+    expect(await ended).toBe(0);
+  });
+});

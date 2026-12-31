@@ -34,6 +34,12 @@ describe('parseRoute', () => {
       ['projects', 'skills', 'lessons', 'connectors', 'computer'].map(section => ({ page: 'settings', section })));
   });
 
+  it('the dashboard has a link for each tab (plan 81)', () => {
+    expect(parseRoute('#/dashboard')).toEqual({ page: 'dashboard', tab: 'overview' });
+    expect(parseRoute('#/dashboard/browser')).toEqual({ page: 'dashboard', tab: 'browser' });
+    expect(parseRoute('#/dashboard/nowhere')).toEqual({ page: 'dashboard', tab: 'overview' });
+  });
+
   it('a job key and a changed file of a job have their own links (plan 51)', () => {
     expect(parseRoute('#/key/MANUAL-60')).toEqual({ page: 'key', key: 'MANUAL-60' });
     expect(parseRoute('#/jobs/j1?file=src%2Fa.ts')).toEqual({ page: 'job', id: 'j1', file: 'src/a.ts' });

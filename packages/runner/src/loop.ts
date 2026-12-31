@@ -142,7 +142,7 @@ async function resetWorktree(worktree: string, baseCommit: string): Promise<void
   await exec('git', ['clean', '-fdq'], { cwd: worktree });
 }
 
-async function buildContext(deps: RunnerDeps, job: JobState, phaseId: string, repoName: string, worktree: string, jobDir: string, profile: RepoProfile,
+async function buildContext(deps: RunnerDeps, job: JobState, generation: number, phaseId: string, repoName: string, worktree: string, jobDir: string, profile: RepoProfile,
   reportDownloads: (outcome: DownloadOutcome) => Promise<unknown>, handoff: string | null = null): Promise<PhaseContext> {
   const phase = getPhase(templateFor(job), phaseId);
   const [ticket, plan, verification, review, uiCheck] = await Promise.all(
@@ -175,6 +175,7 @@ async function buildContext(deps: RunnerDeps, job: JobState, phaseId: string, re
     reviewGuidelines: forReview ? await fileAt(worktree, job.baseCommit!, profile.reviewGuidelines) : null,
     projectInstructions: job.baseCommit ? await readInstructions(worktree, job.baseCommit, profile) : [],
     // The review judges only a check of the commit under review; implementation gets the latest, whichever commit.
+    ...(phaseId === 'ui_check' || phaseId === 'review' ? { words: await deps.client.operatorWords(job.id, generation) } : {}),
     uiCheckRound: phaseId === 'ui_check' ? await uiCheckRound(worktree, job, profile, uiCheck?.content ?? null) : null,
     uiCheckResult: !uiCheck ? null
       : forReview ? (JSON.parse(uiCheck.content).commit === job.headCommit ? uiCheck.content : null)
@@ -233,11 +234,13 @@ export async function driveJob(deps: RunnerDeps, claim: Claim, signal?: AbortSig
   const previewReport = (events: Array<Record<string, unknown> & { type: string }>) =>
     report(null, events).catch(e => log(`job ${jobId}: preview report: ${e instanceof Error ? e.message : String(e)}`));
   /** Each app is reconciled by itself: started when the job lists it as starting, stopped when the job no longer lists it. */
+  /** Apps started for a look, which the job page does not list. */
+  const lookedAt = new Set<string>();
   const reconcilePreviews = async (job: JobState, inbox: Inbox): Promise<void> => {
     const environment = inbox.preview ?? resolveEnvironment(profile, job.config.environment);
     for (const app of state.previews.apps(jobId)) {
       const listed = job.previews[app];
-      if (!listed || listed.status === 'failed') await state.previews.stop(jobId, app);
+      if ((!listed || listed.status === 'failed') && !lookedAt.has(app)) await state.previews.stop(jobId, app);
     }
     for (const [app, listed] of Object.entries(job.previews)) {
       if (listed.status !== 'starting') continue;
@@ -615,7 +618,7 @@ export async function driveJob(deps: RunnerDeps, claim: Claim, signal?: AbortSig
         const adapter = deps.adapters[owner] ?? null;
         if (adapter) {
           await previewsDuring(runDiscussionTurn(await phaseDeps(adapter, await skillsForJob({ runner: deps.skills, client, job, worktree, profile, template: inbox.skillTemplate })), { job, generation, phaseRunId: null, profile, allowedDomains: await domainsFor(owner, inbox), worktree, messages: inbox.messages, builderSessionId: inbox.builderSessionId,
-            askBrowser: (url, question) => askBrowser(job, null, url, question), environment: inbox.preview ?? null }));
+            askBrowser: (url, question) => askBrowser(job, null, url, question, { apps: (inbox.preview ?? resolveEnvironment(profile, job.config.environment))?.apps ?? [] }), environment: inbox.preview ?? null }));
           continue;
         }
       }
@@ -694,6 +697,7 @@ export async function driveJob(deps: RunnerDeps, claim: Claim, signal?: AbortSig
       const plan = await client.latestArtifact(jobId, 'plan');
       let criteria: string[] = [];
       try { criteria = (JSON.parse(plan?.content ?? '{}') as { acceptanceCriteria?: string[] }).acceptanceCriteria ?? []; } catch { criteria = []; }
+      const round = await uiCheckRound(worktree, job, profile, (await client.latestArtifact(jobId, 'ui_check'))?.content ?? null);
       const withSaved = await withSavedSecrets(deps.env, deps.secrets);
       const login = Object.fromEntries(['PREVIEW_LOGIN_EMAIL', 'PREVIEW_LOGIN_PASSWORD'].flatMap(k => withSaved[k] ? [[k, withSaved[k]!]] : []));
       const apps = Object.entries(job.previews).flatMap(([name, p]) => p.status === 'ready' && p.url ? [{ name, url: p.url }] : []);
@@ -711,7 +715,7 @@ export async function driveJob(deps: RunnerDeps, claim: Claim, signal?: AbortSig
         purpose: 'ui_check', cwd: workspace,
         uiCheck: {
           mcpConfigPath, readDir: attachmentsDir(jobDir), browser: tab ? 'app' : 'chrome', shotsDir,
-          brief: uiCheckBrief({ ticketKey: job.ticketKey, jobId, criteria, designImages: designImages(jobDir, savedAttachments(jobDir)), testLogin: Boolean((tab || process.platform !== 'win32') && login.PREVIEW_LOGIN_EMAIL && login.PREVIEW_LOGIN_PASSWORD), apps, browser: tab ? 'app' : 'chrome' }),
+          brief: uiCheckBrief({ ticketKey: job.ticketKey, jobId, criteria, designImages: designImages(jobDir, savedAttachments(jobDir)), testLogin: Boolean((tab || process.platform !== 'win32') && login.PREVIEW_LOGIN_EMAIL && login.PREVIEW_LOGIN_PASSWORD), apps, browser: tab ? 'app' : 'chrome', round, words: await client.operatorWords(jobId, generation) }),
         },
         startMs: START_LIMIT_MS, ...(cfg.stallMinutes > 0 ? { idleMs: cfg.stallMinutes * 60_000 } : {}),
       });
@@ -744,13 +748,23 @@ export async function driveJob(deps: RunnerDeps, claim: Claim, signal?: AbortSig
     }, { job, generation, phaseRunId, url, question, ...(during.cancel ? { cancel: during.cancel } : {}) });
   }
 
-  /** The job's app at a localhost address, started for one look of a phase and stopped after it: a phase starts with the job's apps stopped (plan 78). */
+  /** The job's app at a localhost address, started for one look and stopped after it, unless the job page lists it by then (plans 78 and 80). */
   async function openLookedAtApp(apps: EnvironmentApp[], at: string, cancel?: AbortSignal): Promise<{ stop(): Promise<void> } | { failed: string } | null> {
     const { hostname, port } = new URL(at);
     const app = ['localhost', '127.0.0.1', '[::1]'].includes(hostname) ? apps.find(a => String(a.port) === port) : undefined;
     if (!app || state.previews.current(jobId, app.name)?.ready) return null;
-    const stop = () => state.previews.stop(jobId, app.name);
+    if (state.previews.running(jobId, app.name)) {
+      // The operator started it a moment ago; it ends by itself when it takes too long.
+      while (state.previews.running(jobId, app.name) && !state.previews.current(jobId, app.name)?.ready && !cancel?.aborted && !signal?.aborted) await sleep(200, signal);
+      return cancel?.aborted || state.previews.current(jobId, app.name)?.ready ? null : { failed: `the ${app.name} app did not start` };
+    }
+    const stop = async () => {
+      const listed = await client.inbox(jobId, generation).then(i => i.job.previews[app.name], () => undefined);
+      lookedAt.delete(app.name);
+      if (!listed || listed.status === 'failed') await state.previews.stop(jobId, app.name);
+    };
     const onCancel = () => { void stop(); };
+    lookedAt.add(app.name);
     cancel?.addEventListener('abort', onCancel, { once: true });
     let ready = false;
     let failed = 'it was stopped';
@@ -759,7 +773,9 @@ export async function driveJob(deps: RunnerDeps, claim: Claim, signal?: AbortSig
     } finally {
       cancel?.removeEventListener('abort', onCancel);
     }
-    return ready ? { stop } : { failed: `the ${app.name} app did not start: ${failed}` };
+    if (ready) return { stop };
+    lookedAt.delete(app.name);
+    return { failed: `the ${app.name} app did not start: ${failed}` };
   }
 
   type StartedApps = { failed: string; portInUse?: boolean; holder?: PortHolder } | { apps: EnvironmentApp[]; running: Array<{ name: string; url: string; changedPaths: string[] }> };
@@ -848,7 +864,7 @@ export async function driveJob(deps: RunnerDeps, claim: Claim, signal?: AbortSig
           await report(phaseRunId, [{ type: 'phase.output_submitted', output: 'handoff', content: JSON.stringify({ from: builder!.provider, to: next.provider, included: brief.included, omitted: brief.omitted, text: handoff }) }]);
         }
       }
-      const ctx = await buildContext(deps, job, phaseId, claim.repo.name, worktree, jobDir, profile,
+      const ctx = await buildContext(deps, job, generation, phaseId, claim.repo.name, worktree, jobDir, profile,
         outcome => report(phaseRunId, [{ type: 'attachments.downloaded', ...outcome }]), handoff);
       ctx.lessons = inbox.lessons ?? [];
       ctx.sites = environment?.sites.length ? { environment: environment.name, sites: environment.sites } : null;

@@ -49,6 +49,27 @@ export type Guard = (msg: Message) => { forward: Message; steps?: Message[] } | 
 
 const STEP_ID = 'rn-step';
 
+const SETTLE_ID = 'rn-settle';
+const SETTLE_TOOL = 'wait_until_settled';
+const SETTLE_DEFAULT_MS = 15_000;
+const SETTLE_MAX_MS = 60_000;
+/** How long nothing may start before the page counts as settled: a pop-up's fade and a search that waits for the last key fit in it. */
+const SETTLE_QUIET_MS = 500;
+const SETTLE_POLL_MS = 200;
+
+/** The proxy's own tool (plan 79): with no way to let time pass, an agent calls `wait_for` with text no page has, and sits out its whole timeout. */
+const SETTLE_LISTING = {
+  name: SETTLE_TOOL,
+  description: 'Waits until the page has stopped loading: no request is open and none has started for half a second. Returns as soon as that is so. '
+    + 'Use it after a click or opening a page, before you take a snapshot or a screenshot.',
+  inputSchema: { type: 'object', properties: { timeout: { type: 'integer', description: `The most to wait, in milliseconds: ${SETTLE_DEFAULT_MS} unless given, at most ${SETTLE_MAX_MS}.` } }, additionalProperties: false },
+  annotations: { readOnlyHint: true },
+};
+
+/** What a session with that tool is told of it. */
+export const WAIT_FOR_PAGE = `After a click or opening a page, call ${SETTLE_TOOL} before you look: it returns as soon as the page has stopped loading. `
+  + 'Use wait_for only for text you expect to appear. Never wait for made-up text to let time pass: that always takes its whole timeout.';
+
 /**
  * What the proxy does to each message the agent's client sends Chrome DevTools MCP: fills secrets the agent names,
  * refuses other origins, saves screenshots only in the job folder, and keeps the client's workspace roots from the
@@ -202,7 +223,8 @@ const PAGE_CLOSED = 'The selected page has been closed';
 /**
  * Wires the agent's client to the browser server: guarded requests in, masked answers and logs out. With `attach`,
  * the agent's first tool call waits while the proxy lists the browser's pages and selects the one whose address
- * carries the marker; those two calls and their answers never reach the agent.
+ * carries the marker; those two calls and their answers never reach the agent. With `guard`, which only Chrome
+ * DevTools MCP has, the proxy also offers `wait_until_settled` and answers it from the browser's list of requests.
  */
 export function runProxy(child: ChildProcess, io: { input: Readable; output: Writable; error: Writable }, a: { redact: (line: string) => string; guard?: Guard; attach?: { marker: string }; notes?: DownloadNotes }): void {
   const reply = (msg: Message) => io.output.write(a.redact(JSON.stringify(msg)) + '\n');
@@ -235,10 +257,37 @@ export function runProxy(child: ChildProcess, io: { input: Readable; output: Wri
   const gone = (msg: Message) => reply({ jsonrpc: '2.0', id: msg.id!, result: { isError: true, content: [{ type: 'text', text: TAB_GONE }] } });
   let stepping: { id: Message['id']; left: Message[] } | null = null;
   const held: Call[] = [];
+  let settling: { id: Message['id']; from: number; until: number; quietFrom: number; newest: number; timer?: NodeJS.Timeout } | null = null;
+  /** How often a request was named as still open; one named twice stays open for good, such as a stream. */
+  const named = new Map<number, number>();
+  const listings = new Set<Message['id']>();
+  const readRequests = () => send({ jsonrpc: '2.0', id: SETTLE_ID, method: 'tools/call', params: { name: 'list_network_requests', arguments: { resourceTypes: ['document', 'xhr', 'fetch'] } } });
+  const startSettling = (msg: Message) => {
+    const timeout = Number(((msg.params as { arguments?: { timeout?: unknown } }).arguments ?? {}).timeout) || SETTLE_DEFAULT_MS;
+    const now = Date.now();
+    settling = { id: msg.id, from: now, until: now + Math.min(timeout, SETTLE_MAX_MS), quietFrom: now, newest: -1 };
+    readRequests();
+  };
+  /** One reading of the browser's requests: the answer for the agent, or null to read again. */
+  const settled = (s: NonNullable<typeof settling>, text: string): string | null => {
+    const requests = [...text.matchAll(/^reqid=(\d+) (.*) \[([^\]]*)\]/gm)].map(m => ({ id: Number(m[1]), what: m[2]!, open: m[3] === 'pending' }));
+    const open = requests.filter(r => r.open && (named.get(r.id) ?? 0) < 2);
+    const newest = Math.max(0, ...requests.map(r => r.id));
+    const now = Date.now();
+    if (open.length || newest !== s.newest) Object.assign(s, { newest, quietFrom: now });
+    const took = `${((now - s.from) / 1000).toFixed(1)} s`;
+    if (now - s.quietFrom >= SETTLE_QUIET_MS) return `The page has settled (${took}).`;
+    if (now < s.until) return null;
+    for (const r of open) named.set(r.id, (named.get(r.id) ?? 0) + 1);
+    return open.length
+      ? `Still loading after ${took}: ${open.slice(0, 3).map(r => r.what).join('; ')}${open.length > 3 ? ` and ${open.length - 3} more` : ''}. If the page shows what you need, go on.`
+      : `Requests were still starting after ${took}. If the page shows what you need, go on.`;
+  };
   /** A call goes to the browser as it is or as its steps, one after the other; the agent's next call waits for them. */
   const pass = (c: Call) => {
     if (tab === 'gone') return void gone(c.forward);
-    if (stepping) return void held.push(c);
+    if (stepping || settling) return void held.push(c);
+    if ((c.forward.params as { name?: string }).name === SETTLE_TOOL) return void startSettling(c.forward);
     if (!c.steps) return void send(c.forward);
     stepping = { id: c.forward.id, left: c.steps.slice(1) };
     send(c.steps[0]!);
@@ -271,6 +320,19 @@ export function runProxy(child: ChildProcess, io: { input: Readable; output: Wri
       for (const c of held.splice(0)) pass(c);
       return true;
     }
+    if (msg.id === SETTLE_ID && settling) {
+      const failed = msg.error || msg.result?.isError;
+      const text = failed ? null : settled(settling, msg.result?.content?.map(c => c.text ?? '').join('\n') ?? '');
+      if (!failed && text === null) {
+        settling.timer = setTimeout(readRequests, SETTLE_POLL_MS);
+        return true;
+      }
+      const answer = failed ? { ...msg, id: settling.id } : { jsonrpc: '2.0', id: settling.id, result: { content: [{ type: 'text', text }] } };
+      settling = null;
+      io.output.write(a.redact(ownPages(noted(JSON.stringify(answer)))) + '\n');
+      for (const c of held.splice(0)) pass(c);
+      return true;
+    }
     if (msg.id === 'rn-attach-list') {
       const text = msg.result?.content?.map(c => c.text ?? '').join('\n') ?? '';
       const found = /^\s*(\d+):/.exec(text.split('\n').find(l => l.includes(`/waiting/${a.attach!.marker})`)) ?? '')?.[1];
@@ -298,9 +360,17 @@ export function runProxy(child: ChildProcess, io: { input: Readable; output: Wri
     a.notes!.told();
     return JSON.stringify(msg);
   };
+  const withSettleTool = (line: string): string => {
+    if (!listings.size || !line.includes('"tools"')) return line;
+    let msg: Message & { result?: { tools?: unknown[] } };
+    try { msg = JSON.parse(line) as typeof msg; } catch { return line; }
+    if (!listings.delete(msg.id) || !msg.result?.tools) return line;
+    msg.result.tools.push(SETTLE_LISTING);
+    return JSON.stringify(msg);
+  };
   createInterface({ input: child.stdout! }).on('line', raw => {
     const line = closed(raw);
-    if (!own(line)) io.output.write(a.redact(ownPages(noted(line))) + '\n');
+    if (!own(line)) io.output.write(a.redact(ownPages(noted(withSettleTool(line)))) + '\n');
   });
   createInterface({ input: child.stderr! }).on('line', line => io.error.write(a.redact(line) + '\n'));
   if (!a.guard) return;
@@ -310,6 +380,7 @@ export function runProxy(child: ChildProcess, io: { input: Readable; output: Wri
     try { msg = JSON.parse(line) as Message; } catch { child.stdin!.write(line + '\n'); return; }
     const r = guard(msg);
     if ('reply' in r) return void reply(r.reply);
+    if (msg.method === 'tools/list') listings.add(msg.id);
     if (msg.method !== 'tools/call') return void send(r.forward);
     if (tab === 'selected' || tab === 'gone') return void pass(r);
     waiting.push(r);
@@ -317,7 +388,10 @@ export function runProxy(child: ChildProcess, io: { input: Readable; output: Wri
       tab = 'finding';
       send({ jsonrpc: '2.0', id: 'rn-attach-list', method: 'tools/call', params: { name: 'list_pages', arguments: {} } });
     }
-  }).on('close', () => child.stdin!.end());
+  }).on('close', () => {
+    clearTimeout(settling?.timer);
+    child.stdin!.end();
+  });
 }
 
 /** The browser server's environment: Chrome DevTools MCP otherwise asks npm for updates. */

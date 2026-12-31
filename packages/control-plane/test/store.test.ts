@@ -60,6 +60,29 @@ describe('EventStore', () => {
     expect(store.queuedMessages(JOB)).toEqual([]);
   });
 
+  it('a cost keeps the stage it names, since a browser check runs outside a phase run (plan 80)', () => {
+    const { db, store } = memoryStore();
+    store.append(JOB, upTo(7));
+    const cost = { type: 'cost.recorded', provider: 'claude', model: 'm', usd: 1, source: 'reported', inputTokens: 1, outputTokens: 1, cachedTokens: 1 } as const;
+    store.append(JOB, [ev({ ...cost, stage: 'ui_check' }), ev(cost)]);
+    expect(db.prepare('SELECT stage FROM costs ORDER BY rowid DESC LIMIT 2').all()).toEqual([{ stage: null }, { stage: 'ui_check' }]);
+  });
+
+  it('a cost recorded after the job is done leaves the date it was done (plan 81)', () => {
+    const { db, store } = memoryStore();
+    store.append(JOB, completedRun());
+    const at = () => (db.prepare('SELECT updated_at u FROM jobs WHERE id = ?').get(JOB) as { u: string }).u;
+    store.rebuildProjection(JOB);
+    const done = at();
+    const cost = { ...ev({ type: 'cost.recorded', provider: 'claude', model: 'opus', usd: 2, source: 'reported', inputTokens: 1, outputTokens: 1, cachedTokens: 0, stage: 'ui_check' }), at: '2031-01-01T00:00:00.000Z' };
+    const before = store.load(JOB)!.spentUsd;
+    store.append(JOB, [cost]);
+    expect(at()).toBe(done);
+    expect(store.load(JOB)!.spentUsd).toBe(before + 2);
+    store.rebuildProjection(JOB);
+    expect(at()).toBe(done);
+  });
+
   it('artifact revisions increment per kind and sha256 matches the content', async () => {
     const { store } = memoryStore();
     store.append(JOB, [created()]);
@@ -105,6 +128,6 @@ describe('EventStore', () => {
     const { db } = memoryStore();
     migrate(db);
     migrate(db);
-    expect((db.prepare('SELECT count(*) n FROM schema_migrations').get() as { n: number }).n).toBe(35);
+    expect((db.prepare('SELECT count(*) n FROM schema_migrations').get() as { n: number }).n).toBe(36);
   });
 });

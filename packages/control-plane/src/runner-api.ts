@@ -297,6 +297,13 @@ export function registerRunnerRoutes(app: FastifyInstance, deps: RunnerRouteDeps
     return { items: store.transcript(job.id, builderPhases, 2000) };
   });
 
+  app.get<Params>('/runner/jobs/:id/words', runner, async (req) => {
+    const { generation } = Generation.parse(req.query);
+    const job = requireJob(store, req.params.id);
+    requireLease(job.id, generation, req.actor);
+    return { words: store.operatorWords(job.id) };
+  });
+
   app.get<Params>('/runner/jobs/:id/artifacts/latest', runner, async (req) => {
     const { kind } = z.object({ kind: z.string().min(1) }).parse(req.query);
     const job = requireJob(store, req.params.id);

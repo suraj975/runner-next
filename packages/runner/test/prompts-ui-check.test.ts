@@ -47,6 +47,7 @@ describe('the UI check prompt', () => {
     expect(p).toMatch(/fill_form .*value PREVIEW_LOGIN_EMAIL .* PREVIEW_LOGIN_PASSWORD/);
     expect(p).toMatch(/list_console_messages and list_network_requests/);
     expect(p).toMatch(/errors that bear on a criterion/);
+    expect(p).toMatch(/call wait_until_settled before you look/);
     expect(p).toContain('submit_ui_check');
   });
 

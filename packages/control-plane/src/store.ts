@@ -25,6 +25,9 @@ export interface RepoWeb { provider: 'github' | 'azure-devops'; web: string }
 /** What a runner said of its desktop app (board 42). */
 export interface RunnerDesktop { open: boolean; atSignIn: boolean | null }
 
+/** A cost can be recorded after the work, even after the job is done, and is no news of the job (plan 81). */
+const movesJob = (e: JobEvent): boolean => e.type !== 'cost.recorded';
+
 export class EventStore {
   /** The operators' comments on each job's change, kept in step with the job's events. */
   readonly comments: CommentStore;
@@ -59,17 +62,17 @@ export class EventStore {
         this.comments.apply(event);
         stored.push({ seq: Number(res.lastInsertRowid), event });
       }
-      if (state) this.writeProjection(state, events[0]?.at ?? '');
+      if (state) this.writeProjection(state, events.find(movesJob)?.at ?? null);
       return stored;
     })();
   }
 
-  private writeProjection(s: JobState, at: string): void {
+  private writeProjection(s: JobState, at: string | null): void {
     this.db.prepare(`
       INSERT INTO jobs (id, ticket_key, repo_id, template_id, status, phase, gate, config_json, config_revision, base_commit, branch, spent_usd, event_seq, state_json, created_at, updated_at)
-      VALUES (@id, @ticketKey, @repoId, @templateId, @status, @phase, @gate, @config, @configRevision, @baseCommit, @branch, @spent, @eventSeq, @state, @at, @at)
+      VALUES (@id, @ticketKey, @repoId, @templateId, @status, @phase, @gate, @config, @configRevision, @baseCommit, @branch, @spent, @eventSeq, @state, coalesce(@at, ''), coalesce(@at, ''))
       ON CONFLICT (id) DO UPDATE SET status = @status, phase = @phase, gate = @gate, config_json = @config, config_revision = @configRevision,
-        base_commit = @baseCommit, branch = @branch, spent_usd = @spent, event_seq = @eventSeq, state_json = @state, updated_at = @at
+        base_commit = @baseCommit, branch = @branch, spent_usd = @spent, event_seq = @eventSeq, state_json = @state, updated_at = coalesce(@at, updated_at)
     `).run({
       id: s.id, ticketKey: s.ticketKey, repoId: s.repoId, templateId: s.templateId, status: s.status, phase: s.phase, gate: s.gate,
       config: JSON.stringify(s.config), configRevision: s.configRevision, baseCommit: s.baseCommit, branch: s.branch,
@@ -113,8 +116,8 @@ export class EventStore {
         break;
       }
       case 'cost.recorded':
-        db.prepare('INSERT INTO costs (job_id, phase_run_id, provider, model, usd, input_tokens, output_tokens, cached_tokens, source, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-          .run(e.jobId, e.phaseRunId, e.provider, e.model, e.usd, e.inputTokens, e.outputTokens, e.cachedTokens, e.source, e.at);
+        db.prepare('INSERT INTO costs (job_id, phase_run_id, provider, model, usd, input_tokens, output_tokens, cached_tokens, source, created_at, stage) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+          .run(e.jobId, e.phaseRunId, e.provider, e.model, e.usd, e.inputTokens, e.outputTokens, e.cachedTokens, e.source, e.at, e.stage ?? null);
         break;
       default:
         break;
@@ -193,6 +196,26 @@ export class EventStore {
       .map(r => ({ messageId: r.id, body: r.body, ...(r.attachments_json ? { attachments: JSON.parse(r.attachments_json) as MessageAttachment[] } : {}) }));
   }
 
+  /** Everything the operator wrote on the job, in the chat or with an action, oldest first (plan 80). */
+  operatorWords(jobId: JobId): Array<{ at: string; text: string; checksAfter: number; question?: string; session?: string }> {
+    const events = (this.db.prepare(`SELECT payload_json FROM events WHERE job_id = ? AND type IN
+      ('message.queued', 'job.continued', 'gate.decided', 'question.asked', 'ui_check.recorded', 'phase.succeeded') ORDER BY seq`).all(jobId) as Array<{ payload_json: string }>)
+      .map(r => JSON.parse(r.payload_json) as JobEvent);
+    const questions = new Map<string, string>();
+    const words: ReturnType<EventStore['operatorWords']> = [];
+    for (const e of events) {
+      if (e.type === 'question.asked') questions.set(`answer-${e.questionId}`, e.question);
+      if (e.type === 'ui_check.recorded' && !e.fromLook || e.type === 'phase.succeeded' && e.phaseId === 'ui_check') for (const w of words) w.checksAfter++;
+      // A send-back and a plan update queue their text as a message as well.
+      const text = e.type === 'message.queued' || e.type === 'job.continued' ? e.body.trim() : e.type === 'gate.decided' ? e.note?.trim() : '';
+      if (!text || e.actor.kind !== 'user') continue;
+      const question = e.type === 'message.queued' ? questions.get(e.messageId) : undefined;
+      const session = 'fromSession' in e ? e.fromSession?.title : undefined;
+      words.push({ at: e.at, text, checksAfter: 0, ...(question ? { question } : {}), ...(session ? { session } : {}) });
+    }
+    return words;
+  }
+
   phaseRuns(jobId: JobId): PhaseRunRow[] {
     return (this.db.prepare('SELECT * FROM phase_runs WHERE job_id = ? ORDER BY started_at, rowid').all(jobId) as Array<Record<string, unknown>>)
       .map(r => ({
@@ -217,7 +240,7 @@ export class EventStore {
     const events = (this.db.prepare('SELECT payload_json FROM events WHERE job_id = ? ORDER BY seq').all(jobId) as Array<{ payload_json: string }>)
       .map(r => JSON.parse(r.payload_json) as JobEvent);
     const state = replay(events);
-    this.writeProjection(state, events.at(-1)!.at);
+    this.writeProjection(state, events.filter(movesJob).at(-1)!.at);
     return state;
   }
 

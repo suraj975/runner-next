@@ -1,9 +1,16 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { api, type Dashboard } from '../lib/api';
 import { TITLES } from '../lib/board';
+import { DASHBOARD_TABS, dashboardPath, type DashboardTab } from '../lib/router';
+import { Bar, Card, DayBars, dollars, duration, Empty, Label, Legend, pct, shortDate, tokens } from '../components/dash';
+import { JobsTimeline } from '../components/JobsTimeline';
+import { DaysCalendar } from '../components/DaysCalendar';
+import { Story, storyFacts } from '../components/Story';
+import { TimeFlow } from '../components/TimeFlow';
+import { BrowserCard, JobsCard, UsualJob } from '../components/UsualJob';
 import { ErrorText, PageHeader } from '../components/ui';
 
-const PERIODS = [{ days: 7, label: '7 days' }, { days: 30, label: '30 days' }, { days: 90, label: '90 days' }, { days: 0, label: 'All' }] as const;
+const PERIODS = [{ days: 7, label: '7 days', name: 'week' }, { days: 30, label: '30 days', name: 'month' }, { days: 90, label: '90 days', name: 'quarter' }, { days: 0, label: 'All', name: 'whole time' }] as const;
 /** Each model keeps its colour whatever the period shows: colour follows the model, not its rank. */
 const CLAUDE = ['Opus', 'Fable', 'Sonnet'];
 const OTHERS = 5;
@@ -28,6 +35,10 @@ const STAGE_NAMES: Record<string, string> = { ...TITLES, chat: 'Chat and other a
 /** Named in full so Tailwind keeps them. */
 const HEAT = ['var(--color-heat-1)', 'var(--color-heat-2)', 'var(--color-heat-3)', 'var(--color-heat-4)', 'var(--color-heat-5)'];
 const WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+const STOPS: Record<string, string> = {
+  chrome_not_connected: 'Chrome not connected', sign_in_needed: 'Sign-in needed', app_did_not_load: 'App did not load', port_in_use: 'Port in use',
+  no_result: 'No result came back', timed_out: 'Took too long', stopped: 'You stopped it',
+};
 const CRITERIA: Array<{ key: string; label: string; color: string }> = [
   { key: 'passed', label: 'passed', color: 'var(--color-emerald-500)' },
   { key: 'failed', label: 'failed', color: 'var(--color-rose-500)' },
@@ -35,19 +46,15 @@ const CRITERIA: Array<{ key: string; label: string; color: string }> = [
   { key: 'not_checked', label: 'not checked', color: 'var(--color-ink-300)' },
 ];
 
-const tokens = (n: number) => n >= 1e9 ? `${trim(n / 1e9)}B` : n >= 1e6 ? `${trim(n / 1e6)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n);
-const trim = (n: number) => (n >= 100 ? Math.round(n) : Math.round(n * 10) / 10).toString();
-const dollars = (n: number) => `$${n >= 10 ? Math.round(n).toLocaleString() : n.toFixed(2)}`;
-const shortDate = (d: string) => new Date(`${d.slice(0, 10)}T12:00:00Z`).toLocaleDateString([], { day: 'numeric', month: 'short' });
-const pct = (n: number, of: number) => of ? Math.round((n / of) * 100) : 0;
-
 /** Plan 67, board 44: the person's own work on this computer, from what Runner Next already records. */
-export function DashboardPage() {
+export function DashboardPage({ tab = 'overview' }: { tab?: DashboardTab }) {
   const [days, setDays] = useState<number>(30);
   const [repoId, setRepoId] = useState('');
   const [repos, setRepos] = useState<Array<{ id: string; name: string }>>([]);
   const [d, setD] = useState<Dashboard | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [playing, setPlaying] = useState(false);
+  useEffect(() => setPlaying(false), [tab]);
   useEffect(() => { api.repos().then(setRepos).catch(() => setRepos([])); }, []);
   useEffect(() => {
     let live = true;
@@ -56,9 +63,18 @@ export function DashboardPage() {
     return () => { live = false; };
   }, [days, repoId]);
 
+  const Tab = TABS[tab];
+  const facts = d ? storyFacts(d) : [];
+  const story = playing && facts.length > 0;
+  const period = PERIODS.find(p => p.days === days)!.name;
   return (
     <div>
       <PageHeader title="Dashboard" subtitle={d ? `Your work on this computer · ${shortDate(d.from)} – ${shortDate(d.to)}` : 'Your work on this computer'}>
+        {facts.length > 0 && (
+          <button type="button" aria-pressed={story} onClick={() => setPlaying(true)} className="flex h-8 items-center gap-1.5 rounded-md border border-ink-300 bg-white px-3 text-xs font-semibold text-ink-900 hover:border-ink-400">
+            <svg aria-hidden viewBox="0 0 10 10" className="h-2.5 w-2.5 fill-current"><path d="M1 0l9 5-9 5z" /></svg>Play the {period}
+          </button>
+        )}
         <div className="flex rounded-md border border-ink-200 bg-white p-0.5" role="group" aria-label="Period">
           {PERIODS.map(p => (
             <button key={p.days} type="button" aria-pressed={days === p.days} onClick={() => setDays(p.days)}
@@ -70,13 +86,22 @@ export function DashboardPage() {
           {repos.map(r => <option key={r.id} value={r.id}>{r.name}</option>)}
         </select>
       </PageHeader>
+      <nav aria-label="Dashboard" className="mb-4 flex gap-5 overflow-x-auto border-b border-ink-200 text-[13px] font-medium">
+        {DASHBOARD_TABS.map(t => (
+          <a key={t} href={`#${dashboardPath(t)}`} onClick={() => setPlaying(false)} aria-current={t === tab && !story ? 'page' : undefined}
+            className={`border-b-2 pb-2 ${t === tab && !story ? 'border-ink-900 text-ink-900' : 'border-transparent text-ink-500 hover:text-ink-900'}`}>{TAB_NAMES[t]}</a>
+        ))}
+      </nav>
       <ErrorText error={error} />
-      {d && <Body d={d} />}
+      {d && (story ? <Story facts={facts} period={period} onClose={() => setPlaying(false)} /> : <Tab d={d} />)}
     </div>
   );
 }
 
-function Body({ d }: { d: Dashboard }) {
+const TAB_NAMES: Record<DashboardTab, string> = { overview: 'Overview', days: 'Days', jobs: 'Jobs', browser: 'Browser', results: 'Results' };
+const TABS: Record<DashboardTab, (p: { d: Dashboard }) => ReactNode> = { overview: Overview, days: Days, jobs: Jobs, browser: Browser, results: Results };
+
+function Overview({ d }: { d: Dashboard }) {
   const hours = Math.round(d.agent.minutes / 60);
   return (
     <div className="space-y-4">
@@ -93,62 +118,34 @@ function Body({ d }: { d: Dashboard }) {
         <Tile label="Agent time" value={`${hours} h`} note={`${d.agent.runs} stage runs${d.agent.runs ? `, ${Math.round(d.agent.minutes / d.agent.runs)} min each` : ''}`} />
         <Tile label="Sessions" value={String(d.sessions.count)} note={`${d.sessions.turns} turns · ${dollars(d.sessions.usd)}`} />
       </div>
+      <UsualJob usual={d.usual} />
+      <div className="grid gap-4 lg:grid-cols-2"><JobsCard d={d} /><BrowserCard d={d} /></div>
+    </div>
+  );
+}
 
+function Days({ d }: { d: Dashboard }) {
+  const series = modelSeries(d);
+  return (
+    <div className="space-y-4">
+      <DaysCalendar d={d} />
       <Card>
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <Label>Output tokens per day, by model</Label>
-          <Legend items={modelSeries(d)} />
+          <Legend items={series} />
         </div>
-        <DailyBars d={d} />
+        <DayBars days={d.daily.map(x => x.day)} series={series.map(s => ({ ...s, values: d.daily.map(x => s.of(x.output)) }))} title="Output tokens per day, by model" format={tokens}
+          note={i => `${dollars(d.daily[i]!.usd)} · ${d.daily[i]!.finished} job${d.daily[i]!.finished === 1 ? '' : 's'} finished`} />
       </Card>
+      <Card><Label>When the agents work · stage runs, your time</Label><Heat heat={d.heat} /></Card>
+    </div>
+  );
+}
 
-      <div className="grid gap-4 lg:grid-cols-2">
-        <Card>
-          <Label>From ticket to merge</Label>
-          <div className="mt-3 space-y-2">
-            {[['Started', d.jobs.started], ['Plan written', d.jobs.planned], ['Pull request opened', d.jobs.withPr], ['Merged', d.jobs.merged]].map(([label, n]) => (
-              <Bar key={label as string} label={label as string} value={n as number} max={d.jobs.started} right={`${n} · ${pct(n as number, d.jobs.started)}%`} />
-            ))}
-          </div>
-          <p className="mt-3 border-t border-ink-200 pt-2 text-xs text-ink-500">
-            <b className="text-ink-900">{d.jobs.done}</b> done · <b className="text-ink-900">{d.jobs.cancelled}</b> cancelled · <b className="text-ink-900">{d.jobs.open}</b> open
-            {d.jobs.hoursToDone !== null && <> · <b className="text-ink-900">{Math.round(d.jobs.hoursToDone)} h</b> from start to done</>}
-          </p>
-        </Card>
-        <Card>
-          <Label>Where it went · API value by stage</Label>
-          <div className="mt-3 space-y-2">
-            {d.stages.map(s => <Bar key={s.stage} label={STAGE_NAMES[s.stage] ?? s.stage} value={s.usd} max={d.stages[0]?.usd ?? 0} right={dollars(s.usd)} color="var(--color-chart-2)" />)}
-            {!d.stages.length && <Empty />}
-          </div>
-        </Card>
-      </div>
-
-      <div className="grid gap-4 lg:grid-cols-2">
-        <Card><Label>When the agents work · stage runs, your time</Label><Heat heat={d.heat} /></Card>
-        <Card>
-          <Label>By repository · done of started, API value</Label>
-          <div className="mt-3 space-y-2">
-            {d.repos.map(r => <Bar key={r.id} label={r.name} value={r.done} max={r.started} right={`${r.done}/${r.started} · ${dollars(r.usd)}`} />)}
-            {!d.repos.length && <Empty />}
-          </div>
-        </Card>
-      </div>
-
-      <div className="grid gap-4 lg:grid-cols-[1fr_1fr_2fr]">
-        <Card>
-          <div className="flex items-center gap-3">
-            <Ring value={pct(d.quality.firstPlans, d.quality.plans)} />
-            <div>
-              <p className="text-sm font-semibold text-ink-900">Plans approved as first written</p>
-              <p className="text-xs text-ink-500">{d.quality.firstPlans} of {d.quality.plans}; the rest were revised from the chat.</p>
-            </div>
-          </div>
-        </Card>
-        <Tile label="Sent back to fix" value={String(d.quality.sendBacks)} note={d.jobs.done ? `${(d.quality.sendBacks / d.jobs.done).toFixed(1)} per finished job` : ''} />
-        <Card><Label>UI check results</Label><Criteria counts={d.quality.criteria} /></Card>
-      </div>
-
+function Jobs({ d }: { d: Dashboard }) {
+  return (
+    <div className="space-y-4">
+      <JobsTimeline d={d} />
       <Card>
         <Label>Biggest jobs · API value</Label>
         <table className="mt-2 w-full text-sm">
@@ -170,10 +167,90 @@ function Body({ d }: { d: Dashboard }) {
   );
 }
 
-const Card = ({ children, className = '' }: { children: ReactNode; className?: string }) =>
-  <section className={`rounded-lg border border-ink-200 bg-white p-4 ${className}`}>{children}</section>;
-const Label = ({ children }: { children: ReactNode }) => <h2 className="text-xs font-semibold text-ink-600">{children}</h2>;
-const Empty = () => <p className="text-xs text-ink-400">Nothing in this period.</p>;
+function Browser({ d }: { d: Dashboard }) {
+  const b = d.browser;
+  const series = [
+    { label: 'Checks', color: 'var(--color-chart-1)', values: b.daily.map(x => x.checks) },
+    { label: 'Looks', color: 'var(--color-chart-4)', values: b.daily.map(x => x.looks) },
+  ];
+  return (
+    <div className="space-y-4">
+      <Card>
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <Label>Minutes in the browser per day</Label>
+          <Legend items={series} />
+        </div>
+        <p className="mt-1 text-xs text-ink-500">{b.checks} check{b.checks === 1 ? '' : 's'} and {b.looks} look{b.looks === 1 ? '' : 's'}. A look answers one question.</p>
+        <DayBars days={b.daily.map(x => x.day)} series={series} title="Minutes in the browser per day" format={duration} />
+      </Card>
+      <div className="grid gap-4 lg:grid-cols-2">
+        <Card>
+          <Label>Cost by ticket · API value</Label>
+          <div className="mt-3 space-y-2">
+            {b.tickets.map(t => <Bar key={t.ticketKey} label={t.ticketKey} href={`#/key/${encodeURIComponent(t.ticketKey)}`} value={t.usd} max={b.tickets[0]!.usd} right={dollars(t.usd)} color="var(--color-chart-2)" />)}
+            {!b.tickets.length && <Empty />}
+          </div>
+        </Card>
+        <Card>
+          <Label>What stopped it</Label>
+          <div className="mt-3 space-y-2">
+            {b.stops.map(s => <Bar key={s.reason} label={STOPS[s.reason] ?? s.reason} value={s.n} max={b.stops[0]!.n} right={String(s.n)} />)}
+            {!b.stops.length && <Empty />}
+          </div>
+        </Card>
+      </div>
+      <Card><Label>UI check results</Label><Criteria counts={d.quality.criteria} /></Card>
+    </div>
+  );
+}
+
+function Results({ d }: { d: Dashboard }) {
+  return (
+    <div className="space-y-4">
+      <TimeFlow outcomes={d.outcomes} />
+      <div className="grid gap-4 lg:grid-cols-2">
+        <Card>
+          <Label>From ticket to merge</Label>
+          <div className="mt-3 space-y-2">
+            {[['Started', d.jobs.started], ['Plan written', d.jobs.planned], ['Pull request opened', d.jobs.withPr], ['Merged', d.jobs.merged]].map(([label, n]) => (
+              <Bar key={label as string} label={label as string} value={n as number} max={d.jobs.started} right={`${n} · ${pct(n as number, d.jobs.started)}%`} />
+            ))}
+          </div>
+          <p className="mt-3 border-t border-ink-200 pt-2 text-xs text-ink-500">
+            <b className="text-ink-900">{d.jobs.done}</b> done · <b className="text-ink-900">{d.jobs.cancelled}</b> cancelled · <b className="text-ink-900">{d.jobs.open}</b> open
+            {d.jobs.hoursToDone !== null && <> · <b className="text-ink-900">{Math.round(d.jobs.hoursToDone)} h</b> from start to done</>}
+          </p>
+        </Card>
+        <Card>
+          <Label>Where it went · API value by stage</Label>
+          <div className="mt-3 space-y-2">
+            {d.stages.map(s => <Bar key={s.stage} label={STAGE_NAMES[s.stage] ?? s.stage} value={s.usd} max={d.stages[0]?.usd ?? 0} right={dollars(s.usd)} color="var(--color-chart-2)" />)}
+            {!d.stages.length && <Empty />}
+          </div>
+        </Card>
+      </div>
+      <div className="grid gap-4 lg:grid-cols-[2fr_1fr_1fr]">
+        <Card>
+          <Label>By repository · done of started, API value</Label>
+          <div className="mt-3 space-y-2">
+            {d.repos.map(r => <Bar key={r.id} label={r.name} value={r.done} max={r.started} right={`${r.done}/${r.started} · ${dollars(r.usd)}`} />)}
+            {!d.repos.length && <Empty />}
+          </div>
+        </Card>
+        <Card>
+          <div className="flex items-center gap-3">
+            <Ring value={pct(d.quality.firstPlans, d.quality.plans)} />
+            <div>
+              <p className="text-sm font-semibold text-ink-900">Plans approved as first written</p>
+              <p className="text-xs text-ink-500">{d.quality.firstPlans} of {d.quality.plans}; the rest were revised from the chat.</p>
+            </div>
+          </div>
+        </Card>
+        <Tile label="Sent back to fix" value={String(d.quality.sendBacks)} note={d.jobs.done ? `${(d.quality.sendBacks / d.jobs.done).toFixed(1)} per finished job` : ''} />
+      </div>
+    </div>
+  );
+}
 
 function Tile({ label, value, note }: { label: string; value: string; note: string }) {
   return (
@@ -185,24 +262,6 @@ function Tile({ label, value, note }: { label: string; value: string; note: stri
   );
 }
 
-function Legend({ items }: { items: Array<{ label: string; color: string }> }) {
-  return (
-    <div className="flex flex-wrap gap-3 text-xs text-ink-600">
-      {items.map(i => <span key={i.label} className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-sm" style={{ background: i.color }} />{i.label}</span>)}
-    </div>
-  );
-}
-
-function Bar({ label, value, max, right, color = 'var(--color-chart-1)' }: { label: string; value: number; max: number; right: string; color?: string }) {
-  return (
-    <div className="grid grid-cols-[minmax(0,9rem)_1fr_auto] items-center gap-3 text-xs">
-      <span className="truncate text-ink-700" title={label}>{label}</span>
-      <div className="h-2.5 rounded-full bg-ink-100"><div className="h-2.5 rounded-full" style={{ width: `${pct(value, max)}%`, background: color }} /></div>
-      <span className="text-right text-ink-500">{right}</span>
-    </div>
-  );
-}
-
 function Spark({ values }: { values: number[] }) {
   const max = Math.max(1, ...values);
   const w = 300, h = 48;
@@ -211,50 +270,6 @@ function Spark({ values }: { values: number[] }) {
     <svg viewBox={`0 0 ${w} ${h}`} className="mt-3 h-12 w-full" preserveAspectRatio="none" aria-hidden>
       <polyline points={points} fill="none" stroke="var(--color-chart-1)" strokeWidth="2" vectorEffect="non-scaling-stroke" strokeLinejoin="round" />
     </svg>
-  );
-}
-
-function DailyBars({ d }: { d: Dashboard }) {
-  const [hover, setHover] = useState<number | null>(null);
-  const series = modelSeries(d);
-  const totals = d.daily.map(x => Object.values(x.output).reduce((a, b) => a + b, 0));
-  const max = Math.max(1, ...totals);
-  const H = 160, W = 100 / d.daily.length;
-  const shown = hover === null ? null : d.daily[hover]!;
-  const busiest = totals.indexOf(Math.max(...totals));
-  return (
-    <div className="relative mt-3" onMouseLeave={() => setHover(null)}>
-      <svg role="img" aria-label={`Output tokens per day, by model. Busiest day ${shortDate(d.daily[busiest]?.day ?? d.to)}: ${tokens(totals[busiest] ?? 0)}.`}
-        viewBox={`0 0 100 ${H}`} preserveAspectRatio="none" className="h-40 w-full">
-        {[0.25, 0.5, 0.75].map(f => <line key={f} x1="0" x2="100" y1={H * f} y2={H * f} stroke="var(--color-ink-200)" strokeWidth="1" vectorEffect="non-scaling-stroke" />)}
-        {d.daily.map((x, i) => {
-          let y = H;
-          return (
-            <g key={x.day} data-day={x.day} onMouseEnter={() => setHover(i)}>
-              <rect x={i * W} y="0" width={W} height={H} fill={hover === i ? 'var(--color-ink-100)' : 'transparent'} />
-              {series.filter(s => s.of(x.output)).map(s => {
-                const h = (s.of(x.output) / max) * (H - 4);
-                y -= h;
-                return <rect key={s.label} x={i * W + W * 0.15} y={y} width={W * 0.7} height={Math.max(h - 0.6, 0.5)} fill={s.color} />;
-              })}
-            </g>
-          );
-        })}
-      </svg>
-      <div className="mt-1 flex justify-between text-[11px] text-ink-400">
-        <span>{shortDate(d.daily[0]?.day ?? d.from)}</span><span>peak {tokens(max)}</span><span>{shortDate(d.daily.at(-1)?.day ?? d.to)}</span>
-      </div>
-      {shown && (
-        <div role="tooltip" className="pointer-events-none absolute top-0 z-10 rounded-md border border-ink-200 bg-white px-3 py-2 text-xs shadow-md"
-          style={{ left: `min(calc(${((hover! + 0.5) / d.daily.length) * 100}% + 8px), calc(100% - 11rem))` }}>
-          <p className="font-semibold text-ink-900">{new Date(`${shown.day}T12:00:00Z`).toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' })}</p>
-          {series.filter(s => s.of(shown.output)).map(s => (
-            <p key={s.label} className="flex items-center gap-1.5 text-ink-600"><span className="h-2 w-2 rounded-sm" style={{ background: s.color }} />{s.label} {tokens(s.of(shown.output))}</p>
-          ))}
-          <p className="text-ink-600">{dollars(shown.usd)} · {shown.finished} job{shown.finished === 1 ? '' : 's'} finished</p>
-        </div>
-      )}
-    </div>
   );
 }
 

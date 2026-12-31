@@ -69,7 +69,7 @@ export type JobEventBody =
   | { type: 'pull_request.comments_read'; comments: PrComment[] }
   | { type: 'pull_request.comments_requested' }
   | { type: 'pull_request.replied'; round: number; replies: PrReplyResult[] }
-  | { type: 'cost.recorded'; provider: string; model: string; usd: number; source: 'reported' | 'estimated'; inputTokens: number; outputTokens: number; cachedTokens: number }
+  | { type: 'cost.recorded'; provider: string; model: string; usd: number; source: 'reported' | 'estimated'; inputTokens: number; outputTokens: number; cachedTokens: number; /** Work outside a phase run: the session of a browser check or a look (plan 80). */ stage?: 'ui_check' }
   | { type: 'lease.released'; reason: 'released' | 'expired' | 'handover' }
   | { type: 'job.cancelled' }
   /** `fromLook`: the look in Chrome whose settled criteria made this revision of the check (plan 68). */
@@ -172,7 +172,7 @@ export const JobEventSchema: z.ZodType<JobEvent> = z.discriminatedUnion('type', 
   e('pull_request.comments_read', { comments: z.array(PrCommentSchema).max(PR_COMMENTS_MAX) }),
   e('pull_request.comments_requested', {}),
   e('pull_request.replied', { round: z.number().int().min(2), replies: z.array(PrReplyResultSchema).max(PR_COMMENTS_MAX) }),
-  e('cost.recorded', { provider: str, model: str, usd: nonneg, source: z.enum(['reported', 'estimated']), inputTokens: nonneg, outputTokens: nonneg, cachedTokens: nonneg }),
+  e('cost.recorded', { provider: str, model: str, usd: nonneg, source: z.enum(['reported', 'estimated']), inputTokens: nonneg, outputTokens: nonneg, cachedTokens: nonneg, stage: z.literal('ui_check').optional() }),
   e('lease.released', { reason: z.enum(['released', 'expired', 'handover']) }),
   e('job.cancelled', {}),
   e('ui_check.recorded', { artifactId: str.min(1), commit: str.min(1), passed: z.number().int().nonnegative(), failed: z.number().int().nonnegative(), notChecked: z.number().int().nonnegative(), fromLook: str.min(1).optional() }),

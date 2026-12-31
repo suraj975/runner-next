@@ -1,14 +1,18 @@
+import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import * as pty from 'node-pty';
 import WebSocket from 'ws';
-import { claudeCommand, codexMcpArgs, codexPermissionArgs, parseCodexModel, toClaudeCliArgs } from '@runner-next/providers';
+import { claudeCommand, codexMcpArgs, codexPermissionArgs, parseCodexModel, savedCost, toClaudeCliArgs } from '@runner-next/providers';
 import { isMaker, type JobState, type ProviderName, type RepoProfile } from '@runner-next/core';
 import type { ControlPlaneClient } from './client.js';
 import type { RunnerConfig } from './config.js';
 import { encodeHookConfig } from './policy-hook.js';
 import { win } from './windows/load.js';
 import { DESIGN_CRITERION, designGuide } from './design-check.js';
+import { WAIT_FOR_PAGE } from './browser-mcp.js';
+import type { PhaseContext } from './prompts.js';
+import { wordsForCheck, type OperatorWords } from './operator-words.js';
 
 export interface TerminalSpec { file: string; args: string[]; env: Record<string, string> }
 
@@ -21,6 +25,8 @@ export interface TerminalRequest {
   allowedDomains: string[];
   /** `ui_check`: a fresh Claude session that checks the preview in the operator's Chrome, not the job's session; `browser_question`: one that answers a phase's question there (plan 52). */
   purpose?: 'session' | 'ui_check' | 'browser_question';
+  /** The id a fresh browser session of Claude Code gets, by which its cost is found after it (plan 80). */
+  newSessionId?: string;
   /** Where the process starts; the worktree unless set. */
   cwd?: string;
   /** `readDir`: the job's attachments folder, which the session may read for the design images. `browser`: the operator's Chrome, or a tab of the desktop app's browser through the `browser` MCP server (plan 53). */
@@ -73,7 +79,7 @@ export const APP_BROWSER_DOWNLOADS = 'A download needs no dialog: the file saves
   + 'If no such line comes, take a snapshot and look once more before you call the download failed. You may Read the saved file.';
 
 /** What the UI check session is told: the criteria, every running preview by name and address, how to log in, and how to report. */
-export function uiCheckBrief(a: { ticketKey: string; jobId: string; apps: Array<{ name: string; url: string }>; criteria: string[]; testLogin: boolean; designImages?: string[]; browser?: SessionBrowser }): string {
+export function uiCheckBrief(a: { ticketKey: string; jobId: string; apps: Array<{ name: string; url: string }>; criteria: string[]; testLogin: boolean; designImages?: string[]; browser?: SessionBrowser; /** The last check of the job and what changed since (plan 79). */ round?: PhaseContext['uiCheckRound']; words?: OperatorWords[] }): string {
   const design = a.designImages?.length ? a.designImages : null;
   const criteria = [...a.criteria, ...(design ? [DESIGN_CRITERION] : [])];
   const app = a.browser === 'app';
@@ -82,6 +88,7 @@ export function uiCheckBrief(a: { ticketKey: string; jobId: string; apps: Array<
     : 'For each criterion you could see, take one screenshot with save_to_disk true and give the saved path the tool returns in that criterion\'s screenshots; send no image bytes.';
   const several = a.apps.length > 1;
   const origins = [...new Set(a.apps.map(p => new URL(p.url).origin))];
+  const words = wordsForCheck(a.words ?? []);
   return [
     ...(several
       ? [`Check ticket ${a.ticketKey} in the browser. This job's apps are running (job id ${a.jobId}):`, ...a.apps.map(p => `- ${p.name}: ${p.url}`), 'Check each criterion on the app it belongs to.']
@@ -91,11 +98,13 @@ export function uiCheckBrief(a: { ticketKey: string; jobId: string; apps: Array<
     ...criteria.map((c, i) => `${i + 1}. ${c}`),
     '',
     ...(design ? [designGuide(design), `Read the ticket with job_artifact (jobId ${a.jobId}, kind ticket_context) to know what each image is for.`, ''] : []),
+    ...notReachedBrief(criteria, a.round),
+    ...(words ? [words, ''] : []),
     'How:',
     app
       ? `- Use the browser tools. A tab is open for you in the operator's app browser: open pages in it with navigate_page. Open only ${origins.join(' and ')}; do not visit any other site.`
       : `- Use Claude in Chrome. Open only ${origins.join(' and ')}; do not visit any other site.`,
-    ...(app ? [`- ${APP_BROWSER_DOWNLOADS}`] : []),
+    ...(app ? [`- ${WAIT_FOR_PAGE}`, `- ${APP_BROWSER_DOWNLOADS}`] : []),
     '- If you cannot check at all, do not call job_submit_ui_check: call job_ui_check_blocked once with jobId, a reason and one line of detail, then stop. The reasons:',
     app ? '  chrome_not_connected: you have no browser tools, or they answer that the tab is gone.' : '  chrome_not_connected: you have no Claude in Chrome tools, or no browser is connected.',
     app ? '  sign_in_needed: a sign-in page you cannot pass; name its host in the detail and say that the app browser is not signed in there.' : '  sign_in_needed: a sign-in page you cannot pass; name its host in the detail.',
@@ -114,8 +123,26 @@ export function uiCheckBrief(a: { ticketKey: string; jobId: string; apps: Array<
   ].join('\n');
 }
 
+/** What the last check of this job could not reach, so this one does not spend its time on the same (plan 79). */
+function notReachedBrief(criteria: string[], round: PhaseContext['uiCheckRound'] | undefined): string[] {
+  if (!round?.previous) return [];
+  const last = JSON.parse(round.previous) as { commit: string; criteria: Array<{ criterion: string; status: string; observed: string }> };
+  const missed = last.criteria.filter(c => c.status === 'not_checked' && criteria.includes(c.criterion));
+  if (missed.length === 0) return [];
+  return [
+    `The last browser check (commit ${last.commit.slice(0, 7)}) could not check these, for the reason in brackets:`,
+    ...missed.map(c => `- ${c.criterion} (${c.observed.replace(/\s+/g, ' ').trim()})`),
+    `Files changed since then: ${round.changedFiles.join(', ') || 'none'}`,
+    'Do not try one of these again when its reason still holds: report it not_checked with that reason. Try it when the reason was of the moment (a page that did not load, a sign-in, data that was missing), when a changed file bears on it, or when it was left out because the operator asked. '
+      + 'Check every other criterion again, also one that passed.',
+    '',
+  ];
+}
+
 /** Another maker's session has no claude.ai sign-in, which a remote-controlled one needs. */
 const remote = (r: TerminalRequest, name: string): string[] => isMaker(r.provider) ? [] : ['--remote-control', name];
+
+const sessionId = (r: TerminalRequest): string[] => r.newSessionId ? ['--session-id', r.newSessionId] : [];
 
 /** A fresh Claude session in the operator's Chrome or the app browser, allowed only the job's read tools, the check tool and the browser. */
 export function claudeUiCheck(r: TerminalRequest): TerminalSpec {
@@ -126,7 +153,7 @@ export function claudeUiCheck(r: TerminalRequest): TerminalSpec {
     args: [
       '--setting-sources', '', '--strict-mcp-config', '--mcp-config', r.uiCheck.mcpConfigPath,
       ...(browser === 'chrome' ? ['--chrome'] : []), ...remote(r, `${r.job.ticketKey} UI check`),
-      ...browserPermissions(r.uiCheck, UI_CHECK_TOOLS),
+      ...sessionId(r), ...browserPermissions(r.uiCheck, UI_CHECK_TOOLS),
       '--model', r.model,
       '--append-system-prompt', CHECK_ROLE,
       r.uiCheck.brief,
@@ -146,7 +173,7 @@ export function claudeBrowserQuestion(r: TerminalRequest): TerminalSpec {
     args: [
       '--setting-sources', '', '--strict-mcp-config', '--mcp-config', r.uiCheck.mcpConfigPath,
       ...(browser === 'chrome' ? ['--chrome', ...remote(r, `${r.job.ticketKey} Chrome question`)] : remote(r, `${r.job.ticketKey} browser question`)),
-      ...browserPermissions(r.uiCheck, BROWSER_QUESTION_TOOLS),
+      ...sessionId(r), ...browserPermissions(r.uiCheck, BROWSER_QUESTION_TOOLS),
       '--model', r.model,
       '--append-system-prompt', QUESTION_ROLE,
       r.uiCheck.brief,
@@ -274,7 +301,8 @@ export function redraw(term: { cols: number; rows: number; resize(cols: number, 
  * With `idleMs`, a terminal that writes nothing for that long is ended as `stalled`.
  */
 export async function runTerminal(d: TerminalDeps, r: TerminalRequest & { generation: number; idleMs?: number; startMs?: number }): Promise<TerminalEnd> {
-  const spec = d.spec(r);
+  const newSessionId = r.uiCheck && r.provider !== 'codex' ? randomUUID() : undefined;
+  const spec = d.spec(newSessionId ? { ...r, newSessionId } : r);
   const spawnTerminal = win()?.spawnTerminal ?? pty.spawn;
   const term = spawnTerminal(spec.file, spec.args, { name: 'xterm-256color', cols: 120, rows: 32, cwd: r.cwd ?? r.worktree, env: spec.env });
   let exited: number | null = null;
@@ -340,5 +368,17 @@ export async function runTerminal(d: TerminalDeps, r: TerminalRequest & { genera
     await d.client.report(r.job.id, r.generation, null, [{ type: 'terminal.detached', reason: 'exited' }]).catch(() => {});
   }
   d.log(`job ${r.job.id}: terminal ${result}`);
+  if (newSessionId) await recordCost(d, r, newSessionId, spec.env);
   return result;
+}
+
+/** What a browser session cost, as Claude Code saved it when it ended; for another maker's model that price is a guess, as in a phase. */
+async function recordCost(d: TerminalDeps, r: TerminalRequest & { generation: number }, sessionId: string, env: Record<string, string>): Promise<void> {
+  const saved = savedCost(sessionId, env);
+  if (!saved) return d.log(`job ${r.job.id}: the browser session ${sessionId} left no cost`);
+  const priced = r.provider === 'claude';
+  await d.client.report(r.job.id, r.generation, null, [{
+    type: 'cost.recorded', stage: 'ui_check', provider: r.provider, model: r.model, usd: priced ? saved.usd : 0, source: priced ? 'reported' : 'estimated',
+    inputTokens: saved.inputTokens, outputTokens: saved.outputTokens, cachedTokens: saved.cachedTokens,
+  }]).catch(e => d.log(`job ${r.job.id}: the browser session's cost was not recorded: ${e instanceof Error ? e.message : String(e)}`));
 }

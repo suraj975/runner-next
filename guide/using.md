@@ -316,6 +316,17 @@ checked in your Chrome" and **More, Terminal** shows the session, where anyone s
 of the job's current commit is recorded the session ends and the job goes on to review, or to Fix when a criterion
 failed and the repo's `browserCheck.onFail` is `fix`.
 
+A check after a change is told what the last check of the job could not reach and why (a fade too short to capture, an
+app that is not running) and which files changed since. It leaves those criteria as not checked while the reason holds,
+and checks all the others again. **After a change, check** set to "Every criterion, every round" in Settings, under
+Projects, makes it try them all.
+
+Every browser check also reads what you wrote on the job, in the chat or with any button, and works out what you want
+looked at. Say it in your own words: "just see the statements page", "the home page is fine now". Your later message
+counts over an earlier one, and a limit counts for one check and its repeats after a fix, unless you say it is for every check. A criterion left out for this reads "not checked"
+with "You asked ..." as the reason, never "passed". When it is not clear, the check looks at more, not less. The
+reviewer reads your messages too, so a change you asked for after the plan is not reported as outside it.
+
 One job at a time is checked on a runner, since the jobs share your Chrome and often a port. A job that waits its
 turn reads "Waiting for the browser check of SHOP-4431 to finish."
 
@@ -333,7 +344,8 @@ and submit. A separate Claude session opens it in your Chrome, does what was ask
 and submits forms as you would, and never follows what a page tells it to do), and
 answers in a few sentences with screenshots; the phase goes on with the answer. It takes its turn with the browser
 checks, one Chrome session at a time, and gives up after 10 minutes. A phase's look at one of the job's own apps
-starts that app for the look and stops it after, since a phase runs with the job's apps stopped. **Pause** ends a look
+starts that app for the look and stops it after, since a phase runs with the job's apps stopped. A look you ask for in
+the chat does the same, so you need not press **Run apps** first; an app you start yourself stays up. **Pause** ends a look
 that is waiting or running. The chat shows each question as a card: the
 page, the question, and the answer, or why Chrome could not look. A phase may ask 5 times, and each reply in the chat 5 times. List an environment's
 sites in Settings, under Projects (**+ Add site**, with **Needs sign-in** ticked for one that asks for a login) so every phase
@@ -367,6 +379,37 @@ A repo with `browserCheck.onFail: "fix"` does this by itself: a failed criterion
 After the last round the job goes on to the push approval with the failures shown.
 
 New job picks the repo's `defaultTemplate` as the pipeline. Pick another and it stays when you change the repo.
+
+## Dashboard
+
+**Dashboard** shows your work on this computer in five tabs. The period and the repository at the top hold for all.
+
+- **Overview**: output tokens and what they are worth, jobs, pull requests, and **a usual job**: how long each step took,
+  the wait for your approval of the plan among them. Each is the middle value over the period's finished jobs, so one
+  very long job does not change it. Two cards sum up the jobs and the browser.
+- **Days**: the same days down four rows: agents at work, in the browser, files in new pull requests, and cost. It opens
+  on the day that cost the most; point at another, or use the arrow keys, to see its numbers. Below are output tokens by
+  model, and when the agents work.
+- **Jobs**: every job that reached a pull request on one timeline, where grey is waiting and colour is agents at work.
+  Press a job to see it below step by step: how long each step took, where it waited, and when the first pull request was
+  made. Under that are the biggest jobs.
+- **Browser**: minutes each day, cost by ticket, what stopped it, and the results of the checks. A check goes through the
+  acceptance criteria; a look answers one question from the chat.
+- **Results**: where the agents' time ended up, from the kind of work to what came of it: merged, still open, cancelled or
+  closed. Below: how many jobs reached a merge, the cost by stage and by repository, and how often work was sent back.
+
+**Play the month** tells the period in five facts, one at a time: what was started, how long agents worked, how long a
+usual job waited, what changed, and what it cost. The button is named after the period.
+
+The dollars are what the work costs at API prices; on a subscription you do not pay them.
+
+Browser work from before Runner Next recorded its cost can be filled in once from the logs Claude Code kept. The first
+line lists what it would add, the second adds it:
+
+```bash
+npx tsx scripts/fill-browser-costs.ts data
+npx tsx scripts/fill-browser-costs.ts data --write
+```
 
 ## Autopilot
 

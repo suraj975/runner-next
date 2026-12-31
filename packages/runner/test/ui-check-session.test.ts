@@ -111,4 +111,29 @@ describe('the UI check session', () => {
     expect(b).toContain('source "app-browser"');
     expect(uiCheckBrief({ ticketKey: 'ABC-1', jobId: 'j1', testLogin: false, browser: 'app', apps: [{ name: 'admin', url: 'http://localhost:5055/' }], criteria: ['c'] })).toMatch(/No test login is set/);
   });
+
+  it('in the app browser the session waits for the page to settle, never for made-up text (plan 79)', () => {
+    const a = { ticketKey: 'ABC-1', jobId: 'j1', testLogin: true, apps: [{ name: 'admin', url: 'http://localhost:5055/' }], criteria: ['c'] };
+    expect(uiCheckBrief({ ...a, browser: 'app' })).toMatch(/call wait_until_settled before you look.*[Nn]ever wait for made-up text/);
+    expect(uiCheckBrief(a)).not.toContain('wait_until_settled');
+  });
+
+  it('a check after a change is told what the last one could not reach and why, and checks the rest again (plan 79)', () => {
+    const a = { ticketKey: 'ABC-1', jobId: 'j1', testLogin: true, apps: [{ name: 'admin', url: 'http://localhost:5055/' }], criteria: ['The pop-up fades', 'Search needs both dates', 'Nothing else changed'] };
+    const previous = JSON.stringify({ commit: 'abcdef1234', criteria: [
+      { criterion: 'The pop-up fades', status: 'not_checked', observed: 'The fade is too short\nto capture.' },
+      { criterion: 'Search needs both dates', status: 'passed', observed: 'ok' },
+      { criterion: 'A criterion the plan no longer has', status: 'not_checked', observed: 'gone' },
+    ] });
+    const b = uiCheckBrief({ ...a, round: { request: null, previous, changedFiles: ['src/Table.tsx'] } });
+    expect(b).toMatch(/last browser check \(commit abcdef1\) could not check these/);
+    expect(b).toContain('- The pop-up fades (The fade is too short to capture.)');
+    expect(b).not.toContain('A criterion the plan no longer has');
+    expect(b).toContain('Files changed since then: src/Table.tsx');
+    expect(b).toMatch(/Check every other criterion again, also one that passed/);
+    expect(b).not.toContain('Search needs both dates (');
+    const none = JSON.stringify({ commit: 'abcdef1234', criteria: [{ criterion: 'Search needs both dates', status: 'passed', observed: 'ok' }] });
+    expect(uiCheckBrief({ ...a, round: { request: null, previous: none, changedFiles: [] } })).toBe(uiCheckBrief(a));
+    expect(uiCheckBrief({ ...a, round: null })).toBe(uiCheckBrief(a));
+  });
 });

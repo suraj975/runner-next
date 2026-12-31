@@ -469,7 +469,12 @@ export async function runAgentPhase(deps: AgentPhaseDeps, a: {
   const fresh = a.phase.session === 'fresh';
 
   let busy = false;
+  /** The agent was told to stop and has not been told to go on. */
   let paused = false;
+  /** What the job says now; it can be resumed while the agent is still stopping. */
+  let onHold = false;
+  /** The interrupted turn has not ended yet: what is sent now would be lost with it, and its end is not a failure. */
+  let stopping = false;
   const send = async (message: string) => {
     await session.send(message);
     busy = true;
@@ -521,15 +526,18 @@ export async function runAgentPhase(deps: AgentPhaseDeps, a: {
     }
     // The operator takes the session over in a terminal: this phase run stops and resumes later in the same conversation.
     if (job.status === 'paused' && job.terminal && job.terminal.purpose !== 'browser_question') return false;
-    if (job.status === 'paused') {
+    onHold = job.status === 'paused';
+    if (onHold) {
       if (!paused) {
         paused = true;
         looks.abort();
         looks = new AbortController();
+        stopping = busy;
         await session.interrupt();
       }
       return true;
     }
+    if (stopping) return true;
     // Another agent for this phase cannot take over a live session; it starts with the next phase run, with a hand-off.
     const next = agentFor(job, a.phase);
     if (next.provider === live.provider && next.model !== live.model) {
@@ -570,7 +578,7 @@ export async function runAgentPhase(deps: AgentPhaseDeps, a: {
       if (next.kind === 'poll') {
         lastPoll = Date.now();
         if (!await poll()) return finish({ kind: 'aborted' });
-        if (paused || question || looking > 0 || !busy) lastHeard = Date.now();
+        if (onHold || question || looking > 0 || !busy) lastHeard = Date.now();
         else if (stallMs > 0 && Date.now() - lastHeard >= stallMs) {
           if (nudged) {
             return finish({ kind: 'failed', reason: 'stalled', detail: `no activity for ${Math.round(2 * stallMs / 60_000)} minute(s) after one nudge` });
@@ -592,6 +600,7 @@ export async function runAgentPhase(deps: AgentPhaseDeps, a: {
       if (ev.type !== 'turn_end') continue;
 
       busy = false;
+      stopping = false;
       if (ev.usage) {
         await report([{
           type: 'cost.recorded', provider: deps.adapter.name, model: ev.usage.model, usd: ev.usage.usd ?? 0,

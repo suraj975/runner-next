@@ -105,7 +105,7 @@ export function App() {
         {route.page === 'board' && <BoardPage query={route.q} />}
         {route.page === 'job' && <JobPage key={route.id} id={route.id} {...(route.file ? { file: route.file } : {})} />}
         {route.page === 'sessions' && <SessionsPage id={route.id} file={route.file} />}
-        {route.page === 'dashboard' && <DashboardPage />}
+        {route.page === 'dashboard' && <DashboardPage tab={route.tab} />}
         {route.page === 'key' && <KeyPage key={route.key} ticketKey={route.key} />}
         {route.page === 'new' && <NewJobPage key={route.ticket} ticket={route.ticket} />}
         {route.page === 'settings' && <SettingsPage section={route.section} attention={attention} />}

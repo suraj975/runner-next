@@ -1,6 +1,9 @@
 import { useEffect, useState } from 'react';
 import { settingsSection, type SettingsSection } from './settings-sections';
 
+export const DASHBOARD_TABS = ['overview', 'days', 'jobs', 'browser', 'results'] as const;
+export type DashboardTab = typeof DASHBOARD_TABS[number];
+
 export type Route =
   | { page: 'board'; q: string }
   | { page: 'job'; id: string; file?: string }
@@ -8,7 +11,7 @@ export type Route =
   | { page: 'key'; key: string }
   | { page: 'new'; ticket: string }
   | { page: 'settings'; section: SettingsSection | null }
-  | { page: 'dashboard' }
+  | { page: 'dashboard'; tab: DashboardTab }
   | { page: 'signIn'; code: string };
 
 /** The pages Settings took over, so a saved link still opens the right place. */
@@ -27,7 +30,8 @@ export function parseRoute(hash: string): Route {
   if (MOVED[path]) return { page: 'settings', section: MOVED[path] };
   const settings = /^\/settings(?:\/([^/]+))?$/.exec(path);
   if (settings) return { page: 'settings', section: settingsSection(settings[1] ?? '') };
-  if (path === '/dashboard') return { page: 'dashboard' };
+  const dashboard = /^\/dashboard(?:\/([^/]+))?$/.exec(path);
+  if (dashboard) return { page: 'dashboard', tab: DASHBOARD_TABS.find(t => t === dashboard[1]) ?? 'overview' };
   if (path === '/sign-in') return { page: 'signIn', code: param('code') };
   return { page: 'board', q: param('q') };
 }
@@ -44,6 +48,7 @@ export function useRoute(): Route {
 
 export const go = (path: string) => { window.location.hash = path; };
 
+export const dashboardPath = (tab: DashboardTab) => tab === 'overview' ? '/dashboard' : `/dashboard/${tab}`;
 export const boardPath = (q: string) => q ? `/?q=${encodeURIComponent(q)}` : '/';
 export const sessionPath = (id: string) => `/sessions/${encodeURIComponent(id)}`;
 export const newJobPath = (ticket: string) => `/new?ticket=${encodeURIComponent(ticket)}`;

@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { modelName } from '@runner-next/core';
 import type { Db } from './db.js';
+import { jobWork } from './job-work.js';
 
 /** Plan 67, board 44: the person's work on this board, from what is already recorded. */
 const Query = z.object({
@@ -65,7 +66,7 @@ export function registerDashboardRoutes(app: FastifyInstance, deps: { db: Db; cl
 
     // Work outside a stage, most of it the job chat's replies, is `chat`.
     const stages = all<{ stage: string; usd: number; output: number }>(`
-      SELECT coalesce(p.phase_id, 'chat') stage, sum(c.usd) usd, sum(c.output_tokens) output FROM costs c LEFT JOIN phase_runs p ON p.id = c.phase_run_id
+      SELECT coalesce(c.stage, p.phase_id, 'chat') stage, sum(c.usd) usd, sum(c.output_tokens) output FROM costs c LEFT JOIN phase_runs p ON p.id = c.phase_run_id
       WHERE c.created_at >= ? AND c.${inRepo} GROUP BY 1 HAVING sum(c.usd) > 0 OR sum(c.output_tokens) > 0 ORDER BY 2 DESC`, from, repo, repo);
     const repos = all<{ id: string; name: string; started: number; done: number; usd: number | null }>(`
       SELECT r.id, r.name, count(j.id) started, sum(j.status = 'done') done,
@@ -100,6 +101,7 @@ export function registerDashboardRoutes(app: FastifyInstance, deps: { db: Db; cl
       heat,
       quality: { firstPlans: plans.first ?? 0, plans: plans.plans, sendBacks, criteria },
       top: top.map(r => ({ ...r, usd: round(r.usd) })),
+      ...jobWork(deps.db, { from, now: now.toISOString(), repo, days: daily.map(d => d.day) }),
     };
   });
 }

@@ -31,7 +31,7 @@ describe('the chat is told which of the job\'s apps run (plan 69)', () => {
     expect(text).toContain('This job\'s apps on the operator\'s machine, running this job\'s code:');
     expect(text).toContain('- admin: running at http://localhost:5055/');
     expect(text).toContain('- portal: starting, not reachable yet');
-    expect(text).toContain('- api: not started; the operator starts it with Run apps on the job page');
+    expect(text).toContain('- api: not started; ask_browser at http://localhost:5057/ starts it for the look and stops it after. The operator starts it for themselves with Run apps on the job page');
   });
 
   it('says why an app failed, and says nothing for a repo with no apps', async () => {

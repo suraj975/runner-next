@@ -5,6 +5,7 @@ import type { PendingSecret } from './secrets.js';
 import type { ConnectorAnswer, ConnectorRequest } from './connector-requests.js';
 import type { SessionFile, SessionRequest, SessionWork } from './sessions.js';
 import type { ClaudeSetup } from './claude-setup.js';
+import type { OperatorWords } from './operator-words.js';
 
 export class ControlPlaneError extends Error {
   constructor(public readonly code: string, public readonly status: number, message: string) {
@@ -238,6 +239,11 @@ export class ControlPlaneClient {
   /** The builder phases' agent transcript, oldest first, for handing the job to another agent. */
   async transcript(jobId: JobId, generation: number): Promise<Array<{ seq: number; phaseId: string; kind: 'text' | 'tool_use' | 'tool_result'; payload: Record<string, unknown> }>> {
     return (await this.call<{ items: Array<{ seq: number; phaseId: string; kind: 'text' | 'tool_use' | 'tool_result'; payload: Record<string, unknown> }> }>('GET', `/runner/jobs/${jobId}/transcript?generation=${generation}`)).body.items;
+  }
+
+  /** What the operator wrote on the job, oldest first (plan 80). */
+  async operatorWords(jobId: JobId, generation: number): Promise<OperatorWords[]> {
+    return (await this.call<{ words: OperatorWords[] }>('GET', `/runner/jobs/${jobId}/words?generation=${generation}`)).body.words;
   }
 
   async activity(jobId: JobId, generation: number, phaseRunId: PhaseRunId | null, items: ActivityItem[]): Promise<void> {

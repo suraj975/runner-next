@@ -1,3 +1,4 @@
+import type { OperatorWords } from '../src/operator-words.js';
 import { replay, type MessageAttachment, type McpServer, type Skill, type JobState, type JobId, type PhaseRunId, type RepoProfile, RepoProfileSchema } from '@runner-next/core';
 import { ControlPlaneError, StaleLeaseError, type ActivityItem, type Inbox, type LatestArtifact } from '../src/client.js';
 import type { ControlPlaneClient } from '../src/client.js';
@@ -86,6 +87,10 @@ export class FakeClient {
   async proposeLesson(_j: JobId, _g: number, p: { text: string; source: string; why: string }): Promise<boolean> {
     this.lessonsProposed.push(p);
     return true;
+  }
+
+  async operatorWords(): Promise<OperatorWords[]> {
+    return [];
   }
 
   async inbox(): Promise<Inbox> {

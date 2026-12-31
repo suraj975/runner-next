@@ -4,7 +4,9 @@ import { z } from 'zod';
 import type { AgentAccount } from '@runner-next/core';
 import { AsyncQueue } from './queue.js';
 import { claudeCommand } from './claude-command.js';
-import { tmpdir } from 'node:os';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { AgentEvent, AgentSession, McpServerSpec, ModelInfo, PastMessage, PastSession, PlainSessionOptions, ProviderAdapter, SessionOptions } from './types.js';
 
 const READ_TOOLS = ['Read', 'Glob', 'Grep', 'Bash', 'TodoWrite'];
@@ -169,16 +171,32 @@ interface ResultLike {
 
 /**
  * The SDK reports `total_cost_usd` as a running total per query(), and a resumed session continues from
- * its saved total. The tracker converts it to per-turn cost. It lives as long as the runner process, so
- * after a runner restart the first turn of a resumed session also counts the earlier turns.
+ * its saved total. The tracker converts it to per-turn cost. It lives as long as the runner process; `resumed`
+ * gives it the saved total of a session it has not seen (plan 80).
  */
 export class CostTracker {
   private readonly last = new Map<string, number>();
+  resumed(sessionId: string, total: number): void {
+    if (!this.last.has(sessionId)) this.last.set(sessionId, total);
+  }
   delta(sessionId: string, total: number): number {
     const prev = this.last.get(sessionId) ?? 0;
     this.last.set(sessionId, total);
     return total >= prev ? total - prev : total;
   }
+}
+
+/** What Claude Code last saved in a session's own log about its cost, from the session's start; null when there is no log or no cost in it. */
+export function savedCost(sessionId: string, env: Record<string, string | undefined>): { usd: number; inputTokens: number; outputTokens: number; cachedTokens: number } | null {
+  const projects = join(env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude'), 'projects');
+  const log = existsSync(projects) ? readdirSync(projects).map(dir => join(projects, dir, `${sessionId}.jsonl`)).find(f => existsSync(f)) : undefined;
+  // A session that was killed can leave half a line.
+  const line = log && readFileSync(log, 'utf8').split('\n').reverse().find(l => l.startsWith('{"type":"cost-state"') && l.endsWith('}'));
+  if (!line) return null;
+  const s = JSON.parse(line) as { totalCostUSD: number; modelUsage: Record<string, { inputTokens: number; outputTokens: number; cacheReadInputTokens: number }> };
+  const models = Object.values(s.modelUsage);
+  const sum = (of: (m: typeof models[number]) => number) => models.reduce((n, m) => n + of(m), 0);
+  return { usd: s.totalCostUSD, inputTokens: sum(m => m.inputTokens), outputTokens: sum(m => m.outputTokens), cachedTokens: sum(m => m.cacheReadInputTokens) };
 }
 
 /**
@@ -214,6 +232,8 @@ export class ClaudeSession implements AgentSession {
   constructor(opts: Pick<SessionOptions, 'resumeSessionId' | 'model'>, options: Options, private readonly costs: CostTracker, private readonly priced = true) {
     this.id = opts.resumeSessionId;
     this.model = opts.model;
+    const before = opts.resumeSessionId ? savedCost(opts.resumeSessionId, options.env ?? process.env) : null;
+    if (before) costs.resumed(opts.resumeSessionId!, before.usd);
     this.q = query({ prompt: this.input, options });
     void this.pump();
   }

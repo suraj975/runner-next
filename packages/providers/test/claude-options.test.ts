@@ -1,6 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import { z } from 'zod';
-import { toClaudeOptions, toClaudeCliArgs, mapResult, usageLimitLine, ClaudeAdapter, CostTracker, claudeModels } from '../src/claude.js';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { toClaudeOptions, toClaudeCliArgs, mapResult, usageLimitLine, ClaudeAdapter, CostTracker, claudeModels, savedCost } from '../src/claude.js';
 import type { SessionOptions } from '../src/types.js';
 
 function options(over: Partial<SessionOptions> = {}): SessionOptions {
@@ -202,6 +205,35 @@ describe('CostTracker', () => {
     const t = new CostTracker();
     t.delta('s1', 0.5);
     expect(t.delta('s1', 0.02)).toBeCloseTo(0.02);
+  });
+});
+
+describe('what Claude Code saved about a session\'s cost (plan 80)', () => {
+  const saved = (lines: unknown[]) => {
+    const config = mkdtempSync(join(tmpdir(), 'rn-claude-'));
+    mkdirSync(join(config, 'projects', '-w'), { recursive: true });
+    writeFileSync(join(config, 'projects', '-w', 's1.jsonl'), lines.map(l => JSON.stringify(l) + '\n').join(''));
+    return { CLAUDE_CONFIG_DIR: config };
+  };
+  const state = (totalCostUSD: number) => ({ type: 'cost-state', sessionId: 's1', totalCostUSD, modelUsage: {
+    'claude-opus-5-6': { inputTokens: 50, outputTokens: 900, cacheReadInputTokens: 7000, cacheCreationInputTokens: 10, costUSD: 1 },
+    'claude-haiku-5-5': { inputTokens: 5, outputTokens: 100, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, costUSD: 0.1 } } });
+
+  it('is the last total in the session\'s own log, whichever folder it ran in', () => {
+    const env = saved([state(3.4), { type: 'user' }, state(17.88), { type: 'assistant' }]);
+    expect(savedCost('s1', env)).toEqual({ usd: 17.88, inputTokens: 55, outputTokens: 1000, cachedTokens: 7000 });
+    expect(savedCost('s2', env)).toBeNull();
+    expect(savedCost('s1', saved([{ type: 'user' }]))).toBeNull();
+    expect(savedCost('s1', { CLAUDE_CONFIG_DIR: '/nowhere' })).toBeNull();
+  });
+
+  it('is where a session resumed after a restart goes on from, so its earlier turns are not counted again', () => {
+    const t = new CostTracker();
+    t.resumed('s1', 17.88);
+    expect(t.delta('s1', 21.61)).toBeCloseTo(3.73);
+    // What this process has counted itself is newer than the log.
+    t.resumed('s1', 17.88);
+    expect(t.delta('s1', 22.61)).toBeCloseTo(1);
   });
 });
 

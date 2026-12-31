@@ -1310,14 +1310,16 @@ describe('runner end to end with the fake provider', { timeout: 120000 }, () => 
         await sleep(30000);
       }
       if (mode.startsWith('look ')) {
-        const [, questionId, url] = mode.split(' ');
+        const [, questionId, url, wait] = mode.split(' ');
+        await sleep(Number(wait ?? 0));
         await call('job_answer_browser_question', { questionId, answer: await fetch(url).then(r => r.text(), e => 'nothing there') });
         await sleep(30000);
       }
       if (mode === 'wait') while (!existsSync(go)) await sleep(20);
       // The session is ended as soon as its check is recorded, so its last line is written first.
       appendFileSync(log, JSON.stringify({ jobId, end: Date.now() }) + '\\n');
-      await call('job_submit_ui_check', { url: 'http://localhost/', source: 'claude-in-chrome', criteria: [{ criterion: 'b.txt shows', status: mode === 'fail' ? 'failed' : 'passed', observed: 'it shows' }], summary: 'all good' });
+      await call('job_submit_ui_check', { url: 'http://localhost/', source: 'claude-in-chrome', criteria: [{ criterion: 'b.txt shows', status: mode === 'fail' ? 'failed' : 'passed', observed: 'it shows' },
+        ...(mode === 'fail' ? [{ criterion: 'b.txt exists', status: 'not_checked', observed: 'no page lists files' }] : [])], summary: 'all good' });
     `);
     return {
       file, log, go,
@@ -1344,6 +1346,9 @@ describe('runner end to end with the fake provider', { timeout: 120000 }, () => 
     let request: Json = {};
     env.runner(adapter, { terminal: req => { request = req; return { file: process.execPath, args: [fake.file, req.uiCheck!.mcpConfigPath, req.job.id, 'submit', fake.log, fake.go], env: req.env }; } });
     const id = await createJob(env, { templateId: 'standard-ui' });
+    await waitFor(env, id, at('waiting', 'plan'), 'the plan');
+    await env.op('POST', `/jobs/${id}/commands`, { type: 'message', body: 'for me the list page is enough to look at' });
+    for (const end = Date.now() + 10_000; Date.now() < end && !(await events(env, id)).some(e => e.type === 'turn.ended'); await new Promise(r => setTimeout(r, 20)));
     await approveGate(env, id, 'plan');
     await waitFor(env, id, at('waiting', 'push_gate'), 'push gate', 45000);
     const log = await events(env, id);
@@ -1353,11 +1358,13 @@ describe('runner end to end with the fake provider', { timeout: 120000 }, () => 
     expect(types.slice(from + 1, from + 5)).toEqual(['preview.ready', 'terminal.attached', 'ui_check.recorded', 'terminal.detached']);
     expect(log[from + 2]).toMatchObject({ by: 'browser_check', purpose: 'ui_check', actor: { kind: 'system', id: 'browser_check' } });
     expect(request.uiCheck.brief).toContain(`running at http://localhost:${port}/`);
+    expect(request.uiCheck.brief).toContain('for me the list page is enough to look at');
     expect(log.filter(e => e.type === 'phase.failed')).toHaveLength(1);
     expect(adapter.sessions.some(x => x.opts.systemPrompt.includes('Current phase: ui_check'))).toBe(false);
     expect(fake.starts()).toHaveLength(1);
     const review = adapter.sessions.find(x => x.opts.systemPrompt.includes('Current phase: review'))!;
     expect(review.received.join('\n')).toContain('UI check in the browser');
+    expect(review.received.join('\n')).toContain('for me the list page is enough to look at');
   });
 
   it('with the desktop app running, the operator\'s check runs in a tab of the app browser, which is marked done after (plan 53)', async () => {
@@ -1428,7 +1435,9 @@ describe('runner end to end with the fake provider', { timeout: 120000 }, () => 
       environments: [{ name: 'UAT', browserCheck: 'operator', apps: [{ name: 'admin', command: `node -e "require('http').createServer((q, s) => s.end('admin')).listen(${port}, '127.0.0.1')"`, port }] }] } });
     const fake = fakeCheckSession();
     let fixing = false;
+    const checks: string[] = [];
     const adapter = new FakeAdapter(script({
+      analysis: () => [{ tool: 'submit_plan', input: { ...plan, acceptanceCriteria: ['b.txt shows', 'b.txt exists'] } }, { endTurn: { usd: 1 } }],
       implementation: (_o, received) => {
         fixing = received.some(m => m.includes('browser check'));
         return [{ write: { path: 'src/b.txt', content: fixing ? 'fixed\n' : 'b\n' } },
@@ -1436,8 +1445,11 @@ describe('runner end to end with the fake provider', { timeout: 120000 }, () => 
           { tool: 'submit_implementation_report', input: report }, { endTurn: { usd: 1 } }];
       },
     }));
-    env.runner(adapter, { terminal: req => ({ file: process.execPath, args: [fake.file, req.uiCheck!.mcpConfigPath, req.job.id,
-      req.purpose === 'browser_question' ? `look ${/questionId ([\w-]+)/.exec(req.uiCheck!.brief)![1]} http://localhost:${port}/` : fixing ? 'submit' : 'fail', fake.log, fake.go], env: req.env }) });
+    env.runner(adapter, { terminal: req => {
+      if (req.purpose === 'ui_check') checks.push(req.uiCheck!.brief);
+      return { file: process.execPath, args: [fake.file, req.uiCheck!.mcpConfigPath, req.job.id,
+        req.purpose === 'browser_question' ? `look ${/questionId ([\w-]+)/.exec(req.uiCheck!.brief)![1]} http://localhost:${port}/` : fixing ? 'submit' : 'fail', fake.log, fake.go], env: req.env };
+    } });
     const id = await createJob(env, { templateId: 'standard-ui' });
     await approveGate(env, id, 'plan');
     const done = await waitFor(env, id, at('waiting', 'push_gate'), 'push gate', 45000);
@@ -1446,6 +1458,43 @@ describe('runner end to end with the fake provider', { timeout: 120000 }, () => 
     expect(types.filter(t => t === 'job.sent_back')).toHaveLength(1);
     expect(types).not.toContain('event.rejected');
     expect(await portInUse(port)).toBe(false);
+    // The check after the fix leaves alone what the first one could not reach (plan 79).
+    expect(checks).toHaveLength(2);
+    expect(checks[0]).not.toContain('no page lists files');
+    expect(checks[1]).toContain('- b.txt exists (no page lists files)');
+    expect(checks[1]).toContain('Files changed since then: src/b.txt');
+  });
+
+  it('a look asked for in the chat starts the job\'s app and stops it after, but one the operator starts meanwhile stays (plan 80)', async () => {
+    env = await boot();
+    const port = await freePort();
+    await env.op('PUT', '/repos/repo-1', { profile: { path: env.repo, verify: [{ name: 'test', command: 'test -f src/b.txt' }],
+      environments: [{ name: 'UAT', apps: [{ name: 'admin', command: `node -e "require('http').createServer((q, s) => s.end('admin')).listen(${port}, '127.0.0.1')"`, port }] }] } });
+    const fake = fakeCheckSession();
+    // Long enough for the reconciling of the page's apps, which runs during a reply, to come by.
+    const lookMs = 2500;
+    env.runner(new FakeAdapter(script({ discussion: () => [{ tool: 'ask_browser', input: { url: `http://localhost:${port}/`, question: 'What does it say?' } }, { say: 'Looked' }, { endTurn: { usd: 0.1 } }] })), {
+      terminal: req => ({ file: process.execPath, args: [fake.file, req.uiCheck!.mcpConfigPath, req.job.id,
+        `look ${/questionId ([\w-]+)/.exec(req.uiCheck!.brief)![1]} http://localhost:${port}/ ${lookMs}`, fake.log, fake.go], env: req.env }),
+    });
+    const id = await createJob(env);
+    await approveGate(env, id, 'plan');
+    await waitFor(env, id, at('waiting', 'push_gate'), 'push gate');
+    const look = async (n: number, during: () => Promise<unknown> = async () => {}) => {
+      await env.op('POST', `/jobs/${id}/commands`, { type: 'message', body: 'Look at the new page' });
+      await waitFor(env, id, () => fake.starts().length === n, 'the look');
+      await during();
+      return (await waitFor(env, id, j => j.job.browserQuestions.length === n && ['answered', 'blocked'].includes(j.job.browserQuestions.at(-1)!.status) && !j.job.replying, 'the reply over', 20000)).job;
+    };
+    expect((await look(1)).browserQuestions.at(-1)).toMatchObject({ status: 'answered', answer: 'admin' });
+    expect(await portInUse(port)).toBe(false);
+
+    await look(2, () => env.op('POST', `/jobs/${id}/commands`, { type: 'previewStart', app: 'admin' }));
+    const after = await waitFor(env, id, j => j.job.previews.admin?.status === 'ready', 'the app on the page');
+    expect(after.job.browserQuestions.at(-1)).toMatchObject({ status: 'answered', answer: 'admin' });
+    expect(await portInUse(port)).toBe(true);
+    await env.op('POST', `/jobs/${id}/commands`, { type: 'previewStop', app: 'admin' });
+    for (const end = Date.now() + 5000; Date.now() < end && await portInUse(port); await new Promise(r => setTimeout(r, 50)));
   });
 
   it('two jobs whose Chrome check is due run one after the other, and the second says which job it waits for', async () => {

@@ -49,6 +49,7 @@ describe('the Chrome question session (plan 52)', () => {
     expect(spec.args).not.toContain('--chrome');
     expect(flag('--allowedTools')!.split(',')).toEqual(['mcp__runner-next__job_get', 'mcp__runner-next__job_artifact', 'mcp__runner-next__job_answer_browser_question', 'mcp__runner-next__job_browser_question_blocked', 'mcp__browser']);
     const b = browserQuestionBrief({ ticketKey: 'ABC-1', jobId: 'j1', questionId: 'q1', url: 'https://uat-admin.example.com/settings', question: 'Same icon?', testLogin: true, browser: 'app' });
+    expect(b).toMatch(/call wait_until_settled before you look/);
     expect(b).toMatch(/Use the browser tools\. A tab is open for you in the operator's app browser: open the page in it with navigate_page/);
     expect(b).toMatch(/Read a saved file when you need to see how the page looks/);
     expect(b).toMatch(/A download needs no dialog: the file saves by itself/);

@@ -10,6 +10,8 @@ export interface Dispatcher {
   claimNext(runnerId: string, repoIds: string[]): { state: JobState; generation: number } | null;
   releaseLease(jobId: JobId, generation: number, reason: 'released' | 'handover', actor: Actor): void;
   sweepExpiredLeases(): number;
+  /** A browser session's cost that was not recorded when it ran, dated when it did (plan 81). */
+  pastBrowserCost(jobId: JobId, at: string, cost: { model: string; usd: number; inputTokens: number; outputTokens: number; cachedTokens: number }): void;
 }
 
 export interface DispatcherDeps {
@@ -63,6 +65,7 @@ function commentAnswers(content: string): { commentAnswers: CommentAnswer[] } | 
 
 const FENCING = new Set(['stale_lease', 'stale_phase_run']);
 const SYSTEM: Actor = { kind: 'system', id: 'lease-sweeper' };
+const COST_FILL: Actor = { kind: 'system', id: 'browser-cost-fill' };
 
 export function createDispatcher(deps: DispatcherDeps): Dispatcher {
   const { store, leases, clock, onEvents } = deps;
@@ -86,6 +89,10 @@ export function createDispatcher(deps: DispatcherDeps): Dispatcher {
   }
 
   return {
+    pastBrowserCost(jobId, at, cost) {
+      store.transaction(() => commit(jobId, [{ jobId, at, actor: COST_FILL, phaseRunId: null, type: 'cost.recorded', stage: 'ui_check', provider: 'claude', source: 'reported', ...cost }]));
+    },
+
     operator(jobId, command, actor) {
       return store.transaction(() => {
         const id = command.type === 'createJob' ? command.jobId : jobId;

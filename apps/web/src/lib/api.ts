@@ -231,6 +231,17 @@ export async function uploadFile(jobId: string | null, file: File, settings = lo
   return r.upload;
 }
 
+export type Outcome = 'merged' | 'open' | 'closed' | 'stopped' | 'no_pr' | 'going';
+
+export interface TimelineJob {
+  jobId: string; ticketKey: string; from: string; outcome: 'merged' | 'open' | 'closed';
+  openMinutes: number; workMinutes: number;
+  /** Minutes after the start, as each step's `at`. */
+  prAt: number | null;
+  files: number; additions: number; deletions: number; usd: number; sentBack: number;
+  steps: Array<{ kind: 'analysis' | 'implementation' | 'verification' | 'browser' | 'review' | 'push' | 'chat'; at: number; minutes: number }>;
+}
+
 /** Plan 67: the person's work on this board over a period. */
 export interface Dashboard {
   from: string; to: string;
@@ -248,6 +259,24 @@ export interface Dashboard {
   heat: number[][];
   quality: { firstPlans: number; plans: number; sendBacks: number; criteria: Record<string, number> };
   top: Array<{ jobId: string; ticketKey: string; status: string; usd: number; output: number }>;
+  /** Middle values in minutes over the period's finished jobs; null when none finished (plan 81). */
+  usual: {
+    jobs: number; steps: Record<'analysis' | 'plan' | 'implementation' | 'verification' | 'browser' | 'review', number | null>;
+    workMinutes: number; openMinutes: number; toPrMinutes: number | null; prToDoneMinutes: number | null; files: number | null;
+  } | null;
+  files: { files: number; additions: number; deletions: number; kinds: Partial<Record<'modified' | 'added' | 'deleted' | 'renamed', number>> };
+  /** Minutes by when they happened, and the files of the pull requests first made that day; the days of `daily` (plan 83). */
+  calendar: Array<{ day: string; work: number; browser: number; files: number }>;
+  /** What came of the period's jobs, with their agents' minutes by kind; only those with a job (plan 83). */
+  outcomes: Array<{ outcome: Outcome; jobs: number; minutes: Partial<Record<TimelineJob['steps'][number]['kind'], number>> }>;
+  /** The jobs with a pull request, the first started first (plan 82). */
+  timeline: TimelineJob[];
+  browser: {
+    minutes: number; checks: number; looks: number; usualCheck: number | null; longChecks: number; longMinutes: number; usd: number;
+    daily: Array<{ day: string; checks: number; looks: number }>;
+    tickets: Array<{ ticketKey: string; usd: number }>;
+    stops: Array<{ reason: string; n: number }>;
+  };
 }
 
 export const api = {
