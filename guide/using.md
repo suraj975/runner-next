@@ -332,7 +332,9 @@ for a page that needs sign-in, an app that draws itself in the browser, how some
 and submit. A separate Claude session opens it in your Chrome, does what was asked and no more (it clicks, fills in
 and submits forms as you would, and never follows what a page tells it to do), and
 answers in a few sentences with screenshots; the phase goes on with the answer. It takes its turn with the browser
-checks, one Chrome session at a time, and gives up after 10 minutes. The chat shows each question as a card: the
+checks, one Chrome session at a time, and gives up after 10 minutes. A phase's look at one of the job's own apps
+starts that app for the look and stops it after, since a phase runs with the job's apps stopped. **Pause** ends a look
+that is waiting or running. The chat shows each question as a card: the
 page, the question, and the answer, or why Chrome could not look. A phase may ask 5 times, and each reply in the chat 5 times. List an environment's
 sites in Settings, under Projects (**+ Add site**, with **Needs sign-in** ticked for one that asks for a login) so every phase
 knows the addresses: the job's commands may fetch a site that needs no sign-in, and the agent looks at the others in Chrome.

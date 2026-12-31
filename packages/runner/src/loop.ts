@@ -321,6 +321,10 @@ export async function driveJob(deps: RunnerDeps, claim: Claim, signal?: AbortSig
     if (live) await live.session.close().catch(() => {});
   };
   const report = (phaseRunId: PhaseRunId | null, events: Array<Record<string, unknown> & { type: string }>) => client.report(jobId, generation, phaseRunId, events);
+  /** Takes the job's places out of the one list every waiting look reads. */
+  const leaveChromeLine = () => {
+    for (let i = state.chromeChecks.length - 1; i >= 0; i--) if (state.chromeChecks[i]!.jobId === jobId) state.chromeChecks.splice(i, 1);
+  };
   const setupMarker = join(jobDir, 'setup.done');
   /** Claude in Chrome saves a screenshot under the session's temp folder; this is that folder, the only place a named file is read from. */
   const shotsDir = join(jobDir, 'ui-check', 'shots');
@@ -481,6 +485,8 @@ export async function driveJob(deps: RunnerDeps, claim: Claim, signal?: AbortSig
           }
         }
         await state.previews.stop(jobId);
+        // A failed check that sent the job straight to Fix is over; its place would hold up the phase's own looks and every other job.
+        leaveChromeLine();
         const phaseRunId = deps.newId() as PhaseRunId;
         const started = await client.startPhase(jobId, generation, phase.id, phaseRunId).catch(e => {
           if (e instanceof StaleLeaseError) throw e;
@@ -628,7 +634,7 @@ export async function driveJob(deps: RunnerDeps, claim: Claim, signal?: AbortSig
     }
   } finally {
     await state.previews.stop(jobId);
-    state.chromeChecks = state.chromeChecks.filter(q => q.jobId !== jobId);
+    leaveChromeLine();
     clearInterval(renew);
     await lock.release();
     // Claiming an ended job for a question made its folder again when clean-up had removed it; an empty one goes.
@@ -718,7 +724,7 @@ export async function driveJob(deps: RunnerDeps, claim: Claim, signal?: AbortSig
   }
 
   /** A phase's question to the operator's Chrome, or the chat's while the job waits: a fresh session in its turn on the Chrome line, as the browser checks (plan 52). */
-  async function askBrowser(job: JobState, phaseRunId: PhaseRunId | null, url: string, question: string): Promise<string> {
+  async function askBrowser(job: JobState, phaseRunId: PhaseRunId | null, url: string, question: string, during: { apps?: EnvironmentApp[]; cancel?: AbortSignal } = {}): Promise<string> {
     const withSaved = await withSavedSecrets(deps.env, deps.secrets);
     const login = Object.fromEntries(['PREVIEW_LOGIN_EMAIL', 'PREVIEW_LOGIN_PASSWORD'].flatMap(k => withSaved[k] ? [[k, withSaved[k]!]] : []));
     const workspace = join(cfg.dataDir, 'ui-check-workspace');
@@ -728,14 +734,32 @@ export async function driveJob(deps: RunnerDeps, claim: Claim, signal?: AbortSig
       queue: state.chromeChecks, pollMs: Math.max(20, cfg.pollSeconds * 1000), waitMs: BROWSER_QUESTION_WAIT_MS,
       env: async () => uiCheckEnv(withoutMcpEnv(sessionEnv(cfg.allowApiKey), await client.mcpServers()), login),
       testLogin: Boolean(login.PREVIEW_LOGIN_EMAIL && login.PREVIEW_LOGIN_PASSWORD), log,
-      ...(signal ? { signal } : {}), appTab,
+      ...(signal ? { signal } : {}), appTab, openApp: (at, cancel) => openLookedAtApp(during.apps ?? [], at, cancel),
       runSession: async r => runTerminal({ cfg, client, spec: deps.terminal ?? browserTerminal, log, signal: r.signal }, {
         ...await browserWork(job, r.browser === 'app', r.env), job, generation, worktree, profile, allowedDomains: [], access: 'read',
         sessionId: null, writablePaths: [], deniedReadPaths: deniedReadPaths(cfg.dataDir), purpose: 'browser_question', cwd: workspace,
         uiCheck: { mcpConfigPath: r.mcpConfigPath, brief: r.brief, browser: r.browser, shotsDir: r.shotsDir },
         startMs: START_LIMIT_MS, ...(cfg.stallMinutes > 0 ? { idleMs: cfg.stallMinutes * 60_000 } : {}),
       }),
-    }, { job, generation, phaseRunId, url, question });
+    }, { job, generation, phaseRunId, url, question, ...(during.cancel ? { cancel: during.cancel } : {}) });
+  }
+
+  /** The job's app at a localhost address, started for one look of a phase and stopped after it: a phase starts with the job's apps stopped (plan 78). */
+  async function openLookedAtApp(apps: EnvironmentApp[], at: string, cancel?: AbortSignal): Promise<{ stop(): Promise<void> } | { failed: string } | null> {
+    const { hostname, port } = new URL(at);
+    const app = ['localhost', '127.0.0.1', '[::1]'].includes(hostname) ? apps.find(a => String(a.port) === port) : undefined;
+    if (!app || state.previews.current(jobId, app.name)?.ready) return null;
+    const stop = () => state.previews.stop(jobId, app.name);
+    const onCancel = () => { void stop(); };
+    cancel?.addEventListener('abort', onCancel, { once: true });
+    let ready = false;
+    let failed = 'it was stopped';
+    try {
+      await state.previews.start(jobId, worktree, app, deps.env, { ready: () => { ready = true; }, failed: (_reason, detail) => { failed = detail; }, exited: () => {} });
+    } finally {
+      cancel?.removeEventListener('abort', onCancel);
+    }
+    return ready ? { stop } : { failed: `the ${app.name} app did not start: ${failed}` };
   }
 
   type StartedApps = { failed: string; portInUse?: boolean; holder?: PortHolder } | { apps: EnvironmentApp[]; running: Array<{ name: string; url: string; changedPaths: string[] }> };
@@ -828,6 +852,7 @@ export async function driveJob(deps: RunnerDeps, claim: Claim, signal?: AbortSig
         outcome => report(phaseRunId, [{ type: 'attachments.downloaded', ...outcome }]), handoff);
       ctx.lessons = inbox.lessons ?? [];
       ctx.sites = environment?.sites.length ? { environment: environment.name, sites: environment.sites } : null;
+      ctx.apps = phaseId === 'ui_check' ? [] : environment?.apps.map(x => ({ name: x.name, url: `http://localhost:${x.port}${x.path}` })) ?? [];
       const skills = await skillsForJob({ runner: deps.skills, client, job, worktree, profile, template: inbox.skillTemplate });
       let uiCheck: Parameters<typeof runAgentPhase>[1]['uiCheck'];
       if (phaseId === 'ui_check') {
@@ -852,7 +877,7 @@ export async function driveJob(deps: RunnerDeps, claim: Claim, signal?: AbortSig
           job, generation, phaseRunId, phase, profile, allowedDomains: await domainsFor(adapter.name, inbox), worktree, ctx, builderSessionId, ...(uiCheck ? { uiCheck } : {}),
           currentDomains: async () => domainsFor(adapter.name, await client.inbox(jobId, generation)),
           install: input => runInstall(deps.run, worktree, input),
-          askBrowser: (url, question) => askBrowser(job, phaseRunId, url, question),
+          askBrowser: (url, question, cancel) => askBrowser(job, phaseRunId, url, question, { apps: environment?.apps ?? [], cancel }),
         });
       } finally {
         if (phaseId === 'ui_check') {

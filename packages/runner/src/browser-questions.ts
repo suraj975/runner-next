@@ -69,6 +69,8 @@ export interface AskInChromeDeps {
   testLogin: boolean;
   /** A tab of the desktop app's browser for this question (plan 53); null or absent, and the question goes to Claude in Chrome. */
   appTab?: (title: string, downloadsDir: string) => Promise<AgentTab | null>;
+  /** Starts the job's own app the address is of, for this look only (plan 78); null when it is not one of its apps, or the app is up already. */
+  openApp?: (url: string, cancel?: AbortSignal) => Promise<{ stop(): Promise<void> } | { failed: string } | null>;
   runSession: (r: { brief: string; mcpConfigPath: string; env: Record<string, string>; signal: AbortSignal; browser: SessionBrowser; shotsDir: string }) => Promise<TerminalEnd>;
   signal?: AbortSignal;
   log?: (line: string) => void;
@@ -78,7 +80,7 @@ export interface AskInChromeDeps {
  * Asks the operator's Chrome a phase's question, or the chat's (no phase run): records it, waits for the Chrome line, runs a fresh session that answers
  * through its job-scoped token, sends the screenshots, and returns what the agent is told.
  */
-export async function askInChrome(d: AskInChromeDeps, q: { job: JobState; generation: number; phaseRunId: string | null; url: string; question: string }): Promise<string> {
+export async function askInChrome(d: AskInChromeDeps, q: { job: JobState; generation: number; phaseRunId: string | null; url: string; question: string; /** Aborted when the phase is paused or over. */ cancel?: AbortSignal }): Promise<string> {
   const jobId = q.job.id as JobId;
   const questionId = randomUUID();
   const report = (events: Array<Record<string, unknown> & { type: string }>) => d.client.report(jobId, q.generation, q.phaseRunId as never, events);
@@ -90,14 +92,39 @@ export async function askInChrome(d: AskInChromeDeps, q: { job: JobState; genera
   }
   const deadline = Date.now() + d.waitMs;
   const entry = { jobId, ticketKey: q.job.ticketKey };
+  const cancelled = async () => {
+    // A phase that is over takes no more reports, and its look needs none.
+    await report([{ type: 'browser_question.blocked', questionId, reason: 'stopped', detail: 'the phase was paused or stopped before the browser answered' }])
+      .catch(e => d.log?.(`job ${jobId}: cancelled look: ${e instanceof Error ? e.message : String(e)}`));
+    return 'The look was stopped before the browser answered.';
+  };
   d.queue.push(entry);
   try {
     while (d.queue[0] !== entry) {
       if (d.signal?.aborted) return 'The phase was stopped before Chrome could look.';
-      if (Date.now() >= deadline) return await giveUp(report, questionId, 'timed_out', 'the question waited too long for Chrome, which was busy with another job');
+      if (q.cancel?.aborted) return await cancelled();
+      if (Date.now() >= deadline) return await giveUp(report, questionId, 'timed_out', `the question waited too long for its turn, behind the browser session of ${d.queue[0]!.ticketKey}`);
       await new Promise(r => setTimeout(r, d.pollMs));
     }
+    if (q.cancel?.aborted) return await cancelled();
     await report([{ type: 'browser_question.started', questionId }]);
+    const app = await d.openApp?.(q.url, q.cancel) ?? null;
+    if (q.cancel?.aborted) {
+      if (app && 'stop' in app) await app.stop();
+      return await cancelled();
+    }
+    if (app && 'failed' in app) return await giveUp(report, questionId, 'app_did_not_load', app.failed.slice(0, 2000));
+    try {
+      return await look();
+    } finally {
+      await app?.stop();
+    }
+  } finally {
+    const at = d.queue.indexOf(entry);
+    if (at >= 0) d.queue.splice(at, 1);
+  }
+
+  async function look(): Promise<string> {
     rmSync(d.shotsDir, { recursive: true, force: true });
     mkdirSync(d.shotsDir, { recursive: true });
     mkdirSync(d.dir, { recursive: true });
@@ -121,7 +148,7 @@ export async function askInChrome(d: AskInChromeDeps, q: { job: JobState; genera
     const limit = AbortSignal.timeout(Math.max(1, deadline - Date.now()));
     try {
       ended = await d.runSession({
-        mcpConfigPath, env: { ...env, TMPDIR: d.shotsDir }, signal: d.signal ? AbortSignal.any([d.signal, limit]) : limit,
+        mcpConfigPath, env: { ...env, TMPDIR: d.shotsDir }, signal: AbortSignal.any([limit, ...(d.signal ? [d.signal] : []), ...(q.cancel ? [q.cancel] : [])]),
         browser: tab ? 'app' : 'chrome', shotsDir: d.shotsDir,
         brief: browserQuestionBrief({ ticketKey: q.job.ticketKey, jobId, questionId, url: q.url, question: q.question, testLogin: d.testLogin && (!!tab || process.platform !== 'win32'), browser: tab ? 'app' : 'chrome', criteria }),
       });
@@ -132,6 +159,7 @@ export async function askInChrome(d: AskInChromeDeps, q: { job: JobState; genera
       await d.client.revokeUiCheckToken(jobId, q.generation, tokenId).catch(e => d.log?.(`job ${jobId}: revoke Chrome question token: ${e instanceof Error ? e.message : String(e)}`));
     }
     if (d.signal?.aborted) return 'The phase was stopped before Chrome answered.';
+    if (q.cancel?.aborted) return await cancelled();
     const after = (await d.client.inbox(jobId, q.generation)).job.browserQuestions.find(x => x.questionId === questionId);
     if (after?.status === 'answered') {
       await sendShots(d, jobId, q.generation, after);
@@ -140,9 +168,6 @@ export async function askInChrome(d: AskInChromeDeps, q: { job: JobState; genera
     if (after?.status === 'blocked') return `Chrome could not look (${after.reason}): ${after.detail}. Go on without it, or ask the operator.`;
     return await giveUp(report, questionId, limit.aborted ? 'timed_out' : 'no_result',
       limit.aborted ? 'Chrome gave no answer in time' : ended === 'not_started' ? 'its session did not start in 2 minutes' : ended === 'stalled' ? 'the Chrome session stopped writing' : 'the Chrome session ended without an answer');
-  } finally {
-    const at = d.queue.indexOf(entry);
-    if (at >= 0) d.queue.splice(at, 1);
   }
 }
 
@@ -153,7 +178,7 @@ async function checkCriteria(d: AskInChromeDeps, q: { job: JobState; phaseRunId:
   return (JSON.parse(check?.content ?? '{}') as { criteria?: Array<{ criterion: string }> }).criteria?.map(c => c.criterion) ?? [];
 }
 
-async function giveUp(report: (events: Array<Record<string, unknown> & { type: string }>) => Promise<unknown>, questionId: string, reason: 'no_result' | 'timed_out', detail: string): Promise<string> {
+async function giveUp(report: (events: Array<Record<string, unknown> & { type: string }>) => Promise<unknown>, questionId: string, reason: 'no_result' | 'timed_out' | 'app_did_not_load', detail: string): Promise<string> {
   await report([{ type: 'browser_question.blocked', questionId, reason, detail }]);
   return `Chrome could not look (${reason}): ${detail}. Go on without it, or ask the operator.`;
 }

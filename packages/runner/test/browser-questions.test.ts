@@ -208,6 +208,69 @@ describe('ask_browser (plan 52)', () => {
   });
 });
 
+describe('a look that is cancelled, and the app it looks at (plan 78)', () => {
+  const blocked = (h: ReturnType<typeof harness>) => h.reports.flatMap(r => r.events).filter(e => e.type === 'browser_question.blocked');
+
+  it('cancelled while it waits: it leaves the line, is recorded as stopped, and no session opens', async () => {
+    const h = harness({ status: 'answered', answer: 'ok', screenshots: [] });
+    h.queue.push({ jobId: 'other', ticketKey: 'OTHER-1' });
+    const cancel = new AbortController();
+    const asked = askInChrome(h.deps, { job, generation: 1, phaseRunId: 'p1', url: 'https://x.example.com/', question: 'q', cancel: cancel.signal });
+    await new Promise(r => setTimeout(r, 20));
+    cancel.abort();
+    expect(await asked).toMatch(/stopped before/);
+    expect(h.queue).toEqual([{ jobId: 'other', ticketKey: 'OTHER-1' }]);
+    expect(blocked(h)).toMatchObject([{ reason: 'stopped' }]);
+    expect(h.deps.runSession).not.toHaveBeenCalled();
+  });
+
+  it('cancelled while its session runs: the session is ended and the look is recorded as stopped', async () => {
+    const h = harness(null);
+    const cancel = new AbortController();
+    const deps: AskInChromeDeps = { ...h.deps, runSession: r => new Promise(resolve => { r.signal.addEventListener('abort', () => resolve('aborted')); setTimeout(() => cancel.abort(), 10); }) };
+    await askInChrome(deps, { job, generation: 1, phaseRunId: 'p1', url: 'https://x.example.com/', question: 'q', cancel: cancel.signal });
+    expect(blocked(h)).toMatchObject([{ reason: 'stopped' }]);
+    expect(h.queue).toEqual([]);
+  });
+
+  it('a cancelled look of a phase that is over is not an error', async () => {
+    const h = harness(null);
+    h.queue.push({ jobId: 'other', ticketKey: 'OTHER-1' });
+    const report = h.deps.client.report;
+    h.deps.client.report = (async (...a: Parameters<typeof report>) => {
+      if (a[3][0]!.type === 'browser_question.blocked') throw new ControlPlaneError('stale_phase_run', 409, 'phase run is not current');
+      return report(...a);
+    }) as typeof report;
+    const cancel = new AbortController();
+    const asked = askInChrome(h.deps, { job, generation: 1, phaseRunId: 'p1', url: 'https://x.example.com/', question: 'q', cancel: cancel.signal });
+    cancel.abort();
+    expect(await asked).toMatch(/stopped before/);
+  });
+
+  it('one that waited too long names the ticket it waited for', async () => {
+    const h = harness(null);
+    h.queue.push({ jobId: 'other', ticketKey: 'OTHER-1' });
+    expect(await ask({ ...h.deps, waitMs: 20 })).toMatch(/timed_out.*OTHER-1/);
+  });
+
+  it('starts the job\'s app in its turn and stops it after; one that does not start is told and no session opens', async () => {
+    const order: string[] = [];
+    const h = harness({ status: 'answered', answer: 'ok', screenshots: [] });
+    const run = h.deps.runSession;
+    const deps: AskInChromeDeps = {
+      ...h.deps, openApp: async url => { order.push(`start ${url}`); return { stop: async () => { order.push('stop'); } }; },
+      runSession: r => { order.push('look'); return run(r); },
+    };
+    expect(await ask(deps)).toMatch(/ok/);
+    expect(order).toEqual(['start https://uat-admin.example.com/', 'look', 'stop']);
+
+    const down = harness(null);
+    expect(await ask({ ...down.deps, openApp: async () => ({ failed: 'the admin app did not start: port 5055 is in use' }) })).toMatch(/app_did_not_load\): the admin app did not start: port 5055 is in use/);
+    expect(down.deps.runSession).not.toHaveBeenCalled();
+    expect(down.queue).toEqual([]);
+  });
+});
+
 describe('ask_browser in a phase (plan 52)', () => {
   it('gives the agent the answer as the tool result, and a long wait for Chrome is not a stall', async () => {
     const { getPhase, getTemplate } = await import('@runner-next/core');
@@ -258,5 +321,9 @@ describe('the phase prompt and the environment\'s sites (plan 52)', () => {
     expect(tool.description).toMatch(/a form to fill in and submit/);
     expect(tool.description).not.toMatch(/without changing anything/);
     expect(buildSystemPrompt(base)).not.toContain('environment of this project');
+    expect(buildSystemPrompt(base)).not.toContain('own app');
+    const own = buildSystemPrompt({ ...base, apps: [{ name: 'admin', url: 'http://localhost:5055/' }, { name: 'portal', url: 'http://localhost:5056/en' }] });
+    expect(own).toContain('admin at http://localhost:5055/, portal at http://localhost:5056/en');
+    expect(own).toMatch(/own apps, not running while you work: .*`ask_browser`.*starts the app for the look and stops it after/);
   });
 });

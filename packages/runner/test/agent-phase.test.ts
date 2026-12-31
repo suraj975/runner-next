@@ -225,6 +225,40 @@ describe('runAgentPhase', () => {
     expect(adapter.sessions[0]!.received[1]).toBe('Continue from where you stopped.');
   });
 
+  it.each([['waits', null], ['is running', 'browser_question' as const]])('pause cancels a look that %s, and the phase goes on after resume (plan 78)', async (_what, purpose) => {
+    const { client, adapter, deps, worktree } = setup(jobs.implementationRunning(), (_o, received) =>
+      received.length === 1 ? [{ tool: 'ask_browser', input: { url: 'http://localhost:5056/', question: 'Same height?' } }] : [{ tool: 'submit_implementation_report', input: report }]);
+    const signals: AbortSignal[] = [];
+    const outcome = await runAgentPhase(deps, {
+      job: client.job, generation: 1, phaseRunId: 'pr2' as PhaseRunId, phase: getPhase(std, 'implementation'), allowedDomains: [], profile, worktree, ctx: ctx(client.job, 'implementation'), builderSessionId: null,
+      askBrowser: (_url, _question, signal) => new Promise(resolve => {
+        signals.push(signal);
+        client.job = { ...client.job, status: 'paused', pausedFrom: 'running', terminal: purpose ? { by: 'browser_check', purpose } : null };
+        signal.addEventListener('abort', () => {
+          client.job = { ...client.job, status: 'running', pausedFrom: null, terminal: null };
+          resolve('stopped');
+        });
+      }),
+    });
+    expect(outcome).toEqual({ kind: 'succeeded' });
+    expect(signals).toHaveLength(1);
+    expect(adapter.sessions[0]!.received[1]).toBe('Continue from where you stopped.');
+  });
+
+  it('a phase that is over cancels its look', async () => {
+    const { client, deps, worktree } = setup(jobs.implementationRunning(), once([{ tool: 'ask_browser', input: { url: 'http://localhost:5056/', question: 'Same height?' } }]));
+    let cancelled = false;
+    const outcome = await runAgentPhase(deps, {
+      job: client.job, generation: 1, phaseRunId: 'pr2' as PhaseRunId, phase: getPhase(std, 'implementation'), allowedDomains: [], profile, worktree, ctx: ctx(client.job, 'implementation'), builderSessionId: null,
+      askBrowser: (_url, _question, signal) => new Promise(resolve => {
+        client.job = { ...client.job, status: 'cancelled' };
+        signal.addEventListener('abort', () => { cancelled = true; resolve('stopped'); });
+      }),
+    });
+    expect(outcome).toEqual({ kind: 'aborted' });
+    expect(cancelled).toBe(true);
+  });
+
   it('ask_operator blocks until answered and the tool result carries the answer', async () => {
     const answers: string[] = [];
     const { client, adapter, runPhase } = setup(jobs.analysisRunning(), once([{ tool: 'ask_operator', input: { question: 'a or b?', options: ['a', 'b'] } }, submitPlan]));

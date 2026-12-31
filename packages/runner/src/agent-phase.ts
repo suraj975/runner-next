@@ -365,7 +365,7 @@ export async function runAgentPhase(deps: AgentPhaseDeps, a: {
   /** Installs packages in the worktree on the host (plan 45); write phases offer it as `install_packages`. */
   install?: (input: InstallPackagesInput) => Promise<{ ok: boolean; text: string }>;
   /** Asks the operator's Chrome about a page and waits for the answer (plan 52); the phase offers it as `ask_browser`. */
-  askBrowser?: (url: string, question: string) => Promise<string>;
+  askBrowser?: (url: string, question: string, cancel: AbortSignal) => Promise<string>;
 }): Promise<PhaseOutcome> {
   const { client } = deps;
   const jobId = a.job.id;
@@ -384,6 +384,8 @@ export async function runAgentPhase(deps: AgentPhaseDeps, a: {
   let allowedHost: string | null = null;
   /** Chrome questions in flight: the agent waits on them, so it is not stalled. */
   let looking = 0;
+  /** Ends the looks in flight when the phase is paused or over; without it they keep the browser from the next one (plan 78). */
+  let looks = new AbortController();
   const withMessageFiles = async (m: { body: string; attachments?: MessageAttachment[] }) =>
     withFiles(m.body, await fetchMessageFiles(client, jobId, dirname(a.worktree), m.attachments, deps.log ?? (() => {})));
 
@@ -429,7 +431,7 @@ export async function runAgentPhase(deps: AgentPhaseDeps, a: {
     ...(a.askBrowser ? {
       async askBrowser(url: string, q: string) {
         looking++;
-        try { return await a.askBrowser!(url, q); } finally { looking--; }
+        try { return await a.askBrowser!(url, q, looks.signal); } finally { looking--; }
       },
     } : {}),
   };
@@ -475,6 +477,7 @@ export async function runAgentPhase(deps: AgentPhaseDeps, a: {
 
   const finish = async (outcome: PhaseOutcome): Promise<PhaseOutcome> => {
     const stalled = outcome.kind === 'failed' && outcome.reason === 'stalled';
+    looks.abort();
     if (outcome.kind === 'aborted' || stalled) await session.interrupt();
     await activity.flush();
     // A stalled session is not trusted again; a retry resumes its history in a new process.
@@ -517,10 +520,12 @@ export async function runAgentPhase(deps: AgentPhaseDeps, a: {
       }
     }
     // The operator takes the session over in a terminal: this phase run stops and resumes later in the same conversation.
-    if (job.status === 'paused' && job.terminal) return false;
+    if (job.status === 'paused' && job.terminal && job.terminal.purpose !== 'browser_question') return false;
     if (job.status === 'paused') {
       if (!paused) {
         paused = true;
+        looks.abort();
+        looks = new AbortController();
         await session.interrupt();
       }
       return true;

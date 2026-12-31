@@ -1309,10 +1309,15 @@ describe('runner end to end with the fake provider', { timeout: 120000 }, () => 
         console.log(await call('job_ui_check_blocked', { reason: 'chrome_not_connected', detail: 'No browsers are connected' }));
         await sleep(30000);
       }
+      if (mode.startsWith('look ')) {
+        const [, questionId, url] = mode.split(' ');
+        await call('job_answer_browser_question', { questionId, answer: await fetch(url).then(r => r.text(), e => 'nothing there') });
+        await sleep(30000);
+      }
       if (mode === 'wait') while (!existsSync(go)) await sleep(20);
       // The session is ended as soon as its check is recorded, so its last line is written first.
       appendFileSync(log, JSON.stringify({ jobId, end: Date.now() }) + '\\n');
-      await call('job_submit_ui_check', { url: 'http://localhost/', source: 'claude-in-chrome', criteria: [{ criterion: 'b.txt shows', status: 'passed', observed: 'it shows' }], summary: 'all good' });
+      await call('job_submit_ui_check', { url: 'http://localhost/', source: 'claude-in-chrome', criteria: [{ criterion: 'b.txt shows', status: mode === 'fail' ? 'failed' : 'passed', observed: 'it shows' }], summary: 'all good' });
     `);
     return {
       file, log, go,
@@ -1414,6 +1419,33 @@ describe('runner end to end with the fake provider', { timeout: 120000 }, () => 
     expect(request).toMatchObject({ provider: 'codex', model: 'gpt-6.3-astra:high', uiCheck: { browser: 'app' } });
     expect(request.env.CODEX_HOME).toMatch(/codex/);
     expect(config.mcpServers.browser).toBeDefined();
+  });
+
+  it('a check that sends its job straight to Fix gives up its place, and the phase\'s look finds the job\'s app running (plan 78)', async () => {
+    env = await boot();
+    const port = await freePort();
+    await env.op('PUT', '/repos/repo-1', { profile: { path: env.repo, verify: [{ name: 'test', command: 'test -f src/b.txt' }], browserCheck: { onFail: 'fix' },
+      environments: [{ name: 'UAT', browserCheck: 'operator', apps: [{ name: 'admin', command: `node -e "require('http').createServer((q, s) => s.end('admin')).listen(${port}, '127.0.0.1')"`, port }] }] } });
+    const fake = fakeCheckSession();
+    let fixing = false;
+    const adapter = new FakeAdapter(script({
+      implementation: (_o, received) => {
+        fixing = received.some(m => m.includes('browser check'));
+        return [{ write: { path: 'src/b.txt', content: fixing ? 'fixed\n' : 'b\n' } },
+          ...(fixing ? [{ tool: 'ask_browser', input: { url: `http://localhost:${port}/`, question: 'What does it say?' } }] : []),
+          { tool: 'submit_implementation_report', input: report }, { endTurn: { usd: 1 } }];
+      },
+    }));
+    env.runner(adapter, { terminal: req => ({ file: process.execPath, args: [fake.file, req.uiCheck!.mcpConfigPath, req.job.id,
+      req.purpose === 'browser_question' ? `look ${/questionId ([\w-]+)/.exec(req.uiCheck!.brief)![1]} http://localhost:${port}/` : fixing ? 'submit' : 'fail', fake.log, fake.go], env: req.env }) });
+    const id = await createJob(env, { templateId: 'standard-ui' });
+    await approveGate(env, id, 'plan');
+    const done = await waitFor(env, id, at('waiting', 'push_gate'), 'push gate', 45000);
+    expect(done.job.browserQuestions).toMatchObject([{ status: 'answered', answer: 'admin' }]);
+    const types = (await events(env, id)).map(e => e.type);
+    expect(types.filter(t => t === 'job.sent_back')).toHaveLength(1);
+    expect(types).not.toContain('event.rejected');
+    expect(await portInUse(port)).toBe(false);
   });
 
   it('two jobs whose Chrome check is due run one after the other, and the second says which job it waits for', async () => {

@@ -40,6 +40,8 @@ export interface PhaseContext {
   lessons?: KeptLesson[];
   /** The job's environment's sites, for the agent to fetch or to look at in Chrome (plan 52). */
   sites?: { environment: string; sites: EnvironmentSite[] } | null;
+  /** The job's own apps, which the runner starts for a look (plan 78). */
+  apps?: Array<{ name: string; url: string }>;
 }
 
 function acceptanceCriteria(plan: string | null): string[] {
@@ -209,6 +211,10 @@ export function buildSystemPrompt(ctx: PhaseContext): string {
     ...(ctx.sites?.sites.length ? [
       `The ${ctx.sites.environment} environment of this project:`,
       ...ctx.sites.sites.map(x => `- ${x.name}: ${x.url} (${x.signIn ? 'needs sign-in: look with `ask_browser`' : 'your commands can reach it'})`),
+    ] : []),
+    ...(ctx.apps?.length ? [
+      `This job's own app${ctx.apps.length === 1 ? '' : 's'}, not running while you work: ${ctx.apps.map(x => `${x.name} at ${x.url}`).join(', ')}. `
+      + 'Give `ask_browser` an address of one, and the runner starts the app for the look and stops it after.',
     ] : []),
     'The operator may send you messages while you work; follow them.',
     'When the operator asks for the flow, or steps across screens, services or API calls are clearer as a picture, add a diagram in a ```mermaid block '
