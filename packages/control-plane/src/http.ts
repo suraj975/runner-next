@@ -32,6 +32,8 @@ import { registerNotificationRoutes, type Notifications } from './notifications.
 import { AllowedDomains, registerAllowedDomainRoutes } from './allowed-domains.js';
 import { LinkRules, registerLinkRuleRoutes } from './link-rules.js';
 import { Lessons, registerLessonRoutes } from './lessons.js';
+import { LessonLooks, registerLookRoutes } from './lesson-looks.js';
+import { SettingSuggestions, registerSettingSuggestionRoutes } from './setting-suggestions.js';
 
 export interface ServerDeps {
   dispatcher: Dispatcher;
@@ -187,6 +189,8 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   registerLinkRuleRoutes(app, { rules: linkRules, clock: () => new Date().toISOString() });
   const lessons = new Lessons(deps.db, repos, newId);
   registerLessonRoutes(app, { lessons, clock: () => new Date().toISOString() });
+  registerLookRoutes(app, { looks: new LessonLooks(deps.db, store, lessons, repos), store, clock: () => new Date().toISOString() });
+  registerSettingSuggestionRoutes(app, { suggestions: new SettingSuggestions(deps.db, repos, lessons), clock: () => new Date().toISOString() });
   registerSessionRoutes(app, { sessions: sessionStore, tokens, repos, makers, requests: new RunnerRequests<SessionAsk>(() => new Date().toISOString(), id => new HttpError(404, `no session request ${id}`, 'session_request_not_found')), runners: () => store.claudeSetups(), uploads, newId, clock: () => new Date().toISOString(), jiraUrl: () => deps.jira.baseUrl(),
     job: id => {
       const j = store.load(id as JobId);

@@ -1,6 +1,6 @@
 import type { CodexUpdateAnswer } from './codex-update.js';
 import type { DesktopAnswer, DesktopRequest, DesktopState } from './desktop.js';
-import type { AgentAccount, ConnectedMaker, Environment, JobId, JobState, KeptLesson, McpServer, MessageAttachment, ModelInfo, PhaseRunId, RepoProfile, Skill } from '@runner-next/core';
+import type { LookWork, AgentAccount, ConnectedMaker, Environment, JobId, JobState, KeptLesson, McpServer, MessageAttachment, ModelInfo, PhaseRunId, RepoProfile, Skill } from '@runner-next/core';
 import type { PendingSecret } from './secrets.js';
 import type { ConnectorAnswer, ConnectorRequest } from './connector-requests.js';
 import type { SessionFile, SessionRequest, SessionWork } from './sessions.js';
@@ -230,6 +230,20 @@ export class ControlPlaneClient {
   /** A lesson the job's agent proposes; false when the same lesson is already there. */
   async proposeLesson(jobId: JobId, generation: number, p: { text: string; source: 'answer' | 'sent_back'; why: string }): Promise<boolean> {
     return (await this.call<{ stored: boolean }>('POST', `/runner/jobs/${jobId}/lessons`, { generation, ...p })).body.stored;
+  }
+
+  /** The next look for lessons on finished jobs (plan 84), or null. */
+  async claimLook(repoIds: string[]): Promise<LookWork | null> {
+    const r = await this.call<LookWork>('POST', '/runner/lesson-looks/claim', { repoIds });
+    return r.status === 204 ? null : r.body;
+  }
+
+  async answerLook(id: string, answer: unknown): Promise<void> {
+    await this.call('POST', `/runner/lesson-looks/${encodeURIComponent(id)}/answer`, answer);
+  }
+
+  async endLook(id: string, end: { usd: number | null; error?: string }): Promise<void> {
+    await this.call('POST', `/runner/lesson-looks/${encodeURIComponent(id)}/end`, end);
   }
 
   async inbox(jobId: JobId, generation: number): Promise<Inbox> {

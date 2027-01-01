@@ -1,18 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
-import { LESSON_MAX_CHARS, LESSON_PHASES, LessonEditSchema, type Lesson, type LessonPhase, type LessonSource } from '@runner-next/core';
+import { LESSON_MAX_CHARS, LESSON_PHASES, LessonEditSchema, type Lesson, type LessonEvidence, type LessonPhase, type LessonSource } from '@runner-next/core';
 import { api, type LessonChange } from '../lib/api';
 import { Button, ErrorText, Select, inputClass } from './ui';
 
 export interface RepoName { id: string; name: string }
 
 export const SOURCE_LABEL: Record<LessonSource, string> = {
-  answer: 'Your answer', sent_back: 'You sent it back', failed_twice: 'Failed twice', operator: 'Written by you',
+  answer: 'Your answer', sent_back: 'You sent it back', failed_twice: 'Failed twice', operator: 'Written by you', finished_jobs: 'Finished jobs',
 };
 const SOURCE_TONE: Record<LessonSource, string> = {
   answer: 'bg-brand-soft text-brand-text',
   sent_back: 'bg-rose-50 text-rose-700',
   failed_twice: 'bg-violet-50 text-violet-700',
   operator: 'bg-ink-100 text-ink-600',
+  finished_jobs: 'bg-amber-100 text-amber-700',
 };
 export const PHASE_LABEL: Record<LessonPhase, string> = {
   analysis: 'Analysis', implementation: 'Implementation', fix: 'Fix', review: 'Review', ui_check: 'Browser check',
@@ -90,6 +91,36 @@ export function LessonEditor({ initial, repos, saveLabel, onSave, onCancel }: {
   );
 }
 
+const CHIP = 'inline-flex items-center rounded-full px-2 py-px text-xs font-semibold';
+const SHOWN_WORDS = 3;
+
+function JobLink({ jobId, ticketKey }: { jobId: string; ticketKey: string }) {
+  return <a href={`#/jobs/${jobId}`} className="font-mono text-xs text-brand-text hover:underline">{ticketKey}</a>;
+}
+
+/** The words a lesson from finished jobs rests on: the first jobs with a quote each, the others by name. */
+function Evidence({ evidence }: { evidence: LessonEvidence[] }) {
+  const jobs = [...new Map(evidence.map(e => [e.jobId, e])).values()];
+  const rest = jobs.slice(SHOWN_WORDS);
+  return (
+    <div className="space-y-2">
+      <dl className="grid gap-x-4 gap-y-1.5 rounded-lg bg-ink-50 px-3.5 py-3 text-[12.5px] sm:grid-cols-[max-content_minmax(0,1fr)]">
+        {jobs.slice(0, SHOWN_WORDS).map(e => (
+          <div key={e.jobId} className="contents">
+            <dt><JobLink {...e} /></dt>
+            <dd className="text-ink-700 [overflow-wrap:anywhere]">“{e.quote}”</dd>
+          </div>
+        ))}
+      </dl>
+      {rest.length > 0 && (
+        <p className="text-[12.5px] text-ink-500">Also in {rest.map((e, i) => (
+          <span key={e.jobId}>{i === 0 ? '' : i === rest.length - 1 ? ' and ' : ', '}<JobLink {...e} /></span>
+        ))}</p>
+      )}
+    </div>
+  );
+}
+
 /** Keep (for the job's repo), its menu (this repo or every repo), Edit and Drop, for one proposal. */
 export function LessonCard({ lesson, repos, onChanged, compact = false }: { lesson: Lesson; repos: RepoName[]; onChanged: () => void; compact?: boolean }) {
   const [editing, setEditing] = useState(false);
@@ -115,10 +146,25 @@ export function LessonCard({ lesson, repos, onChanged, compact = false }: { less
   };
   const keep = (edit: LessonChange = {}) => act(() => api.keepLesson(lesson.id, edit));
   const thisRepo = repoLabel(repos, lesson.repoId);
+  const found = lesson.source === 'finished_jobs';
+  const seenJobs = new Set(lesson.evidence.map(e => e.jobId)).size;
+  const seenRepos = [...new Set(lesson.evidence.map(e => e.repoId))];
+  const everyRepo = { label: 'every repo', hint: 'True of how the runner works, not of one codebase', edit: { repoId: null } };
+  const choices: Array<{ label: string; hint: string; edit: LessonChange }> = found
+    ? [...(lesson.repoId === null ? [{ ...everyRepo, hint: 'It was asked for in more than one repo', edit: {} }] : []),
+      ...seenRepos.map(id => ({ label: repoLabel(repos, id), hint: 'Only this repo', edit: id === lesson.repoId ? {} : { repoId: id } })),
+      ...(lesson.repoId === null ? [] : [everyRepo])]
+    : lesson.repoId === null ? [] : [{ label: thisRepo, hint: 'The repo this job ran on', edit: {} }, everyRepo];
 
   return (
     <article className={`space-y-2.5 rounded-lg border border-l-[3px] border-ink-200 border-l-amber-400 bg-white ${compact ? 'p-3' : 'p-4'}`}>
-      {!compact && (
+      {found ? (
+        <div className="flex flex-wrap items-center gap-2 text-xs text-ink-500">
+          <span className={`${CHIP} ${SOURCE_TONE.finished_jobs}`}>New lesson</span>
+          <span className={`${CHIP} bg-ink-100 text-ink-600`}>Seen in {seenJobs} jobs</span>
+          <span>{seenRepos.length === 1 ? repoLabel(repos, seenRepos[0]!) : `${seenRepos.length} repos`}</span>
+        </div>
+      ) : !compact && (
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-ink-500">
           <SourceChip source={lesson.source} />
           <span>{thisRepo}</span>
@@ -132,24 +178,23 @@ export function LessonCard({ lesson, repos, onChanged, compact = false }: { less
       ) : (
         <>
           <p className="text-sm font-medium text-ink-900 [overflow-wrap:anywhere]">{lesson.text}</p>
+          {found && <Evidence evidence={lesson.evidence} />}
           {lesson.why && !compact && <p className="text-[12.5px] text-ink-500 [overflow-wrap:anywhere]">{lesson.why}</p>}
           <div className="flex flex-wrap items-center gap-2">
             <div ref={menuRef} className="relative inline-flex">
-              <Button tone="primary" className="rounded-r-none" onClick={() => void keep()}>Keep</Button>
-              {lesson.repoId !== null && (
+              <Button tone="primary" className={choices.length ? 'rounded-r-none' : ''} onClick={() => void keep()}>{found ? `Keep for ${thisRepo}` : 'Keep'}</Button>
+              {choices.length > 0 && (
                 <Button tone="primary" aria-label="Keep options" aria-haspopup="menu" aria-expanded={menu} className="rounded-l-none border-l border-white/30 px-2"
                   onClick={() => setMenu(m => !m)}>▾</Button>
               )}
               {menu && (
                 <div role="menu" className="absolute top-9 left-0 z-20 w-64 rounded-lg border border-ink-200 bg-white p-1 shadow-lg">
-                  <button role="menuitem" type="button" className="flex w-full flex-col rounded-md px-2.5 py-2 text-left hover:bg-ink-50" onClick={() => void keep()}>
-                    <span className="text-[13px] font-semibold text-ink-900">Keep for {thisRepo}</span>
-                    <span className="text-xs text-ink-500">The repo this job ran on</span>
-                  </button>
-                  <button role="menuitem" type="button" className="flex w-full flex-col rounded-md px-2.5 py-2 text-left hover:bg-ink-50" onClick={() => void keep({ repoId: null })}>
-                    <span className="text-[13px] font-semibold text-ink-900">Keep for every repo</span>
-                    <span className="text-xs text-ink-500">True of how the runner works, not of one codebase</span>
-                  </button>
+                  {choices.map(c => (
+                    <button key={c.label} role="menuitem" type="button" className="flex w-full flex-col rounded-md px-2.5 py-2 text-left hover:bg-ink-50" onClick={() => void keep(c.edit)}>
+                      <span className="text-[13px] font-semibold text-ink-900">Keep for {c.label}</span>
+                      <span className="text-xs text-ink-500">{c.hint}</span>
+                    </button>
+                  ))}
                 </div>
               )}
             </div>
@@ -163,7 +208,7 @@ export function LessonCard({ lesson, repos, onChanged, compact = false }: { less
   );
 }
 
-/** On the job page: the lessons this job proposed that are still waiting. Nothing when there are none. */
+/** On the job page: the lessons this job proposed while it ran that are still waiting. Nothing when there are none. */
 export function JobLessons({ jobId }: { jobId: string }) {
   const [lessons, setLessons] = useState<Lesson[]>([]);
   const [repos, setRepos] = useState<RepoName[]>([]);
@@ -172,7 +217,7 @@ export function JobLessons({ jobId }: { jobId: string }) {
     load();
     api.repos().then(setRepos).catch(() => {});
   }, [jobId]);
-  const waiting = lessons.filter(l => l.state === 'proposed');
+  const waiting = lessons.filter(l => l.state === 'proposed' && l.source !== 'finished_jobs');
   if (waiting.length === 0) return null;
   const title = `This job proposed ${waiting.length} ${waiting.length === 1 ? 'lesson' : 'lessons'}`;
   return (

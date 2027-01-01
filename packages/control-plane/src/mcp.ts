@@ -610,7 +610,7 @@ export function buildMcpServer(deps: McpDeps, actor: Actor, jobScope: string | n
   }, safe(a => deps.allowedDomains.remove(a)));
 
   server.registerTool('lesson_list', {
-    description: 'List lessons: one line of guidance each, proposed by a job (from an operator\'s answer, a send-back, or the same failure twice) or written by a person. A kept lesson is given to every later job on its repo (repoId null: every repo) in the phases it names. Filter by state (proposed, kept, dropped), repoId or jobId.',
+    description: 'List lessons: one line of guidance each, proposed by a job (from an operator\'s answer, a send-back, the same failure twice, or what finished jobs had to be asked for more than once) or written by a person. A kept lesson is given to every later job on its repo (repoId null: every repo) in the phases it names. evidence holds the words it came from; since says how many jobs ended after it was kept and where it was asked for again. Filter by state (proposed, kept, dropped), repoId or jobId.',
     inputSchema: {
       state: z.enum(['proposed', 'kept', 'dropped']).optional(),
       repoId: z.string().min(1).optional().describe('A repo id from repo_list'),

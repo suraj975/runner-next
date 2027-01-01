@@ -180,6 +180,23 @@ done stay done and no longer offer Continue with changes.
 On a wide screen, **Hide job list** (or the `[` key) folds the list of jobs to a thin strip with the number of jobs
 that need you and that are running; each browser remembers the choice.
 
+### Why it was built more than once
+
+A job that was built more than once says why on its page when it ends: you asked for a change, the browser check or
+the review found something, a check failed, there were comments on the pull request, or you went back a step.
+
+An agent then reads what you wrote on this job and earlier ones, and suggests a lesson when you asked for the same
+thing on two or more jobs. It suggests two at most, with your own words and links to those jobs. Press **Keep** to give the
+lesson to later jobs, **Edit** to change its words, or **Drop** to never see it again. Nothing is used until you
+keep it. The look runs on the job's agent and counts towards its usage limit; a job built once starts none.
+
+In Settings, under Lessons:
+
+- **Look through past jobs** does the same for all the jobs you already have.
+- **A setting, not a lesson** shows an error that no agent can fix but a project setting can, with the setting now and
+  with the fix. Nothing changes until you press **Change it**.
+- **Since you kept it** says whether a kept lesson was asked for again. When it came back, **Reword** it.
+
 ## Files in the chat box
 
 Screenshots and text files can go with anything you send from the chat box: a message while a phase runs, Ask,

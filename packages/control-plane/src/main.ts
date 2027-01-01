@@ -19,6 +19,8 @@ import { RepoStore } from './repos.js';
 import { RunnerSecrets } from './secrets.js';
 import { createSecretStore, type SecretStore } from '@runner-next/providers/secret-store';
 import { Notifications } from './notifications.js';
+import { Lessons } from './lessons.js';
+import { LessonLooks } from './lesson-looks.js';
 import { createNotifiers, startAlerts } from './alerts/index.js';
 import { TicketTools } from './tickets/tools.js';
 import { JiraConnection } from './jira/connection.js';
@@ -61,9 +63,10 @@ export async function start(configPath: string, opts: StartOptions = {}): Promis
   const repos = new RepoStore(db);
   const secretStore = opts.secretStore ?? createSecretStore({ platform: process.platform, dataDir: config.dataDir, runnerName: 'control-plane' });
   const notifications = new Notifications({ db, store, clock, fetch: opts.fetch ?? fetch, log: line => console.error(line), secrets: secretStore });
+  const looks = new LessonLooks(db, store, new Lessons(db, repos), repos);
   const dispatcher = createDispatcher({
     store, leases, clock, onEvents: (id, events) => bus.publish(id, events), browserCheck: id => repos.get(id)?.profile.browserCheck ?? null,
-    onChange: (before, after) => notifications.jobChanged(before, after),
+    onChange: (before, after) => { notifications.jobChanged(before, after); looks.jobChanged(before, after, clock()); },
   });
   const tokens = new TokenStore(db);
   const jira = new JiraConnection({ db, config: config.jira, secrets: secretStore, env: opts.env ?? process.env, fetch: opts.fetch ?? fetch, clock });

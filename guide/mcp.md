@@ -45,7 +45,7 @@ Any client that speaks Streamable HTTP and can send an `Authorization` header wo
 | `session_create` | Start a session: `message`, and optionally `title`, `repoId` or `folder`, `provider`, `model`. It appears on your Sessions page. |
 | `session_list`, `session_get` | Your sessions with their status; one session with the last things said. |
 | `session_send`, `session_wait`, `session_stop` | Write to a session; wait until it rests and get its reply; stop it. |
-| `lesson_list`, `lesson_keep`, `lesson_drop` | Lessons jobs proposed: list them, keep one for later jobs, or drop it. |
+| `lesson_list`, `lesson_keep`, `lesson_drop` | Lessons proposed by jobs, running or finished: list them, keep one for later jobs, or drop it. |
 | `skill_templates_list` | Skill templates, shipped and from the library. |
 | `skill_guide` | How a skill must be written to work inside a runner phase. |
 | `skill_save` | Save a skill to the shared library; one that tells the agent to commit, wait for a person, write files outside the code, use outside tools or load other skills is refused with `skill_conflicts` and the fix for each. |

@@ -21,5 +21,7 @@ export * from './comments.js';
 export * from './attention.js';
 export * from './connections.js';
 export * from './lessons.js';
+export * from './rounds.js';
+export * from './setting-fixes.js';
 export * from './link-rules.js';
 export * from './sessions.js';

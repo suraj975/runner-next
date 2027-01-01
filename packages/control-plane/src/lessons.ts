@@ -2,8 +2,8 @@ import type { FastifyInstance } from 'fastify';
 import { randomUUID } from 'node:crypto';
 import { z, ZodError } from 'zod';
 import {
-  DEFAULT_LESSON_PHASES, LESSON_STATES, LESSONS_PER_REPO, LessonEditSchema, LessonTextSchema, lessonKey, repeatedFailureLesson,
-  type KeptLesson, type Lesson, type LessonEdit, type LessonPhase, type LessonSource,
+  DEFAULT_LESSON_PHASES, LESSON_STATES, LESSONS_PER_REPO, LessonEditSchema, LessonTextSchema, lessonKey, repeatedFailureLesson, settingFixFor,
+  errorLine, type KeptLesson, type Lesson, type LessonEdit, type LessonEvidence, type LessonSince, type LessonPhase, type LessonSource,
 } from '@runner-next/core';
 import type { Db } from './db.js';
 import { HttpError } from './auth.js';
@@ -12,11 +12,13 @@ import type { RepoStore } from './repos.js';
 interface Row {
   id: string; repo_id: string | null; text: string; phases_json: string; source: LessonSource; state: Lesson['state']; why: string | null;
   job_id: string | null; ticket_key: string | null; proposed_by: string; created_at: string; decided_by: string | null; decided_at: string | null;
+  evidence_json: string;
 }
 
-const toLesson = (r: Row): Lesson => ({
+const toLesson = (r: Row, since: LessonSince | null): Lesson => ({
   id: r.id, repoId: r.repo_id, text: r.text, phases: JSON.parse(r.phases_json) as LessonPhase[], source: r.source, state: r.state, why: r.why,
   jobId: r.job_id, ticketKey: r.ticket_key, proposedBy: r.proposed_by, createdAt: r.created_at, decidedBy: r.decided_by, decidedAt: r.decided_at,
+  evidence: JSON.parse(r.evidence_json) as LessonEvidence[], since,
 });
 
 function parseEdit(input: unknown): LessonEdit {
@@ -42,7 +44,13 @@ export const Proposal = z.object({
 }).strict();
 
 /** A proposal from a job: the repo and ticket are the job's. */
-export interface ProposalFrom { repoId: string; jobId: string; ticketKey: string; text: string; source: LessonSource; why: string; by: string }
+export interface ProposalFrom { repoId: string; jobId: string; ticketKey: string; text: string; source: LessonSource; why: string; by: string; failureKey?: string }
+
+/** A failed phase; `check`: the check that failed, when it was the verification. */
+export interface PhaseFailure {
+  repoId: string; jobId: string; ticketKey: string; phaseRunId: string | null; phaseId: string; reason: string;
+  fingerprint?: string; detail?: string; check?: { name: string; outputTail: string };
+}
 
 /** Lessons for the repos: proposed by jobs, kept, edited or dropped by the operator (plan 39). Not job state. */
 export class Lessons {
@@ -54,7 +62,23 @@ export class Lessons {
     return r;
   }
 
-  get(id: string): Lesson { return toLesson(this.row(id)); }
+  private lesson(r: Row): Lesson { return toLesson(r, r.state === 'kept' ? this.since(r) : null); }
+
+  /**
+   * The jobs given the lesson as it reads now that were built and have ended, and those in which it came back. A job
+   * whose look is under way or failed is not known yet, so it is not counted.
+   */
+  private since(r: Row): LessonSince {
+    const jobs = this.db.prepare(`SELECT j.id, j.ticket_key AS ticketKey, j.repo_id AS repoId, x.quote FROM jobs j
+      LEFT JOIN lesson_returns x ON x.job_id = j.id AND x.lesson_id = ?
+      WHERE j.created_at >= ? AND (? IS NULL OR j.repo_id = ?) AND (x.quote IS NOT NULL OR (j.status IN ('done', 'cancelled')
+        AND EXISTS (SELECT 1 FROM phase_runs p WHERE p.job_id = j.id AND p.phase_id = 'implementation')
+        AND coalesce((SELECT l.state FROM lesson_looks l WHERE l.job_id = j.id ORDER BY l.created_at DESC, l.rowid DESC LIMIT 1), 'done') = 'done'))
+      ORDER BY j.created_at`).all(r.id, r.decided_at, r.repo_id, r.repo_id) as Array<{ id: string; ticketKey: string; repoId: string; quote: string | null }>;
+    return { jobs: jobs.length, cameBack: jobs.flatMap(j => j.quote === null ? [] : [{ jobId: j.id, ticketKey: j.ticketKey, repoId: j.repoId, quote: j.quote }]) };
+  }
+
+  get(id: string): Lesson { return this.lesson(this.row(id)); }
 
   list(query: unknown = {}): Lesson[] {
     const q = ListQuery.parse(query);
@@ -64,7 +88,7 @@ export class Lessons {
     if (q.repoId) { where.push('repo_id = ?'); args.push(q.repoId); }
     if (q.jobId) { where.push('job_id = ?'); args.push(q.jobId); }
     const sql = `SELECT * FROM lessons${where.length ? ` WHERE ${where.join(' AND ')}` : ''} ORDER BY created_at DESC, rowid DESC`;
-    return (this.db.prepare(sql).all(...args) as Row[]).map(toLesson);
+    return (this.db.prepare(sql).all(...args) as Row[]).map(r => this.lesson(r));
   }
 
   /** What a job on this repo is given: the repo's kept lessons, then those for every repo. */
@@ -101,10 +125,28 @@ export class Lessons {
   /** Stores a proposal unless the same text is already there in any state; false when it was not stored. */
   propose(p: ProposalFrom, now: string): boolean {
     if (this.sameText(p.repoId, p.text, LESSON_STATES)) return false;
-    this.db.prepare(`INSERT INTO lessons (id, repo_id, text, text_key, phases_json, source, state, why, job_id, ticket_key, proposed_by, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, 'proposed', ?, ?, ?, ?, ?)`)
-      .run(this.newId(), p.repoId, p.text, lessonKey(p.text), JSON.stringify(DEFAULT_LESSON_PHASES), p.source, p.why, p.jobId, p.ticketKey, p.by, now);
+    this.db.prepare(`INSERT INTO lessons (id, repo_id, text, text_key, phases_json, source, state, why, job_id, ticket_key, proposed_by, created_at, failure_key)
+      VALUES (?, ?, ?, ?, ?, ?, 'proposed', ?, ?, ?, ?, ?, ?)`)
+      .run(this.newId(), p.repoId, p.text, lessonKey(p.text), JSON.stringify(DEFAULT_LESSON_PHASES), p.source, p.why, p.jobId, p.ticketKey, p.by, now, p.failureKey ?? null);
     return true;
+  }
+
+  /** Whether the same text is there already, for any repo and in any state. */
+  known(text: string): boolean {
+    return this.db.prepare('SELECT 1 FROM lessons WHERE text_key = ?').get(lessonKey(text)) !== undefined;
+  }
+
+  /** A proposal from a look: for the one repo its words are from, or for every repo when they are from more. */
+  proposeFromJobs(p: { text: string; evidence: LessonEvidence[]; job: { id: string; ticketKey: string } | null }, now: string): void {
+    const repos = [...new Set(p.evidence.map(e => e.repoId))];
+    this.db.prepare(`INSERT INTO lessons (id, repo_id, text, text_key, phases_json, source, state, why, job_id, ticket_key, proposed_by, created_at, evidence_json)
+      VALUES (?, ?, ?, ?, ?, 'finished_jobs', 'proposed', NULL, ?, ?, 'runner-next', ?, ?)`)
+      .run(this.newId(), repos.length === 1 ? repos[0] : null, p.text, lessonKey(p.text), JSON.stringify(DEFAULT_LESSON_PHASES), p.job?.id ?? null, p.job?.ticketKey ?? null, now, JSON.stringify(p.evidence));
+  }
+
+  /** What a kept lesson is about was seen again on a job; the first words are kept. */
+  cameBack(lessonId: string, jobId: string, quote: string): void {
+    this.db.prepare('INSERT OR IGNORE INTO lesson_returns (lesson_id, job_id, quote) VALUES (?, ?, ?)').run(lessonId, jobId, quote);
   }
 
   /** A lesson the operator writes is kept at once. */
@@ -161,11 +203,18 @@ export class Lessons {
 
   /**
    * After a phase failure: when another phase run on the same repo failed the same phase the same way (reason, and
-   * the fingerprint or detail), propose a lesson about it.
+   * the fingerprint or detail), propose a lesson about it. An error one setting fixes is suggested as that setting.
    */
-  noteFailure(f: { repoId: string; jobId: string; ticketKey: string; phaseRunId: string | null; phaseId: string; reason: string; fingerprint?: string; detail?: string }, now: string): void {
+  noteFailure(f: PhaseFailure, now: string): void {
+    if (f.check && settingFixFor(f.check.outputTail)) return;
     const text = repeatedFailureLesson(f);
     if (!text) return;
+    const failureKey = [f.phaseId, f.reason, f.fingerprint ?? '', f.detail ?? ''].join('\n');
+    const noted = this.db.prepare('SELECT id, state FROM lessons WHERE failure_key = ? AND job_id IN (SELECT id FROM jobs WHERE repo_id = ?)').get(failureKey, f.repoId) as { id: string; state: Lesson['state'] } | undefined;
+    if (noted) {
+      if (noted.state === 'kept') this.cameBack(noted.id, f.jobId, f.check ? errorLine(f.check.outputTail) : f.detail ?? f.reason);
+      return;
+    }
     const earlier = this.db.prepare(`SELECT j.ticket_key AS ticketKey FROM events e JOIN jobs j ON j.id = e.job_id
       WHERE e.type = 'phase.failed' AND j.repo_id = ? AND e.phase_run_id IS NOT ?
         AND json_extract(e.payload_json, '$.phaseId') = ? AND json_extract(e.payload_json, '$.reason') = ?
@@ -173,7 +222,7 @@ export class Lessons {
       ORDER BY e.seq DESC LIMIT 1`)
       .get(f.repoId, f.phaseRunId, f.phaseId, f.reason, f.fingerprint ?? null, f.detail ?? null) as { ticketKey: string } | undefined;
     if (!earlier) return;
-    this.propose({ repoId: f.repoId, jobId: f.jobId, ticketKey: f.ticketKey, text, source: 'failed_twice', why: `Failed the same way in ${earlier.ticketKey} and ${f.ticketKey}.`, by: 'runner-next' }, now);
+    this.propose({ repoId: f.repoId, jobId: f.jobId, ticketKey: f.ticketKey, text, source: 'failed_twice', why: `Failed the same way in ${earlier.ticketKey} and ${f.ticketKey}.`, by: 'runner-next', failureKey }, now);
   }
 }
 

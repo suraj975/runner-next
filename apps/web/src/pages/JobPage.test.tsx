@@ -12,6 +12,7 @@ const environments = [
 let job: JobState;
 const commands: Array<[string, unknown]> = [];
 const answers: Record<string, unknown> = {
+  jobRounds: async () => ({ builds: 1, rounds: [], look: null }),
   job: async () => ({ job, allowedActions: allowedActions(job), gateSubject: job.headCommit ? `commit@${job.headCommit}` : null, phaseRuns: [], lease: null, workingCopy: 'kept', worktree: null, worktreeRemovedAt: null }),
   jobs: async () => ({ jobs: [job, { ...job, id: 'job-4031', ticketKey: 'ABC-4031' }], cards: {} }),
   repos: async () => [{ id: 'repo-1', name: 'Admin', profileRevision: 1, profile: { verify: [], environments, defaultEnvironment: 'UAT' } }],

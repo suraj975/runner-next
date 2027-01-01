@@ -35,6 +35,13 @@ describe('lessons', () => {
     expect(repeatedFailureLesson({ phaseId: 'verification', reason: 'verification_failed', fingerprint: 'test:src/a.test.ts', detail: undefined }))
       .toBe('The verification step failed the same way twice (verification_failed): test:src/a.test.ts');
     expect(repeatedFailureLesson({ phaseId: 'push', reason: 'forbidden_paths' })).toBe('The push step failed the same way twice (forbidden_paths).');
+    const hash = '0b5d04d0'.repeat(8);
+    const check = (outputTail: string) => ({ name: 'lint', outputTail });
+    expect(repeatedFailureLesson({ phaseId: 'verification', reason: 'verification_failed', fingerprint: hash, check: check('> eslint .\n\nsrc/a.ts\n  3:1  error  Unexpected any\n\n1 problem\n') }))
+      .toBe('The lint check failed the same way twice: 3:1 error Unexpected any');
+    expect(repeatedFailureLesson({ phaseId: 'verification', reason: 'verification_failed', fingerprint: hash, check: check('it stopped here\n') }))
+      .toBe('The lint check failed the same way twice: it stopped here');
+    expect(repeatedFailureLesson({ phaseId: 'verification', reason: 'verification_failed', fingerprint: hash })).toBeNull();
     for (const reason of ['provider_error', 'provider_unavailable', 'stalled', 'missing_output', 'mcp_env_missing', 'changes_requested', 'ui_check_by_operator', 'usage_limit']) {
       expect(repeatedFailureLesson({ phaseId: 'review', reason })).toBeNull();
     }

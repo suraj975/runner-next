@@ -6,6 +6,7 @@ import { useJobs } from '../lib/useJobs';
 import { useStable } from '../lib/useStable';
 import type { Stop } from '../lib/transcript';
 import { JobLessons } from '../components/LessonCard';
+import { RoundsCard } from '../components/RoundsCard';
 import { operatorCheckNotice } from '../lib/stop-notice';
 import { inAppWords } from '../lib/desktop';
 import { proof, type ProofItem } from '../lib/proof';
@@ -353,6 +354,7 @@ export function JobPage({ id, file }: { id: string; file?: string }) {
       )}
       {/* Read again when the job moves on, so a lesson proposed in the last phase shows. */}
       <JobLessons key={`${job.status}/${job.phase ?? ''}`} jobId={job.id} />
+      {ended && <RoundsCard jobId={job.id} />}
       <ErrorText error={error} />
     </>
   );

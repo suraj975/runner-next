@@ -14,7 +14,7 @@ export type SessionRequestState = { status: 'pending' } | { status: 'done'; resu
 export interface SessionFileInfo { path: string; size: number; modifiedAt: string }
 
 export interface LinkRuleListing { rules: LinkRule[]; updatedBy: string | null; updatedAt: string | null }
-import type { AgentAccount, ActionName, ConnectedMaker, ConnectorListing, JobConfig, JobEvent, JobState, Lesson, LessonPhase, Maker, MakerModel, McpServer, MessageAttachment, ModelInfo, OperatorCommand, ProviderName, RepoProfile, Skill, SkillPhase, Template } from '@runner-next/core';
+import type { AgentAccount, ActionName, ConnectedMaker, ConnectorListing, JobConfig, JobEvent, JobState, ExtraRound, Lesson, LessonLook, LessonPhase, SettingSuggestion, Maker, MakerModel, McpServer, MessageAttachment, ModelInfo, OperatorCommand, ProviderName, RepoProfile, Skill, SkillPhase, Template } from '@runner-next/core';
 import type { AttentionEntry, NewsEntry, NotificationSettings, NotificationsView } from './attention';
 
 export interface PhaseRun { id: string; phaseId: string; attemptNo: number; state: string; sessionId: string | null; startedAt: string; endedAt: string | null; endReason: string | null }
@@ -107,6 +107,8 @@ export interface RunnerView {
 export type DesktopAsk = { kind: 'open' } | { kind: 'atSignIn'; on: boolean };
 export interface Repo { id: string; name: string; profile: RepoProfile; profileRevision: number }
 /** The domains the agent's sandbox may reach: `shared` in all repos, `repos` each repo's own list from its profile. */
+/** How often a job was built, why again, and the look for lessons it led to (plan 84). */
+export interface JobRounds { builds: number; rounds: ExtraRound[]; look: LessonLook | null }
 export type LessonChange = { text?: string; repoId?: string | null; phases?: LessonPhase[] };
 export interface AllowedDomainListing { shared: Array<{ host: string; addedBy: string; addedAt: string }>; repos: Array<{ repoId: string; hosts: string[] }> }
 /** An operator's comment on lines of the change: a draft until sent to Fix, then answered by the agent. */
@@ -383,6 +385,13 @@ export const api = {
   editLesson: (id: string, edit: LessonChange) => request<Lesson>('PATCH', `/lessons/${encodeURIComponent(id)}`, edit),
   removeLesson: (id: string) => request<Lesson>('DELETE', `/lessons/${encodeURIComponent(id)}`),
   writeLesson: (body: { text: string; repoId: string | null; phases: LessonPhase[] }) => request<Lesson>('POST', '/lessons', body),
+  /** The last look through all past jobs (plan 84), or null. */
+  pastLook: () => request<{ past: LessonLook | null }>('GET', '/lesson-looks').then(r => r.past),
+  lookThroughPast: () => request<LessonLook>('POST', '/lesson-looks'),
+  jobRounds: (id: string) => request<JobRounds>('GET', `/jobs/${encodeURIComponent(id)}/rounds`),
+  settingSuggestions: () => request<{ suggestions: SettingSuggestion[] }>('GET', '/setting-suggestions').then(r => r.suggestions),
+  applySetting: (key: string) => request<{ changed: string[] }>('POST', `/setting-suggestions/${encodeURIComponent(key)}/apply`),
+  hideSetting: (key: string) => request<unknown>('POST', `/setting-suggestions/${encodeURIComponent(key)}/hide`),
   allowedDomains: () => request<AllowedDomainListing>('GET', '/settings/allowed-domains'),
   linkRules: () => request<LinkRuleListing>('GET', '/settings/link-rules'),
   saveLinkRules: (rules: LinkRule[]) => request<LinkRuleListing>('PUT', '/settings/link-rules', { rules }),

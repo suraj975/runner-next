@@ -21,6 +21,8 @@ import { McpServerStore } from '../src/mcp-servers.js';
 import { RepoStore } from '../src/repos.js';
 import { RunnerSecrets } from '../src/secrets.js';
 import { Notifications } from '../src/notifications.js';
+import { Lessons } from '../src/lessons.js';
+import { LessonLooks } from '../src/lesson-looks.js';
 import type { SecretStore } from '@runner-next/providers/secret-store';
 import type { Tracker, TrackerSource } from '../src/jira/tracker.js';
 import { TicketTools } from '../src/tickets/tools.js';
@@ -51,9 +53,10 @@ export function testServer(opts: { now?: () => string; tracker?: Tracker; fetch?
   const recordingFetch = (async (url: string, init: RequestInit) => { sent.push({ url, body: JSON.parse(String(init.body)) }); return new Response('ok'); }) as unknown as typeof fetch;
   const secretStore = opts.secretStore ?? memorySecretStore();
   const notifications = new Notifications({ db, store, clock, fetch: opts.fetch ?? recordingFetch, secrets: secretStore, log: line => logLines.push(line) });
+  const looks = new LessonLooks(db, store, new Lessons(db, new RepoStore(db)), new RepoStore(db));
   const dispatcher = createDispatcher({
     store, leases, clock, onEvents: (id, evs) => bus.publish(id, evs), browserCheck: id => new RepoStore(db).get(id)?.profile.browserCheck ?? null,
-    onChange: (before, after) => notifications.jobChanged(before, after),
+    onChange: (before, after) => { notifications.jobChanged(before, after); looks.jobChanged(before, after, clock()); },
   });
   const tokens = new TokenStore(db);
   const config = parseConfig({ dataDir: '/tmp/rn-test', ...opts.config });

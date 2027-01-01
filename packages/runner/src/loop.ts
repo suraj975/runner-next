@@ -44,6 +44,7 @@ import { agentTerminal, browserTerminal, runTerminal, START_LIMIT_MS, uiCheckBri
 import { ATTACHABLE, modelFor, prCommentsKey } from '@runner-next/core';
 import { deniedReadPaths, sessionEnv } from './agent-phase.js';
 import { PreviewManager } from './preview.js';
+import { LookWorker } from './lesson-look.js';
 
 export interface RunnerDeps {
   cfg: RunnerConfig;
@@ -1074,6 +1075,7 @@ export async function runLoop(deps: RunnerDeps, signal: AbortSignal): Promise<vo
     client, adapters: deps.adapters, dataDir: cfg.dataDir, repoIds: cfg.repoIds, env: deps.env, allowApiKey: cfg.allowApiKey,
     secrets: deps.secrets, runnerName: cfg.name, log, controlPlaneUrl: cfg.controlPlaneUrl, claudeDir,
   });
+  const looks = new LookWorker({ client, adapters: deps.adapters, dataDir: cfg.dataDir, repoIds: cfg.repoIds, allowApiKey: cfg.allowApiKey, log });
   // Secrets set or deleted in Settings; the hello says which of the servers' names this runner's environment has.
   const secrets = async () => {
     const used = await applyPendingSecrets({ client, store: deps.secrets, log });
@@ -1090,7 +1092,7 @@ export async function runLoop(deps: RunnerDeps, signal: AbortSignal): Promise<vo
   };
   const makers = () => followMakers({ client, known: state.makers, adapters: deps.adapters, adapter: deps.makerAdapter ?? makerAdapter(deps.secrets), onChange: () => { greeted = false; } });
   const codexUpdates = () => takeCodexUpdates({
-    client, codex: deps.adapters.codex, busy: () => state.phaseRunning.size > 0 || sessions.busy(), onUpdated: () => { greeted = false; models = null; }, log,
+    client, codex: deps.adapters.codex, busy: () => state.phaseRunning.size > 0 || sessions.busy() || looks.busy(), onUpdated: () => { greeted = false; models = null; }, log,
   });
   while (!signal.aborted) {
     await codexUpdates().catch(e => log(`codex update: ${e instanceof Error ? e.message : String(e)}`));
@@ -1103,6 +1105,7 @@ export async function runLoop(deps: RunnerDeps, signal: AbortSignal): Promise<vo
     await cleanup();
     await signIns.poll().catch(e => log(`sign-ins: ${e instanceof Error ? e.message : String(e)}`));
     await sessions.poll().catch(e => log(`sessions: ${e instanceof Error ? e.message : String(e)}`));
+    await looks.poll().catch(e => log(`look for lessons: ${e instanceof Error ? e.message : String(e)}`));
     let claimed: Claim | null = null;
     if (state.phaseRunning.size < cfg.maxActiveJobs) {
       try {
@@ -1126,6 +1129,7 @@ export async function runLoop(deps: RunnerDeps, signal: AbortSignal): Promise<vo
   }
   for (const live of state.sessions.values()) await live.session.interrupt().catch(() => {});
   await sessions.closeAll();
+  await looks.close();
   await state.previews.stopAll();
   await Promise.all(drives.values());
 }

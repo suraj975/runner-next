@@ -137,6 +137,11 @@ A test, a scan or an import on the Connectors page that fails reads `runner_did_
 | `lesson_limit` | A repo keeps at most 30 lessons, counting those for every repo. Remove one first. |
 | `lesson_not_proposed` | Only a proposed lesson is kept or dropped; this one was decided already. |
 | `lesson_not_kept` | Only a kept lesson is edited or removed. |
+| `look_running` | A look through past jobs is under way; wait for it to end. |
+| `look_not_found` | That look for lessons does not exist. |
+| `look_not_running` | The look has ended, so it takes no answer. |
+| `look_refused` | What the agent found was not stored; the message says what to put right. |
+| `setting_suggestion_not_found` | That setting is not suggested now: it was changed already, or put off. Reload Lessons. |
 
 ## Notifications
 

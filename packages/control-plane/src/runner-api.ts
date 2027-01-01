@@ -28,6 +28,8 @@ import type { TicketContext } from './jira/tracker.js';
 import type { Db } from './db.js';
 import { UploadStore, sendUpload } from './uploads.js';
 import { AllowedDomains } from './allowed-domains.js';
+import { failedCheck } from './setting-suggestions.js';
+import { LessonLooks, registerRunnerLookRoutes } from './lesson-looks.js';
 import { Lessons, Proposal } from './lessons.js';
 
 export interface RunnerRouteDeps {
@@ -101,6 +103,7 @@ export function registerRunnerRoutes(app: FastifyInstance, deps: RunnerRouteDeps
   const uploads = new UploadStore(deps.db);
   const allowedDomains = new AllowedDomains(deps.db, repos);
   const lessons = new Lessons(deps.db, repos);
+  registerRunnerLookRoutes(app, { looks: new LessonLooks(deps.db, store, lessons, repos), clock });
 
   const requireLease = (jobId: JobId, generation: number, actor: Actor) => {
     const lease = leases.get(jobId);
@@ -188,10 +191,12 @@ export function registerRunnerRoutes(app: FastifyInstance, deps: RunnerRouteDeps
     const { state } = dispatcher.runner(req.params.id as JobId, { type: 'report', generation: body.generation, phaseRunId: body.phaseRunId, events: body.events as RunnerReport[] }, req.actor);
     // Dispatch has checked each event against its schema by now.
     type Failed = { type: 'phase.failed'; phaseId: string; reason: string; fingerprint?: string; detail?: string };
+    const sentCheck = body.events.find(e => e.type === 'phase.output_submitted' && e.output === 'verification');
+    const check = sentCheck ? failedCheck(String(sentCheck.content)) : null;
     for (const e of (body.events as RunnerReport[]).filter((x): x is RunnerReport & Failed => x.type === 'phase.failed')) {
       lessons.noteFailure({
         repoId: state.repoId, jobId: state.id, ticketKey: state.ticketKey, phaseRunId: body.phaseRunId, phaseId: e.phaseId, reason: e.reason,
-        ...(e.fingerprint ? { fingerprint: e.fingerprint } : {}), ...(e.detail ? { detail: e.detail } : {}),
+        ...(e.fingerprint ? { fingerprint: e.fingerprint } : {}), ...(e.detail ? { detail: e.detail } : {}), ...(check ? { check } : {}),
       }, clock());
     }
     return { job: state };
